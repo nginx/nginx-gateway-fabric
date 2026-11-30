@@ -816,6 +816,13 @@ func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 		}
 	}
 
+	backendResourceRef := graph.BackendRef{
+		BackendNsName: types.NamespacedName{Namespace: "test", Name: "xbackend"},
+		BackendPort:   8080,
+		IsBackend:     true,
+		Valid:         true,
+	}
+
 	rulesFor := func(backendRefs ...graph.BackendRef) []graph.RouteRule {
 		return []graph.RouteRule{
 			{
@@ -876,7 +883,7 @@ func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 			emptyUpstreams:          emptySvc1Upstream,
 			resolvedRefsStatus:      metav1.ConditionTrue,
 			resolvedRefsReason:      v1.RouteReasonResolvedRefs,
-			noReadyEndpointsMessage: "Backend(s) test/service-1:80 have no ready endpoints",
+			noReadyEndpointsMessage: "Service(s) test/service-1:80 have no ready endpoints",
 		},
 		{
 			name:               "upstream has no endpoints only on another Gateway",
@@ -895,7 +902,7 @@ func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 			resolvedRefsStatus:      metav1.ConditionFalse,
 			resolvedRefsReason:      v1.RouteReasonBackendNotFound,
 			resolvedRefsMessage:     "Service test/service-1 not found",
-			noReadyEndpointsMessage: "Backend(s) test/service-1:80 have no ready endpoints",
+			noReadyEndpointsMessage: "Service(s) test/service-1:80 have no ready endpoints",
 		},
 		{
 			name:                    "attachment failure is reported alongside",
@@ -905,7 +912,7 @@ func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 			resolvedRefsStatus:      metav1.ConditionFalse,
 			resolvedRefsReason:      v1.RouteReasonRefNotPermitted,
 			resolvedRefsMessage:     "ref not permitted",
-			noReadyEndpointsMessage: "Backend(s) test/service-1:80 have no ready endpoints",
+			noReadyEndpointsMessage: "Service(s) test/service-1:80 have no ready endpoints",
 		},
 		{
 			name: "mirror backend with no endpoints is ignored",
@@ -928,7 +935,7 @@ func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 			emptyUpstreams:          emptySvc1Upstream,
 			resolvedRefsStatus:      metav1.ConditionTrue,
 			resolvedRefsReason:      v1.RouteReasonResolvedRefs,
-			noReadyEndpointsMessage: "Backend(s) test/service-1:80 have no ready endpoints",
+			noReadyEndpointsMessage: "Service(s) test/service-1:80 have no ready endpoints",
 		},
 		{
 			name: "InferencePool backend with no endpoints is reported",
@@ -942,7 +949,7 @@ func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 			},
 			resolvedRefsStatus:      metav1.ConditionTrue,
 			resolvedRefsReason:      v1.RouteReasonResolvedRefs,
-			noReadyEndpointsMessage: "Backend(s) test/epp:9002 have no ready endpoints",
+			noReadyEndpointsMessage: "Service(s) test/epp:9002 have no ready endpoints",
 		},
 		{
 			name: "invalid backendRef is ignored",
@@ -1014,7 +1021,31 @@ func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 			},
 			resolvedRefsStatus:      metav1.ConditionTrue,
 			resolvedRefsReason:      v1.RouteReasonResolvedRefs,
-			noReadyEndpointsMessage: "Backend(s) test/service-1:80, test/service-2:80 have no ready endpoints",
+			noReadyEndpointsMessage: "Service(s) test/service-1:80, test/service-2:80 have no ready endpoints",
+		},
+		{
+			name:  "XBackend upstream has no endpoints",
+			rules: rulesFor(backendResourceRef),
+			emptyUpstreams: map[types.NamespacedName]map[string]struct{}{
+				gwNsName: {"test_xbackend_8080_backend": {}},
+			},
+			resolvedRefsStatus:      metav1.ConditionTrue,
+			resolvedRefsReason:      v1.RouteReasonResolvedRefs,
+			noReadyEndpointsMessage: "XBackend(s) test/xbackend:8080 have no ready endpoints",
+		},
+		{
+			name:  "Services and XBackends are reported separately",
+			rules: rulesFor(backendResourceRef, backendRef(svcNsName, 80)),
+			emptyUpstreams: map[types.NamespacedName]map[string]struct{}{
+				gwNsName: {
+					"test_service-1_80":          {},
+					"test_xbackend_8080_backend": {},
+				},
+			},
+			resolvedRefsStatus: metav1.ConditionTrue,
+			resolvedRefsReason: v1.RouteReasonResolvedRefs,
+			noReadyEndpointsMessage: "Service(s) test/service-1:80 have no ready endpoints; " +
+				"XBackend(s) test/xbackend:8080 have no ready endpoints",
 		},
 		{
 			name:       "unattached parentRef is skipped",
@@ -1177,7 +1208,7 @@ func TestPrepareActiveRouteRequestsNoReadyEndpoints(t *testing.T) {
 		gwNsName: {"test_service-1_80": {}},
 	}
 
-	expectedNoReadyEndpointsMessage := "Backend(s) test/service-1:80 have no ready endpoints"
+	expectedNoReadyEndpointsMessage := "Service(s) test/service-1:80 have no ready endpoints"
 
 	attachedCount := 0
 	for _, ref := range removeDuplicateIndexParentRefs(parentRefsValid) {

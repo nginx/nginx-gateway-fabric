@@ -99,6 +99,8 @@ func createBackendHTTPRoute(
 				Rules: []RouteRule{
 					{
 						RouteBackendRefs: refs,
+						ValidMatches:     true,
+						Filters:          RouteRuleFilters{Valid: true},
 					},
 				},
 			},
@@ -384,6 +386,61 @@ func TestBuildReferencedBackendsRouteNotBelongingToGateway(t *testing.T) {
 	)
 
 	g.Expect(referenced).To(BeNil())
+}
+
+func TestBuildReferencedBackendsRouteWithoutUpstreams(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gw"}
+	routeNsName := types.NamespacedName{Namespace: "test", Name: "route"}
+
+	tests := []struct {
+		invalidate func(*L7Route)
+		name       string
+	}{
+		{
+			name:       "invalid route",
+			invalidate: func(r *L7Route) { r.Valid = false },
+		},
+		{
+			name:       "rule with invalid matches",
+			invalidate: func(r *L7Route) { r.Spec.Rules[0].ValidMatches = false },
+		},
+		{
+			name:       "rule with invalid filters",
+			invalidate: func(r *L7Route) { r.Spec.Rules[0].Filters.Valid = false },
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			routes := createBackendHTTPRoute(
+				routeNsName,
+				gwNsName,
+				createBackendResourceRef(nil, helpers.GetPointer(apisx.GroupName), helpers.GetPointer(kinds.Backend)),
+			)
+			test.invalidate(routes[RouteKey{NamespacedName: routeNsName, RouteType: RouteTypeHTTP}])
+
+			referenced := buildReferencedBackends(
+				routes,
+				createBackendTestGateway(gwNsName),
+				map[types.NamespacedName]*apisx.XBackend{
+					backendNsName: createBackend(
+						backendNsName,
+						apisx.BackendTypeEndpointSelector,
+						map[gatewayv1.LabelKey]gatewayv1.LabelValue{"app": "app1"},
+					),
+				},
+				nil,
+				logr.Discard(),
+			)
+
+			g.Expect(referenced).To(BeNil())
+		})
+	}
 }
 
 func TestUniqueGatewayAncestors(t *testing.T) {
@@ -707,6 +764,18 @@ func TestValidateRouteBackendRefForBackend(t *testing.T) {
 				`test.namespace: Forbidden: Cross-namespace backend ref to XBackend other/xbackend is not supported`,
 			),
 		},
+		{
+			name:      "invalid weight is rejected on a grpc route",
+			routeType: RouteTypeGRPC,
+			ref: func() RouteBackendRef {
+				ref := createBackendResourceRef(nil, backendGroupAndKind, backendKind)
+				ref.Weight = helpers.GetPointer[int32](-1)
+				return ref
+			}(),
+			expectedCondition: conditions.NewRouteBackendRefUnsupportedValue(
+				"test.weight: Invalid value: -1: must be in the range [0, 1000000]",
+			),
+		},
 	}
 
 	for _, test := range tests {
@@ -759,6 +828,9 @@ func TestAddBackendRefsToRulesWithBackends(t *testing.T) {
 		backendGroupAndKind,
 		backendKind,
 	)
+
+	invalidWeightRef := createBackendResourceRef(nil, backendGroupAndKind, backendKind)
+	invalidWeightRef.Weight = helpers.GetPointer[int32](-1)
 
 	tests := []struct {
 		referencedBackends map[types.NamespacedName]*ReferencedBackend
@@ -872,6 +944,22 @@ func TestAddBackendRefsToRulesWithBackends(t *testing.T) {
 				conditions.NewRouteBackendRefRefNotPermitted(
 					`spec.rules[0].backendRefs[0].namespace: Forbidden: Cross-namespace backend ref to XBackend ` +
 						"other/xbackend is not supported",
+				),
+			},
+		},
+		{
+			name:               "an invalid backendRef to a missing XBackend only reports the validation error",
+			ref:                invalidWeightRef,
+			referencedBackends: map[types.NamespacedName]*ReferencedBackend{},
+			expectedBackend: BackendRef{
+				Valid:              false,
+				Weight:             0,
+				IsBackend:          true,
+				InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+			},
+			expectedConditions: []conditions.Condition{
+				conditions.NewRouteBackendRefUnsupportedValue(
+					"spec.rules[0].backendRefs[0].weight: Invalid value: -1: must be in the range [0, 1000000]",
 				),
 			},
 		},

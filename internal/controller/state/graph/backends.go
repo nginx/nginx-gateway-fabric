@@ -152,7 +152,7 @@ func backendNotAcceptedMessage(backend *apisx.XBackend) string {
 	return "The Backend does not select any pods; spec.endpointSelector.matchLabels must not be empty"
 }
 
-// unsupportedBackendFields returns the spec fields set on the Backend that NGF does not support yet.
+// unsupportedBackendFields returns the spec fields set on the Backend that are not supported yet.
 // Accepting such a Backend would silently ignore them, for example sending plaintext when TLS is requested.
 func unsupportedBackendFields(backend *apisx.XBackend) []string {
 	var fields []string
@@ -183,11 +183,17 @@ func processBackendsForGateway(
 	gwKey := client.ObjectKeyFromObject(gw.Source)
 
 	for _, route := range routes {
-		if !routeBelongsToGateway(route.ParentRefs, gwKey, listenerSets) {
+		// Invalid routes generate no upstreams, so their Backends get no status or endpoints.
+		if !route.Valid || !routeBelongsToGateway(route.ParentRefs, gwKey, listenerSets) {
 			continue
 		}
 
 		for _, rule := range route.Spec.Rules {
+			// Like invalid routes, rules with invalid matches or filters generate no upstreams.
+			if !rule.ValidMatches || !rule.Filters.Valid {
+				continue
+			}
+
 			for _, ref := range rule.RouteBackendRefs {
 				if !refIsBackend(ref.BackendRef) {
 					continue

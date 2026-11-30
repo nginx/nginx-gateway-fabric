@@ -605,7 +605,7 @@ func noReadyEndpointsCond(
 		return nil
 	}
 
-	var backends []string
+	var svcs, backends []string
 
 	for _, rule := range rules {
 		// Upstreams are not generated for rules with invalid matches or filters.
@@ -633,22 +633,38 @@ func noReadyEndpointsCond(
 				continue
 			}
 
-			backends = append(backends, fmt.Sprintf("%s:%d", br.SvcNsName, br.ServicePort.Port))
+			svcs = append(svcs, fmt.Sprintf("%s:%d", br.SvcNsName, br.ServicePort.Port))
 		}
 	}
 
-	if len(backends) == 0 {
+	messages := make([]string, 0, 2)
+	if msg := noReadyEndpointsMessage("Service(s)", svcs); msg != "" {
+		messages = append(messages, msg)
+	}
+	if msg := noReadyEndpointsMessage("XBackend(s)", backends); msg != "" {
+		messages = append(messages, msg)
+	}
+
+	if len(messages) == 0 {
 		return nil
 	}
 
-	slices.Sort(backends)
-	backends = slices.Compact(backends)
-
-	cond := conditions.NewRouteNoReadyEndpoints(
-		fmt.Sprintf("Backend(s) %s have no ready endpoints", strings.Join(backends, ", ")),
-	)
+	cond := conditions.NewRouteNoReadyEndpoints(strings.Join(messages, "; "))
 
 	return &cond
+}
+
+// noReadyEndpointsMessage reports the given backends of one kind that have no ready endpoints, or returns
+// an empty string if there are none.
+func noReadyEndpointsMessage(kind string, names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+
+	slices.Sort(names)
+	names = slices.Compact(names)
+
+	return fmt.Sprintf("%s %s have no ready endpoints", kind, strings.Join(names, ", "))
 }
 
 // PrepareGatewayClassRequests prepares status UpdateRequests for the given GatewayClasses.

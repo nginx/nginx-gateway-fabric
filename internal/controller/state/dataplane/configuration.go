@@ -2086,17 +2086,18 @@ func buildUpstream(
 		referencedServices,
 		useClusterIP,
 	)
+	logKey, logName := backendLogKey(br)
 	if err != nil {
 		errMsg = err.Error()
 		logger.V(1).Info(
 			"Failed to resolve endpoints, endpoints may not be ready",
 			"error", errMsg,
-			"service", br.SvcNsName,
+			logKey, logName,
 		)
 	} else {
 		logger.V(1).Info(
 			"Successfully resolved endpoints",
-			"service", br.SvcNsName,
+			logKey, logName,
 		)
 	}
 
@@ -3211,6 +3212,15 @@ func getClusterIP(
 // Service ClusterIP instead of individual Pod IPs.
 func useClusterIPForNginxProxy(np *graph.EffectiveNginxProxy) bool {
 	return np != nil && np.UseClusterIP != nil && *np.UseClusterIP
+}
+
+// backendLogKey returns the log key and name that identify the backend of br.
+func backendLogKey(br graph.BackendRef) (string, types.NamespacedName) {
+	if br.IsBackend {
+		return "xbackend", br.BackendNsName
+	}
+
+	return "service", br.SvcNsName
 }
 
 // resolveUpstreamEndpoints handles service resolution for both regular and ExternalName services.

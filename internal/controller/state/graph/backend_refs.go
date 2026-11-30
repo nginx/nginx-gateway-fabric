@@ -148,13 +148,6 @@ func addBackendRefsToRules(
 				ref = updated
 			}
 
-			var resolvedBackend *ReferencedBackend
-			if refIsBackend(ref.BackendRef) {
-				resolved, conds := resolveBackendRef(ref, routeNs, referencedBackends, refPath, featureFlags)
-				route.Conditions = append(route.Conditions, conds...)
-				resolvedBackend = resolved
-			}
-
 			ref, conds := createBackendRef(
 				ref,
 				route,
@@ -162,7 +155,7 @@ func addBackendRefsToRules(
 				services,
 				refPath,
 				backendTLSPolicies,
-				resolvedBackend,
+				referencedBackends,
 				featureFlags,
 			)
 
@@ -304,27 +297,16 @@ func resolveInferencePoolRef(
 	return ref, true
 }
 
-// resolveBackendRef resolves a backendRef that targets a Backend. It returns the Backend to use, or
-// nil with conditions explaining why it cannot be used: the Backend does not exist (recorded in the map
+// resolveBackendRef resolves a validated backendRef that targets a Backend. It returns the Backend to use,
+// or nil with conditions explaining why it cannot be used: the Backend does not exist (recorded in the map
 // with a nil Source), it is invalid, or the backendRef sets a port other than the Backend's port.
 func resolveBackendRef(
 	ref RouteBackendRef,
 	routeNs string,
 	referencedBackends map[types.NamespacedName]*ReferencedBackend,
 	refPath *field.Path,
-	featureFlags FeatureFlags,
 ) (*ReferencedBackend, []conditions.Condition) {
-	// No Backends are watched without experimental features; validateRouteBackendRef reports the rejection.
-	if !featureFlags.Experimental {
-		return nil, nil
-	}
-
 	backendNsName := backendNsNameFromRef(ref.BackendRef, routeNs)
-
-	// validateRouteBackendRef rejects a reference to a Backend in another namespace.
-	if backendNsName.Namespace != routeNs {
-		return nil, nil
-	}
 
 	refBackend, exists := referencedBackends[backendNsName]
 	if !exists || refBackend == nil || refBackend.Source == nil {
@@ -357,6 +339,39 @@ func resolveBackendRef(
 	}
 
 	return refBackend, nil
+}
+
+// createBackendRefForBackend builds the BackendRef for a validated backendRef that targets a Backend.
+// A Backend is not a Service: it has no Service port, ExternalName, BackendTLSPolicy, or AppProtocol. Its
+// endpoints and port come from the Backend itself.
+func createBackendRefForBackend(
+	ref RouteBackendRef,
+	routeNs string,
+	referencedBackends map[types.NamespacedName]*ReferencedBackend,
+	refPath *field.Path,
+	weight int32,
+) (BackendRef, []conditions.Condition) {
+	backendRef := BackendRef{
+		BackendNsName:         backendNsNameFromRef(ref.BackendRef, routeNs),
+		Weight:                weight,
+		IsMirrorBackend:       ref.MirrorBackendIdx != nil,
+		IsExternalAuthBackend: ref.ExternalAuthBackendIdx != nil,
+		IsBackend:             true,
+		EndpointPickerConfig:  ref.EndpointPickerConfig,
+		SessionPersistence:    ref.SessionPersistence,
+	}
+
+	refBackend, conds := resolveBackendRef(ref, routeNs, referencedBackends, refPath)
+	if refBackend == nil {
+		backendRef.InvalidForGateways = make(map[types.NamespacedName]conditions.Condition)
+		return backendRef, conds
+	}
+
+	backendRef.PodSelector = refBackend.PodSelector
+	backendRef.BackendPort = int32(refBackend.Source.Spec.Port.Number)
+	backendRef.Valid = true
+
+	return backendRef, nil
 }
 
 // invalidateRuleIfExternalAuthBackendUnresolved marks a rule's filters invalid when it carries an
@@ -401,7 +416,7 @@ func createBackendRef(
 	services map[types.NamespacedName]*v1.Service,
 	refPath *field.Path,
 	backendTLSPolicies map[types.NamespacedName]*BackendTLSPolicy,
-	resolvedBackend *ReferencedBackend,
+	referencedBackends map[types.NamespacedName]*ReferencedBackend,
 	featureFlags FeatureFlags,
 ) (BackendRef, []conditions.Condition) {
 	// Data plane will handle invalid ref by responding with 500.
@@ -441,47 +456,13 @@ func createBackendRef(
 		return backendRef, []conditions.Condition{cond}
 	}
 
-	// A Backend is not a Service: it has no Service port, ExternalName, BackendTLSPolicy, or
-	// AppProtocol. Its endpoints and port come from the Backend itself.
-	if resolvedBackend != nil {
-		backendNsName := types.NamespacedName{
-			Name:      resolvedBackend.Source.Name,
-			Namespace: resolvedBackend.Source.Namespace,
-		}
-
-		return BackendRef{
-			BackendNsName:         backendNsName,
-			PodSelector:           resolvedBackend.PodSelector,
-			BackendPort:           int32(resolvedBackend.Source.Spec.Port.Number),
-			Valid:                 true,
-			Weight:                weight,
-			IsMirrorBackend:       ref.MirrorBackendIdx != nil,
-			IsExternalAuthBackend: ref.ExternalAuthBackendIdx != nil,
-			IsBackend:             true,
-			EndpointPickerConfig:  ref.EndpointPickerConfig,
-			SessionPersistence:    ref.SessionPersistence,
-		}, nil
+	if refIsBackend(ref.BackendRef) {
+		return createBackendRefForBackend(ref, route.Source.GetNamespace(), referencedBackends, refPath, weight)
 	}
 
 	ns := route.Source.GetNamespace()
 	if ref.Namespace != nil {
 		ns = string(*ref.Namespace)
-	}
-
-	// Reached when resolveBackendRef returned nil because the Backend does not exist or is invalid. It
-	// already reported why; looking the name up as a Service would add a misleading second condition.
-	if refIsBackend(ref.BackendRef) {
-		return BackendRef{
-			BackendNsName:         backendNsNameFromRef(ref.BackendRef, route.Source.GetNamespace()),
-			Weight:                weight,
-			Valid:                 false,
-			IsMirrorBackend:       ref.MirrorBackendIdx != nil,
-			IsExternalAuthBackend: ref.ExternalAuthBackendIdx != nil,
-			IsBackend:             true,
-			InvalidForGateways:    make(map[types.NamespacedName]conditions.Condition),
-			EndpointPickerConfig:  ref.EndpointPickerConfig,
-			SessionPersistence:    ref.SessionPersistence,
-		}, nil
 	}
 
 	svcNsName := types.NamespacedName{Name: string(ref.Name), Namespace: ns}
@@ -838,7 +819,18 @@ func validateRouteBackendRef(
 
 	// The generic validator below is Service-only, so GRPCRoute Backend refs are validated here.
 	if routeType == RouteTypeGRPC && refIsBackend(ref.BackendRef) {
-		return validateBackendResourceRef(ref.BackendRef, routeNs, path)
+		if valid, cond := validateBackendResourceRef(ref.BackendRef, routeNs, path); !valid {
+			return false, cond
+		}
+
+		if ref.Weight != nil {
+			if err := validateWeight(*ref.Weight); err != nil {
+				valErr := field.Invalid(path.Child("weight"), *ref.Weight, err.Error())
+				return false, conditions.NewRouteBackendRefUnsupportedValue(valErr.Error())
+			}
+		}
+
+		return true, conditions.Condition{}
 	}
 
 	return validateBackendRef(ref.BackendRef, routeNs, refGrantResolver, path)
