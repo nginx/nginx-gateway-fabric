@@ -66,6 +66,22 @@ on:
         required: false
         type: string
         default: ''
+      docker_registry:
+        description: |
+          Docker registry for base images. Defaults to docker.io, matching
+          the Makefile default. Release prep passes the environment-specific
+          value from vars.DOCKER_REGISTRY.
+        required: false
+        type: string
+        default: 'docker.io'
+      ghcr_registry:
+        description: |
+          GitHub Container Registry for base images. Defaults to ghcr.io,
+          matching the Makefile default. Release prep passes the
+          environment-specific value from vars.GHCR_REGISTRY.
+        required: false
+        type: string
+        default: 'ghcr.io'
       staging:
         description: |
           Build for release prep: push to the staging registry and install
@@ -273,7 +289,7 @@ jobs:
       - name: Login to F5 Artifactory
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ${{ vars.DOCKER_REGISTRY }}
+          registry: ${{ inputs.docker_registry }}
           username: ${{ env.ARTIFACTORY_USER }}
           password: ${{ env.ARTIFACTORY_TOKEN }}
 
@@ -391,8 +407,8 @@ jobs:
           # branch names and commit messages, in every published image.
           provenance: mode=min
           build-args: |
-            DOCKER_REGISTRY=${{ vars.DOCKER_REGISTRY }}
-            GHCR_REGISTRY=${{ vars.GHCR_REGISTRY }}
+            DOCKER_REGISTRY=${{ inputs.docker_registry }}
+            GHCR_REGISTRY=${{ inputs.ghcr_registry }}
             HTTP_PROXY=${{ env.HTTP_PROXY }}
             HTTPS_PROXY=${{ env.HTTPS_PROXY }}
             NO_PROXY=${{ env.NO_PROXY }}

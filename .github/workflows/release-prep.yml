@@ -455,6 +455,8 @@ jobs:
       source_ref: ${{ needs.vars.outputs.sha }}
       dry_run: ${{ inputs.dry_run }}
       runner: ${{ vars.PROXY_RUNNER }}
+      docker_registry: ${{ vars.DOCKER_REGISTRY }}
+      ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       # OSS images go to staging too, so publish promotes every image from
       # one place rather than testing a mix of staged and public builds.
       staging: true
@@ -483,6 +485,8 @@ jobs:
       source_ref: ${{ needs.vars.outputs.sha }}
       dry_run: ${{ inputs.dry_run }}
       runner: ${{ vars.PROXY_RUNNER }}
+      docker_registry: ${{ vars.DOCKER_REGISTRY }}
+      ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       # Licensed packages come from the staging package host: a release ships
       # a specific patched NGINX Plus build, so it must resolve that package.
       staging: true
@@ -511,6 +515,8 @@ jobs:
       source_ref: ${{ needs.vars.outputs.sha }}
       dry_run: ${{ inputs.dry_run }}
       runner: ${{ vars.PROXY_RUNNER }}
+      docker_registry: ${{ vars.DOCKER_REGISTRY }}
+      ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       staging: true
     permissions:
       contents: read
@@ -532,6 +538,8 @@ jobs:
       source_ref: ${{ needs.vars.outputs.sha }}
       dry_run: ${{ inputs.dry_run }}
       runner: ${{ vars.PROXY_RUNNER }}
+      docker_registry: ${{ vars.DOCKER_REGISTRY }}
+      ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       staging: true
     permissions:
       contents: read

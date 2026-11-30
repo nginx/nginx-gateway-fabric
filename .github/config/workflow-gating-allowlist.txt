@@ -13,7 +13,7 @@ functional.yml::functional-tests::login:<computed>
 build.yml::build::login:docker.io
 
 # A pull, not a push: authenticates to the Artifactory Docker Hub mirror to
-# pull base images. The registry is vars.DOCKER_REGISTRY so it appears as
+# pull base images. The registry is inputs.docker_registry so it appears as
 # <computed>. Both repositories need this login for every Docker build.
 build.yml::build::login:<computed>
 
