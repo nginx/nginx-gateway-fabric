@@ -35,6 +35,7 @@ Rules (`docs/developer/testing.md`, `go-style-guide.md`):
 - Tests are mostly in-package (white-box), e.g. `package graph`, `package config`.
 - Compare structs with `helpers.Diff(want, got)` (wraps `cmp.Diff`); build pointers with `helpers.GetPointer`.
 - Do not assert on log output.
+- Assert what a caller can observe (rendered config, graph output, status conditions, returned errors) so the test survives refactors. Assert fake call counts only when the call itself is the behaviour (an API write, a config push).
 - A bug fix starts with a unit test that reproduces the bug. A feature needs positive and negative cases. Check `cover.html`; codecov is informational only.
 
 ```go
@@ -91,6 +92,14 @@ They check CRD `XValidation` and kubebuilder rules by creating objects on a real
 - Use a per-process namespace (`GinkgoParallelProcess()`), `resourceManager.ApplyFromFiles`, and `framework.AddNginxLogsAndEventsToReport` in `AfterEach`.
 - Wait by polling, never sleep: `Eventually(func(g Gomega){...}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500*time.Millisecond).Should(Succeed())`, or `rm.WaitFor*`. Timeouts come from `framework.DefaultTimeoutConfig()`.
 - Do not add `FlakeAttempts` to hide a flake (only `tracing_test.go` has one). Log through `GinkgoWriter`. Never commit `F`/`X` focus prefixes.
+
+### Reporting NFR numbers
+
+Previous results are in `tests/results/<suite>/<version>/`. Before you report a speedup or regression from a performance, scale, reconfig or longevity run:
+
+- Compare against the latest earlier version in `tests/results/` on the same cluster shape, and say so if they differ.
+- Repeat the run or give the spread. One run is not a trend.
+- Name what limited the number (CPU, the load generator, cluster API rate, NGINX reload time) and check the run had no errors or restarts that would explain it.
 
 ## Conformance
 

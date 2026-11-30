@@ -24,6 +24,8 @@ description: 'Task planning and approach strategy for NGF. Use when starting any
    - Status (`internal/controller/status`), telemetry, Helm chart, operator, deploy manifests
 5. **Check the invariants** in `.github/copilot-instructions.md`.
 6. **Identify the test surface:** unit (positive and negative), CEL, functional, Helm. See `ngf-testing`.
+   - If a design choice depends on behaviour you can check by running something (how NGINX treats a directive, what the API server does with a CEL rule), run the experiment instead of guessing or asking. For NGINX, `nginx -t` on a small config in the NGINX image settles most questions the docs leave open.
+   - If the code has an unusual shape, read why before planning around it: `git log -S`, `git blame` and the PR that introduced it.
 7. **Produce a plan.** List the files to change in order and what the change must not break.
 
 ## Scope Assessment

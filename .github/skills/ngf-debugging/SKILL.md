@@ -46,12 +46,16 @@ description: 'Debugging and troubleshooting patterns for NGF. Use when diagnosin
 
 ## Debugging Workflow
 
-1. **Reproduce.** Get the exact status condition, log line or nginx error.
+1. **Reproduce.** Get the exact status condition, log line or nginx error. Reproduce it yourself before asking the user to.
 2. **Assess security impact.** Can a namespaced tenant trigger it? Does it expose data in logs or status? If exploitable, flag it before fixing.
 3. **Locate the layer:** API/CEL, graph, dataplane, generator/template, agent push, provisioner, status.
-4. **Isolate** the smallest resource set that triggers it.
-5. **Fix** in the correct layer; do not patch templates for validation bugs.
-6. **Prevent.** Write the failing unit test first, then fix; include negative or malicious input for validation bugs.
+4. **Narrow by evidence.** List the candidate causes, then rule them out with output you observed (a failing unit test, a log line, the rendered config), not reasoning. For a regression, read the history first: `git log -S '<symbol>' -- <path>`, `git log -L` on the function, and the PR that introduced it (`gh pr view <n>`).
+5. **Isolate** the smallest resource set that triggers it.
+6. **Fix the root cause** in the layer where the system first goes wrong; do not patch templates for validation bugs. A nil check or retry is a fix only if the state it handles is legitimate. If evidence refutes a hypothesis, revert the changes it motivated; "might help" changes do not ship.
+7. **Prevent.** Write the failing unit test first, then fix; include negative or malicious input for validation bugs. Keep the failing test as its own commit before the fix when practical.
+8. **Verify where it failed.** A unit test proves a branch; it does not prove the original symptom is gone. If the bug was seen as an NGINX reload error or a status condition, check that output again (functional test or kind cluster), or say it was not rechecked.
+
+If two fixes based on the same assumption have failed, stop and test the assumption directly before writing a third.
 
 ## Useful Commands
 

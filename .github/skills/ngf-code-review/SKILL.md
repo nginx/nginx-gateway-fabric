@@ -43,6 +43,10 @@ Confirm every claim against code, config or docs. If you cannot verify it, do no
 
 If verification is impractical (needs a CI run), drop the finding. Do not file it with a hedge.
 
+### Prove runtime findings by running them
+
+A Blocking finding that reads well can still be wrong. When a unit test can show the failure, write the failing test in the review worktree (see Local checkout and cleanup) and quote the command and its output in the finding. Typical cases: a validator that accepts input with `;`, `{` or a newline; an `execute*` function that renders a bad directive or none; a graph function that sets the wrong condition. Do not commit or push the test; the author writes the real one. The Copilot bot cannot run code, so this applies to local reviews only.
+
 ## Verify against upstream before reviewing config behaviour
 
 | What you need | Source |
@@ -75,13 +79,23 @@ Drop or downgrade when:
 2. **Check for a stack** (`gh`, `gh api`, or `gh stack`). Interactive: ask whether to review this PR only (`origin/<baseRefName>...<headRefName>`) or the full stack. Unattended: review this PR only, using siblings for context.
 3. **Get the diff:** `gh pr diff <n>` or `git diff origin/<base>...HEAD`.
 4. **Classify the change** with the table below to pick domain skills.
-5. **Read surrounding code**, not just hunks.
+5. **Read surrounding code**, not just hunks, and **look past the diff** (below).
 6. **Verify NGINX / NGF / Gateway API semantics upstream** for any change reaching a template, a validator or an API type.
 7. **Walk the dimensions** in order: Security, Correctness, Architecture, Tests, Build/chart/CI, Docs.
 8. **Verify claims** before commenting (grep, read, `make unit-test`).
 9. **Run the completeness gate.**
 10. **Produce the review** in the output format.
 11. **Clean up.**
+
+### Look past the diff
+
+Listing callers is quick with grep. The defects worth finding are the ones grep misses. For a change that looks risky, find the one fact that makes it safe (for example "this field only reaches the generator through `dataplane.Configuration`"), confirm it, and spend your time there rather than on a list of maybes. Places grep does not reach:
+
+- **Rendered config.** Two policies, filters or templates can emit the same directive into one block, so NGINX fails with a duplicate directive. Array directives such as `proxy_set_header` and `add_header` are inherited only when the block defines none, so adding one in a `location` drops every one inherited from `server` or `http`.
+- **Stored objects.** A tightened kubebuilder marker or CEL rule can reject updates to objects that were valid before. A renamed or removed field drops data on upgrade.
+- **Status consumers.** A changed condition type or reason is seen by users, by Gateway API conformance and by functional tests that match on it.
+- **Running data planes.** A config, file or gRPC change has to work for NGINX pods that are already connected while the controller rolls out.
+- **Chart and operator.** A value or RBAC rule is used by the chart templates, `deploy/**` and `operators/`.
 
 ### Local checkout and cleanup
 
@@ -255,6 +269,7 @@ An unmet row is Blocking unless the Fixed verdicts table says otherwise or (for 
 - No hard-coded product versions in evergreen docs.
 - Table separator rows are `| --- | --- |`.
 - Skill front matter has `name:` and a `description:` that says **when** to invoke it.
+- A new skill or instruction rule that a linter, CEL rule, test or make target could enforce: Non-blocking, suggest the check instead. Rules enforced in CI do not drift; prose does.
 - Links resolve to real workspace paths. `.github/` is excluded from markdownlint, so check these by hand.
 
 ---
