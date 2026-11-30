@@ -1813,18 +1813,17 @@ func (hpr *hostPathRules) buildServers(gateway *graph.Gateway) []VirtualServer {
 	servers := make([]VirtualServer, 0, len(hpr.rulesPerHost)+len(hpr.httpsListeners))
 
 	for h, rules := range hpr.rulesPerHost {
-		s := VirtualServer{
-			Hostname:  h,
-			PathRules: make([]PathRule, 0, len(rules)),
-			Port:      hpr.port,
-		}
-
 		l, ok := hpr.listenersForHost[h]
 		if !ok {
 			panic(fmt.Sprintf("no listener found for hostname: %s", h))
 		}
 
-		s.Policies = buildPolicies(gateway, l.Policies)
+		s := VirtualServer{
+			Hostname:  h,
+			PathRules: make([]PathRule, 0, len(rules)),
+			Port:      hpr.port,
+			Policies:  buildPolicies(gateway, l.Policies),
+		}
 
 		if len(l.ResolvedSecrets) > 0 {
 			s.SSL = buildSSL(l)
