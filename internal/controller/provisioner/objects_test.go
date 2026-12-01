@@ -4680,6 +4680,9 @@ func TestBuildNginxSecretsAppliesSecretLabels(t *testing.T) {
 		cfg: Config{
 			GatewayPodConfig:   &config.GatewayPodConfig{Namespace: "ngf-ns"},
 			AgentTLSSecretName: "agent-tls",
+			Plus:               true,
+			PlusUsageConfig:    &config.UsageReportConfig{},
+			EventRecorder:      &k8sEvents.FakeRecorder{},
 			SecretLabels:       map[string]string{"gateway.nginx.org/watch": "true"},
 			SecretSelector: k8slabels.SelectorFromSet(
 				k8slabels.Set{"gateway.nginx.org/watch": "true"},
@@ -4696,17 +4699,30 @@ func TestBuildNginxSecretsAppliesSecretLabels(t *testing.T) {
 		Annotations: map[string]string{"a": "b"},
 	}
 
-	objs, err := provisioner.buildNginxSecrets(objectMeta, resourceNames{agentTLS: "gw-agent-tls"}, gateway)
+	objs, err := provisioner.buildNginxSecrets(
+		objectMeta,
+		resourceNames{agentTLS: "gw-agent-tls", mgmtBootstrap: "gw-mgmt-bootstrap"},
+		gateway,
+	)
 	g.Expect(err).ToNot(HaveOccurred())
-	g.Expect(objs).To(HaveLen(1))
+	g.Expect(objs).To(HaveLen(2))
 
-	secret, ok := objs[0].(*corev1.Secret)
-	g.Expect(ok).To(BeTrue())
-	g.Expect(secret.Labels).To(Equal(map[string]string{
+	expLabels := map[string]string{
 		"app":                     "nginx",
 		"gateway.nginx.org/watch": "true",
-	}))
-	g.Expect(secret.OwnerReferences).To(HaveLen(1))
+	}
+
+	agentTLSSecret, ok := objs[0].(*corev1.Secret)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(agentTLSSecret.Labels).To(Equal(expLabels))
+	g.Expect(agentTLSSecret.OwnerReferences).To(HaveLen(1))
+
+	// mgmt-bootstrap Secret must also carry the selector label so it stays
+	// visible to the label-filtered informer cache.
+	mgmtSecret, ok := objs[1].(*corev1.Secret)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(mgmtSecret.Labels).To(Equal(expLabels))
+	g.Expect(mgmtSecret.OwnerReferences).To(HaveLen(1))
 
 	// shared objectMeta labels map must not be mutated for the other objects that use it
 	g.Expect(objectMeta.Labels).To(Equal(map[string]string{"app": "nginx"}))
