@@ -190,22 +190,24 @@ func TestValidatePathInRegexMatch(t *testing.T) {
 	testValidValuesForSimpleValidator(
 		t,
 		validator,
-		`/api/v[0-9]+`,                 // basic char class + quantifier
-		`/users/(?P<id>[0-9]+)`,        // re2-style named group
-		`/users/(?<id>[0-9]+)`,         // pcre-style named group
-		`/foo_service/\w+`,             // \w class
-		`/foo/bar`,                     // plain literal path
-		`/foo/\\$bar`,                  // escaped backslash + dollar
-		`/foo/(\w+)\1$`,                // numeric backreference
-		`/foo(?=bar)/baz`,              // lookahead
-		`/(service\/(?!private/).*)`,   // negative lookahead
-		`/rest/.*/V1/order/get/.*`,     // wildcard match
-		`/users/(?P<id>[0-9]+)/\k<id>`, // named backreference
-		`/foo(?<=/foo)\w+`,             // fixed-width lookbehind
-		`/foo(?<=\w+)bar`,              // variable-width lookbehind
-		`/foo(?=bar)`,                  // lookahead
-		`/users/(?=admin|staff)\w+`,    // alternation in lookahead
-		`/api/v1(?=/)`,                 // lookahead for slash
+		`/api/v[0-9]+`,               // basic char class + quantifier
+		`/foo_service/\w+`,           // \w class
+		`/foo/bar`,                   // plain literal path
+		`/foo/\\$bar`,                // escaped backslash + dollar
+		`/foo/(\w+)\1$`,              // numeric backreference
+		`/foo(?=bar)/baz`,            // lookahead
+		`/(service\/(?!private/).*)`, // negative lookahead
+		`/rest/.*/V1/order/get/.*`,   // wildcard match
+		`/foo(?<=/foo)\w+`,           // fixed-width lookbehind
+		`/foo(?=bar)`,                // lookahead
+		`/a(?:b)`,                    // non-capturing group
+		`/a\(?<x>`,                   // escaped paren followed by an optional '<'
+		`/a[(?<x>]`,                  // named-group syntax inside a character class
+		`/a[](?<x>]`,                 // leading ']' is a literal inside a character class
+		`/a[^](?<x>]`,                // leading ']' after '^' is a literal inside a character class
+		`/a[\](?<x>]`,                // escaped ']' inside a character class
+		`/a\Q(?<x>\E`,                // named-group syntax inside a \Q...\E literal
+		`/a(?#(?<x>)`,                // named-group syntax inside a comment
 	)
 
 	testInvalidValuesForSimpleValidator(
@@ -222,6 +224,11 @@ func TestValidatePathInRegexMatch(t *testing.T) {
 		`(\w+)\2$`,                  // invalid backref: group 2 doesn't exist
 		`/users/\k<nonexistent>`,    // invalid named backreference
 		`^(([a-z])+)+$`,             // nested quantifiers not allowed
+		`/users/(?<id>[0-9]+)`,      // pcre-style named group
+		`/a[x](?<uri>.*)`,           // named group after a character class
+		`/a[[:alpha:][](?<uri>a)]`,  // named group after a POSIX class
+		`/a\\\\(?<uri>.*)`,          // named group after an escaped backslash (\\ once unescaped by NGINX)
+		`/a(?<=b(?<uri>c))d`,        // named group inside a lookbehind
 	)
 }
 

@@ -1,9 +1,7 @@
 package config
 
 import (
-	"encoding/json"
 	"fmt"
-	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -33,8 +31,19 @@ var serversTemplate = gotemplate.Must(
 		"headerToNginxVar":   headerToNginxVar,
 		"extAuthResponseVar": func(h string) string { return extAuthResponseVarPrefix + headerToNginxVar(h) },
 		"upstreamHTTPVar":    func(h string) string { return upstreamHTTPVarPrefix + headerToNginxVar(h) },
-	}).Parse(serversTemplateText),
+		"locCtx":             newLocationContext,
+	}).Parse(serversTemplateText + locationTemplateText),
 )
+
+// locationContext is the data passed to the "location" sub-template, which cannot see the root template data ($).
+type locationContext struct {
+	Loc  http.Location
+	Root http.ServerConfig
+}
+
+func newLocationContext(root http.ServerConfig, loc http.Location) locationContext {
+	return locationContext{Root: root, Loc: loc}
+}
 
 // headerToNginxVar converts an HTTP header name to its NGINX variable form.
 func headerToNginxVar(h string) string {
@@ -42,9 +51,10 @@ func headerToNginxVar(h string) string {
 }
 
 const (
-	// HeaderMatchSeparator is the separator for constructing header-based match for NJS.
-	HeaderMatchSeparator = ":"
-	rootPath             = "/"
+	rootPath = "/"
+
+	// requestURIRewrite rewrites $uri back to the original request URI.
+	requestURIRewrite = "^ $request_uri"
 
 	// extAuthPathHeader is the header name used to pass the original request path to the auth server.
 	extAuthPathHeader = "Path"
@@ -124,7 +134,7 @@ func (g GeneratorImpl) executeServers(
 	keepAliveCheck keepAliveChecker,
 	upstreams []http.Upstream,
 ) []executeResult {
-	servers, httpMatchPairs := createServers(conf, generator, keepAliveCheck, g.endpointPickerConfig)
+	servers := createServers(conf, generator, keepAliveCheck, g.endpointPickerConfig)
 
 	if g.plus {
 		healthCheckServer := createHealthCheckServer(upstreams)
@@ -161,23 +171,11 @@ func (g GeneratorImpl) executeServers(
 		data: helpers.MustExecuteTemplate(serversTemplate, serverConfig),
 	}
 
-	// create httpMatchPair conf
-	httpMatchConf, err := json.Marshal(httpMatchPairs)
-	if err != nil {
-		// panic is safe here because we should never fail to marshal the match unless we constructed it incorrectly.
-		panic(fmt.Errorf("could not marshal http match pairs: %w", err))
-	}
-
-	httpMatchResult := executeResult{
-		dest: httpMatchVarsFile,
-		data: httpMatchConf,
-	}
-
 	includeFileResults := createIncludeExecuteResultsFromServers(servers)
 
-	allResults := make([]executeResult, 0, len(includeFileResults)+2)
+	allResults := make([]executeResult, 0, len(includeFileResults)+1)
 	allResults = append(allResults, includeFileResults...)
-	allResults = append(allResults, serverResult, httpMatchResult)
+	allResults = append(allResults, serverResult)
 
 	return allResults
 }
@@ -199,9 +197,8 @@ func createServers(
 	generator policies.Generator,
 	keepAliveCheck keepAliveChecker,
 	eppTLS *ngfConfig.EndpointPickerConfig,
-) ([]http.Server, httpMatchPairs) {
+) []http.Server {
 	servers := make([]http.Server, 0, len(conf.HTTPServers)+len(conf.SSLServers))
-	finalMatchPairs := make(httpMatchPairs)
 	sharedTLSPorts := make(map[int32]struct{})
 
 	for _, tlsServer := range conf.TLSServers {
@@ -209,8 +206,8 @@ func createServers(
 	}
 
 	for idx, s := range conf.HTTPServers {
-		serverID := fmt.Sprintf("%d", idx)
-		httpServer, matchPairs := createServer(
+		serverID := createServerID(httpServerIDPrefix, idx)
+		httpServer := createServer(
 			s,
 			serverID,
 			generator,
@@ -219,15 +216,14 @@ func createServers(
 			eppTLS,
 		)
 		servers = append(servers, httpServer)
-		maps.Copy(finalMatchPairs, matchPairs)
 	}
 
 	disableSNI := conf.BaseHTTPConfig.DisableSNIHostValidation
 
 	for idx, s := range conf.SSLServers {
-		serverID := fmt.Sprintf("SSL_%d", idx)
+		serverID := createServerID(sslServerIDPrefix, idx)
 
-		sslServer, matchPairs := createSSLServer(
+		sslServer := createSSLServer(
 			s,
 			serverID,
 			generator,
@@ -241,10 +237,9 @@ func createServers(
 			sslServer.IsSocket = true
 		}
 		servers = append(servers, sslServer)
-		maps.Copy(finalMatchPairs, matchPairs)
 	}
 
-	return servers, finalMatchPairs
+	return servers
 }
 
 func createSSLServer(
@@ -255,7 +250,7 @@ func createSSLServer(
 	disableSNIHostValidation bool,
 	disableBaseProxySetHeaders []string,
 	eppTLS *ngfConfig.EndpointPickerConfig,
-) (http.Server, httpMatchPairs) {
+) http.Server {
 	listen := fmt.Sprint(virtualServer.Port)
 	if virtualServer.IsDefault {
 		server := http.Server{
@@ -266,10 +261,10 @@ func createSSLServer(
 			server.SSL = buildHTTPSSL(virtualServer.SSL)
 		}
 
-		return server, nil
+		return server
 	}
 
-	locs, matchPairs, grpc := createLocations(
+	locs, grpc := createLocations(
 		&virtualServer,
 		serverID,
 		generator,
@@ -302,7 +297,7 @@ func createSSLServer(
 	server.Includes = append(server.Includes, policyIncludes...)
 	server.Includes = append(server.Includes, snippetIncludes...)
 
-	return server, matchPairs
+	return server
 }
 
 // buildHTTPSSL converts a dataplane SSL config into an http.SSL config,
@@ -348,17 +343,17 @@ func createServer(
 	keepAliveCheck keepAliveChecker,
 	disableBaseProxySetHeaders []string,
 	eppTLS *ngfConfig.EndpointPickerConfig,
-) (http.Server, httpMatchPairs) {
+) http.Server {
 	listen := fmt.Sprint(virtualServer.Port)
 
 	if virtualServer.IsDefault {
 		return http.Server{
 			IsDefaultHTTP: true,
 			Listen:        listen,
-		}, nil
+		}
 	}
 
-	locs, matchPairs, grpc := createLocations(
+	locs, grpc := createLocations(
 		&virtualServer,
 		serverID,
 		generator,
@@ -383,7 +378,7 @@ func createServer(
 	server.Includes = append(server.Includes, policyIncludes...)
 	server.Includes = append(server.Includes, snippetIncludes...)
 
-	return server, matchPairs
+	return server
 }
 
 // rewriteConfig contains the configuration for a location to rewrite paths,
@@ -437,21 +432,35 @@ location /coffee {
 ---------------
 HTTP matching conditions.
 
-External location calls httpmatch NJS module. The module determines the HTTP request conditions that exist
-and which backend to use, then redirects to the appropriate internal location.
-The internal location proxies to the backend.
+The outer location holds one nested predicate location per match rule; nginx picks the first whose map variable
+is non-zero ($ngf_true for a path-only rule), else 404. Policies and filters go on the nested locations.
 
 location /coffee {
-    js_content httpmatches.match; // chooses backend1 or backend2, and redirects to appropriate internal location
+    location $ngf_match_0_0_0 {
+        proxy_pass http://backend1;
+    }
+    location $ngf_true {
+        proxy_pass http://backend2;
+    }
+    return 404;
 }
-location /_ngf-internal-rule0-route0 {
+
+On a server with regex paths, predicates nested in prefix locations also require that no regex location matches.
+
+An exact location cannot hold nested locations, so it rewrites to an internal "^~" holder location that holds them.
+
+location = /coffee {
+    rewrite ^ /_ngf-internal-exact-0-0 last;
+}
+location ^~ /_ngf-internal-exact-0-0 {
     internal;
-    proxy_pass http://backend1;
+    location $ngf_match_0_0_0 {
+        proxy_pass http://backend1;
+    }
+    return 404;
 }
-location /_ngf-internal-rule1-route0 {
-    internal;
-    proxy_pass http://backend2;
-}
+
+Hop locations only hand off with "rewrite ... last" and have RedirectLocationType.
 ---------------
 Inference extension, no HTTP matching conditions (single backend).
 
@@ -464,10 +473,10 @@ location /coffee {
     proxy_pass http://$inference_endpoint;
 }
 ---------------
-Inference extension with multiple inference backends, no HTTP matching conditions.
+Inference extension with multiple inference backends.
 
-External location rewrites via split_clients to a per-backend internal location.
-Each internal location has its own inference_epp config and proxy_pass.
+The location that would proxy is a hop location that rewrites via split_clients to a per-backend internal location.
+Each internal location has its own inference_epp config, policies, and proxy_pass.
 Internal paths use hex-encoded backend group names to avoid special characters.
 
 location /coffee {
@@ -485,49 +494,30 @@ location /_ngf-internal-inference-<hex>-backend1 {
     inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
     proxy_pass http://$inference_endpoint;
 }
----------------
-Inference extension with HTTP matching conditions (single backend).
 
-External location calls httpmatch NJS module. The module determines the match and redirects
-to the internal inference location. That location has inference_epp + proxy_pass.
-
-location /coffee {
-    js_content httpmatches.match; // redirects to internal inference location
-}
-location /_ngf-internal-inference-<hex>-backend0 {
-    internal;
-    inference_epp on;
-    inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
-}
----------------
-Inference extension with multiple backends and HTTP matching conditions.
-
-External location calls httpmatch. Match redirects to the split_clients location, which rewrites
-to the correct per-backend internal location (each with inference_epp + proxy_pass).
-
-location /coffee {
-    js_content httpmatches.match; // redirects to split_clients location
-}
-location /_ngf-internal-inference-<hex>-split-clients {
-    internal;
-    rewrite ^ $inference_split_var last; // split_clients selects backend0 or backend1
-}
-location /_ngf-internal-inference-<hex>-backend0 {
-    internal;
-    inference_epp on;
-    inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
-}
-location /_ngf-internal-inference-<hex>-backend1 {
-    internal;
-    inference_epp on;
-    inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
-}
+With HTTP matching conditions and a single inference backend, the nested predicate location proxies itself.
 */
 
-type httpMatchPairs map[string][]routeMatch
+// uriRestore controls whether a location restores the original request URI.
+type uriRestore int
+
+const (
+	uriRestoreOff uriRestore = iota
+	uriRestoreOn
+)
+
+// grpcRestoreURIRewrite restores the original request URI for gRPC locations, as grpc_pass cannot set it.
+const grpcRestoreURIRewrite = "^ $request_uri break"
+
+// locationDeps holds the server-level dependencies needed to build the locations of a PathRule.
+type locationDeps struct {
+	generator                  policies.Generator
+	keepAliveCheck             keepAliveChecker
+	mirrorPercentage           *float64
+	eppTLS                     *ngfConfig.EndpointPickerConfig
+	disableBaseProxySetHeaders []string
+	port                       int32
+}
 
 func createLocations(
 	server *dataplane.VirtualServer,
@@ -536,15 +526,15 @@ func createLocations(
 	keepAliveCheck keepAliveChecker,
 	disableBaseProxySetHeaders []string,
 	eppTLS *ngfConfig.EndpointPickerConfig,
-) ([]http.Location, httpMatchPairs, bool) {
+) ([]http.Location, bool) {
 	maxLocs, pathsAndTypes := getMaxLocationCountAndPathMap(server.PathRules)
 	locs := make([]http.Location, 0, maxLocs)
-	matchPairs := make(httpMatchPairs)
 
 	var rootPathExists bool
 	var grpcServer bool
 
 	mirrorPathToPercentage := extractMirrorTargetsWithPercentages(server.PathRules)
+	serverGuard := serverRegexGuard(server.PathRules)
 
 	for pathRuleIdx, rule := range server.PathRules {
 		if !rootPathExists && matchesRootPath(rule) {
@@ -555,50 +545,29 @@ func createLocations(
 			grpcServer = true
 		}
 
-		mirrorPercentage := mirrorPathToPercentage[rule.Path]
+		deps := locationDeps{
+			generator:                  generator,
+			port:                       server.Port,
+			keepAliveCheck:             keepAliveCheck,
+			disableBaseProxySetHeaders: disableBaseProxySetHeaders,
+			mirrorPercentage:           mirrorPathToPercentage[rule.Path],
+			eppTLS:                     eppTLS,
+		}
 		extLocations := initializeExternalLocations(rule, pathsAndTypes)
 
-		for i := range extLocations {
-			extLocations[i].Includes = createIncludesFromPolicyGenerateResult(
-				generator.GenerateForLocation(rule.Policies, extLocations[i]),
-			)
-		}
-
-		switch {
-		case !needsInternalLocationsForMatches(rule) && !rule.HasInferenceBackends:
-			locs = append(locs, updateExternalLocationsForRule(
+		if needsMatchLocations(rule) {
+			locs = append(locs, createMatchLocationsForRule(
 				serverID,
 				pathRuleIdx,
 				rule,
 				extLocations,
-				server.Port,
-				keepAliveCheck,
-				disableBaseProxySetHeaders,
-				mirrorPercentage)...,
-			)
-		case needsInternalLocationsForMatches(rule):
-			internalLocations, matches := createInternalLocationsForRule(
-				serverID,
-				pathRuleIdx,
-				rule,
-				generator,
-				server.Port,
-				keepAliveCheck,
-				disableBaseProxySetHeaders,
-				mirrorPercentage,
-				eppTLS,
-			)
-			httpMatchKey := serverID + "_" + strconv.Itoa(pathRuleIdx)
-			for i := range extLocations {
-				// FIXME(sberman): De-dupe matches and associated locations
-				// so we don't need nginx/njs to perform unnecessary matching.
-				// https://github.com/nginx/nginx-gateway-fabric/issues/662
-				extLocations[i].HTTPMatchKey = httpMatchKey
-				matchPairs[extLocations[i].HTTPMatchKey] = matches
-			}
-			locs = append(locs, extLocations...)
-			locs = append(locs, internalLocations...)
-		case rule.HasInferenceBackends:
+				serverGuard,
+				deps,
+			)...)
+			continue
+		}
+
+		if rule.HasInferenceBackends {
 			locs = append(locs, createInferenceLocationsForRule(
 				serverID,
 				pathRuleIdx,
@@ -608,10 +577,28 @@ func createLocations(
 				server.Port,
 				keepAliveCheck,
 				disableBaseProxySetHeaders,
-				mirrorPercentage,
+				deps.mirrorPercentage,
 				eppTLS)...,
 			)
+			continue
 		}
+
+		for i := range extLocations {
+			extLocations[i].Includes = createIncludesFromPolicyGenerateResult(
+				generator.GenerateForLocation(rule.Policies, extLocations[i]),
+			)
+		}
+
+		locs = append(locs, updateExternalLocationsForRule(
+			serverID,
+			pathRuleIdx,
+			rule,
+			extLocations,
+			server.Port,
+			keepAliveCheck,
+			disableBaseProxySetHeaders,
+			deps.mirrorPercentage)...,
+		)
 	}
 
 	locs = append(locs, createOIDCLocations(server.PathRules)...)
@@ -620,16 +607,277 @@ func createLocations(
 		locs = append(locs, createDefaultRootLocation())
 	}
 
+	allLocs := flattenLocations(locs)
+
 	// Add internal JWKS locations for remote JWT authentication
-	locs = append(locs, extractUniqueJWKSLocations(locs)...)
+	locs = append(locs, extractUniqueJWKSLocations(allLocs)...)
 
 	// Add internal auth_request locations for ExternalAuth filters
-	locs = append(locs, extractExternalAuthInternalLocations(locs)...)
+	locs = append(locs, extractExternalAuthInternalLocations(allLocs)...)
 
 	// Add internal locations for ai-guardrails inspection subrequests
-	locs = append(locs, extractGuardrailsInternalLocations(locs)...)
+	locs = append(locs, extractGuardrailsInternalLocations(allLocs)...)
 
-	return locs, matchPairs, grpcServer
+	return locs, grpcServer
+}
+
+// flattenLocations returns the provided locations followed, depth-first, by their nested Children.
+func flattenLocations(locs []http.Location) []http.Location {
+	result := make([]http.Location, 0, len(locs))
+	for _, loc := range locs {
+		result = append(result, loc)
+		result = append(result, flattenLocations(loc.Children)...)
+	}
+
+	return result
+}
+
+// createMatchLocationsForRule builds the outer locations of a PathRule that needs matching, each holding one
+// nested predicate location per MatchRule. An exact path rewrites to an internal holder location instead.
+func createMatchLocationsForRule(
+	serverID string,
+	pathRuleIdx int,
+	rule dataplane.PathRule,
+	extLocations []http.Location,
+	serverGuard regexGuard,
+	deps locationDeps,
+) []http.Location {
+	if len(extLocations) == 0 {
+		return nil
+	}
+
+	locs := make([]http.Location, 0, 2*len(extLocations))
+
+	for _, loc := range extLocations {
+		if !strings.HasPrefix(loc.Path, "= ") {
+			guarded := outerLocationRegexGuard(rule, loc, serverGuard)
+			loc.Children = createMatchChildren(serverID, pathRuleIdx, rule, guarded, uriRestoreOff, deps)
+			loc.Return = &http.Return{Code: http.StatusNotFound}
+			locs = append(locs, loc)
+
+			continue
+		}
+
+		holderPath := createExactHolderPath(serverID, pathRuleIdx)
+		loc.Rewrites = []string{fmt.Sprintf("^ %s last", holderPath)}
+		loc = setHopLocation(loc, rule, deps.generator)
+		locs = append(locs, loc, http.Location{
+			Path: "^~ " + holderPath,
+			Type: http.InternalLocationType,
+			Children: createMatchChildren(
+				serverID,
+				pathRuleIdx,
+				rule,
+				outerLocationRegexGuard(rule, loc, serverGuard),
+				uriRestoreOn,
+				deps,
+			),
+			Return: &http.Return{Code: http.StatusNotFound},
+		})
+	}
+
+	if rule.HasInferenceBackends {
+		locs = append(locs, createInferenceBackendLocationsForMatches(serverID, pathRuleIdx, rule, deps)...)
+	}
+
+	return locs
+}
+
+// setHopLocation marks a location that only hands the request off with an internal "rewrite ... last".
+// Tracing starts in the first location a request enters, so the hop location carries the trace-start policy config.
+func setHopLocation(loc http.Location, rule dataplane.PathRule, generator policies.Generator) http.Location {
+	loc.Type = http.RedirectLocationType
+	loc.Includes = createIncludesFromPolicyGenerateResult(generator.GenerateForLocation(rule.Policies, loc))
+
+	return loc
+}
+
+// createExactHolderPath returns the URI of the internal location holding an exact path's predicate locations.
+func createExactHolderPath(serverID string, pathRuleIdx int) string {
+	return fmt.Sprintf("%s-exact-%s-%d", http.InternalRoutePathPrefix, serverID, pathRuleIdx)
+}
+
+// matchRulesToEmit returns the MatchRules that get a predicate location, dropping those after the first path-only one.
+func matchRulesToEmit(rules []dataplane.MatchRule) []dataplane.MatchRule {
+	for i, r := range rules {
+		if isPathOnlyMatch(r.Match) {
+			return rules[:i+1]
+		}
+	}
+
+	return rules
+}
+
+// matchPredicateVariable returns the predicate variable that selects the nested location of a MatchRule.
+func matchPredicateVariable(
+	serverID string,
+	pathRuleIdx,
+	matchRuleIdx int,
+	match dataplane.Match,
+	guarded regexGuard,
+) string {
+	if guarded == regexGuardOff && isPathOnlyMatch(match) {
+		return alwaysTrueVariable
+	}
+
+	return matchPredicateVariableName(serverID, pathRuleIdx, matchRuleIdx, guarded)
+}
+
+// createMatchChildren builds one nested predicate location per MatchRule of the PathRule, in MatchRule order.
+func createMatchChildren(
+	serverID string,
+	pathRuleIdx int,
+	rule dataplane.PathRule,
+	guarded regexGuard,
+	restore uriRestore,
+	deps locationDeps,
+) []http.Location {
+	matchRules := matchRulesToEmit(rule.MatchRules)
+	children := make([]http.Location, 0, len(matchRules))
+
+	for matchRuleIdx, r := range matchRules {
+		child := http.Location{
+			Path:              matchPredicateVariable(serverID, pathRuleIdx, matchRuleIdx, r.Match, guarded),
+			Type:              getLocationTypeForMatchRule(r),
+			RestoreRequestURI: restore == uriRestoreOn,
+		}
+
+		if rule.HasInferenceBackends && len(r.BackendGroup.Backends) > 1 {
+			// The rewrite restarts location lookup before location-phase policies run, so they go on the per-backend locations.
+			child.Rewrites = append(child.Rewrites, inferenceSplitClientsRewrite(r.BackendGroup.Name()))
+			children = append(children, setHopLocation(child, rule, deps.generator))
+
+			continue
+		}
+
+		child.Includes = createIncludesFromPolicyGenerateResult(
+			deps.generator.GenerateForLocation(rule.Policies, child),
+		)
+
+		child = updateLocation(
+			r,
+			rule,
+			child,
+			deps.port,
+			deps.keepAliveCheck,
+			deps.disableBaseProxySetHeaders,
+			deps.mirrorPercentage,
+			serverID,
+			matchRuleIdx,
+			pathRuleIdx,
+		)
+
+		if rule.HasInferenceBackends && len(r.BackendGroup.Backends) == 1 {
+			child.InferenceEPP = buildInferenceEPPConfig(r.BackendGroup.Backends[0], deps.eppTLS)
+		}
+
+		children = append(children, child)
+	}
+
+	return children
+}
+
+// createInferenceBackendLocationsForMatches creates the per-backend internal locations that predicate locations
+// with several inference backends rewrite to. MatchRules sharing a BackendGroup share its locations.
+func createInferenceBackendLocationsForMatches(
+	serverID string,
+	pathRuleIdx int,
+	rule dataplane.PathRule,
+	deps locationDeps,
+) []http.Location {
+	var locs []http.Location
+
+	// The BackendGroup name is unique across routes.
+	seenBackendGroups := make(map[string]struct{})
+
+	for matchRuleIdx, r := range matchRulesToEmit(rule.MatchRules) {
+		if len(r.BackendGroup.Backends) <= 1 {
+			continue
+		}
+
+		bgName := r.BackendGroup.Name()
+		if _, seen := seenBackendGroups[bgName]; seen {
+			continue
+		}
+		seenBackendGroups[bgName] = struct{}{}
+
+		locs = appendInferenceBackendLocations(
+			locs,
+			serverID,
+			pathRuleIdx,
+			matchRuleIdx,
+			r,
+			rule,
+			deps.generator,
+			deps.port,
+			deps.keepAliveCheck,
+			deps.disableBaseProxySetHeaders,
+			deps.mirrorPercentage,
+			deps.eppTLS,
+		)
+	}
+
+	return locs
+}
+
+const (
+	// httpServerIDPrefix prefixes the index of an HTTP server to form its server ID.
+	httpServerIDPrefix = ""
+	// sslServerIDPrefix prefixes the index of an SSL server to form its server ID.
+	sslServerIDPrefix = "SSL_"
+)
+
+// createServerID returns the ID of the server at index idx, used in the names of its variables and locations.
+func createServerID(prefix string, idx int) string {
+	return fmt.Sprintf("%s%d", prefix, idx)
+}
+
+// buildMatchMaps returns the predicate maps of every PathRule that needs matching, plus the regex hit maps.
+// It must make the same decisions as createLocations, so it uses the same helpers.
+func buildMatchMaps(servers []dataplane.VirtualServer, serverIDPrefix string) []shared.Map {
+	var result []shared.Map
+	seen := make(map[string]struct{})
+
+	add := func(maps ...shared.Map) {
+		for _, m := range maps {
+			if _, exists := seen[m.Variable]; exists {
+				continue
+			}
+			seen[m.Variable] = struct{}{}
+			result = append(result, m)
+		}
+	}
+
+	for serverIdx, s := range servers {
+		if s.IsDefault {
+			continue
+		}
+
+		serverID := createServerID(serverIDPrefix, serverIdx)
+		serverGuard := serverRegexGuard(s.PathRules)
+
+		if hitMap := buildRegexHitMap(serverID, s.PathRules); hitMap != nil {
+			add(*hitMap)
+		}
+
+		_, pathsAndTypes := getMaxLocationCountAndPathMap(s.PathRules)
+
+		for pathRuleIdx, rule := range s.PathRules {
+			if !needsMatchLocations(rule) {
+				continue
+			}
+
+			for _, loc := range initializeExternalLocations(rule, pathsAndTypes) {
+				guarded := outerLocationRegexGuard(rule, loc, serverGuard)
+
+				for matchRuleIdx, r := range matchRulesToEmit(rule.MatchRules) {
+					add(buildMatchPredicateMaps(serverID, pathRuleIdx, matchRuleIdx, r.Match, guarded)...)
+				}
+			}
+		}
+	}
+
+	return result
 }
 
 func updateExternalLocationsForRule(
@@ -660,121 +908,6 @@ func updateExternalLocationsForRule(
 	return extLocations
 }
 
-func createInternalLocationsForRule(
-	serverID string,
-	pathRuleIdx int,
-	rule dataplane.PathRule,
-	generator policies.Generator,
-	port int32,
-	keepAliveCheck keepAliveChecker,
-	disableBaseProxySetHeaders []string,
-	mirrorPercentage *float64,
-	eppTLS *ngfConfig.EndpointPickerConfig,
-) ([]http.Location, []routeMatch) {
-	// Calculate the capacity needed (may over-estimate due to dedup of shared backend groups).
-	capacity := 0
-	for _, r := range rule.MatchRules {
-		if !rule.HasInferenceBackends {
-			capacity++ // intLocation (always created for non-inference)
-		} else {
-			if len(r.BackendGroup.Backends) > 1 {
-				capacity++ // intSplitClientsLocation (created for multiple backends)
-			}
-			capacity += len(r.BackendGroup.Backends) // one internal proxy-pass location per backend
-		}
-	}
-
-	internalLocations := make([]http.Location, 0, capacity)
-	matches := make([]routeMatch, 0, len(rule.MatchRules))
-
-	// Multiple matches on a single route rule share the same internal inference
-	// locations. Track backend groups whose locations have already been created.
-	seenBackendGroups := make(map[string]struct{})
-
-	for matchRuleIdx, r := range rule.MatchRules {
-		var intLocation http.Location
-		var match routeMatch
-
-		if !rule.HasInferenceBackends {
-			intLocation, match = initializeInternalMatchLocation(pathRuleIdx, matchRuleIdx, r.Match, rule.GRPC)
-			intLocation.Includes = createIncludesFromPolicyGenerateResult(
-				generator.GenerateForInternalLocation(rule.Policies),
-			)
-			intLocation = updateLocation(
-				r,
-				rule,
-				intLocation,
-				port,
-				keepAliveCheck,
-				disableBaseProxySetHeaders,
-				mirrorPercentage,
-				serverID,
-				matchRuleIdx,
-				pathRuleIdx,
-			)
-			internalLocations = append(internalLocations, intLocation)
-		} else {
-			// Multiple inference backends with matches need 3 location types:
-			// 1. (external location) external match location → redirects to split clients location
-			// 2. (intSplitClientsLocation) internal split clients location → rewrites to per-backend location
-			// 3. (intLocation) per-backend internal location with inference_epp + proxy_pass
-			//
-			// Single inference backend with matches needs 2 locations:
-			// 1. (external location) external match location → redirects to internal location
-			// 2. (intLocation) internal location with inference_epp + proxy_pass
-
-			// Check if locations for this backend group already exist (multiple matches
-			// sharing the same backend group should share internal locations).
-			// Use the BackendGroup name as the dedup key — it includes the route's
-			// namespace, name, and rule index, making it unique across routes.
-			bgName := r.BackendGroup.Name()
-			multipleBackends := len(r.BackendGroup.Backends) > 1
-
-			if _, seen := seenBackendGroups[bgName]; !seen {
-				seenBackendGroups[bgName] = struct{}{}
-				internalLocations = appendInferenceBackendLocations(
-					internalLocations,
-					serverID,
-					pathRuleIdx,
-					matchRuleIdx,
-					r,
-					rule,
-					generator,
-					port,
-					keepAliveCheck,
-					disableBaseProxySetHeaders,
-					mirrorPercentage,
-					eppTLS,
-				)
-
-				if multipleBackends {
-					intSplitClientsLocation := initializeInternalInferenceSplitClientsLocation(bgName)
-					intSplitClientsLocation.Includes = createIncludesFromPolicyGenerateResult(
-						generator.GenerateForInternalLocation(rule.Policies),
-					)
-					intSplitClientsLocation.Rewrites = append(
-						intSplitClientsLocation.Rewrites,
-						inferenceSplitClientsRewrite(bgName),
-					)
-					internalLocations = append(internalLocations, intSplitClientsLocation)
-				}
-			}
-
-			// Point the match at the group's locations, whether created above or
-			// by a previous match rule.
-			if multipleBackends {
-				match = createRouteMatch(r.Match, createInternalInferenceSplitClientsPath(bgName))
-			} else {
-				match = createRouteMatch(r.Match, createInternalInferenceBackendPath(bgName, 0))
-			}
-		}
-
-		matches = append(matches, match)
-	}
-
-	return internalLocations, matches
-}
-
 func createInferenceLocationsForRule(
 	serverID string,
 	pathRuleIdx int,
@@ -787,7 +920,7 @@ func createInferenceLocationsForRule(
 	mirrorPercentage *float64,
 	eppTLS *ngfConfig.EndpointPickerConfig,
 ) []http.Location {
-	// There will only be one rule.MatchRules, since if there are multiple, createInternalLocationsForRule
+	// There will only be one rule.MatchRules, since if there are multiple, createMatchLocationsForRule
 	// would have been called instead.
 	//
 	// Single backend:  1 external location with inference_epp + proxy_pass (no internal locations).
@@ -805,11 +938,12 @@ func createInferenceLocationsForRule(
 	for matchRuleIdx, r := range rule.MatchRules {
 		if len(r.BackendGroup.Backends) > 1 {
 			// Multiple inference backends: external location rewrites to a split_clients variable
-			// that selects a per-backend internal location.
+			// that selects a per-backend internal location. The rewrite restarts location lookup before
+			// location-phase policies run, so they go on the per-backend locations.
 			rewrite := inferenceSplitClientsRewrite(r.BackendGroup.Name())
 			for i := range extLocations {
 				extLocations[i].Rewrites = append(extLocations[i].Rewrites, rewrite)
-				extLocations[i].Type = http.ExternalLocationType
+				extLocations[i] = setHopLocation(extLocations[i], rule, generator)
 			}
 
 			locs = appendInferenceBackendLocations(
@@ -830,6 +964,9 @@ func createInferenceLocationsForRule(
 			// Single inference backend: the external location does everything.
 			b := r.BackendGroup.Backends[0]
 			for i := range extLocations {
+				extLocations[i].Includes = createIncludesFromPolicyGenerateResult(
+					generator.GenerateForLocation(rule.Policies, extLocations[i]),
+				)
 				extLocations[i] = updateLocation(
 					r,
 					rule,
@@ -852,7 +989,7 @@ func createInferenceLocationsForRule(
 }
 
 // appendInferenceBackendLocations appends one internal location per inference backend in the match rule's
-// backend group. Each location carries its own inference_epp config and proxy_pass to that backend.
+// backend group, each with its own inference_epp config and proxy_pass.
 func appendInferenceBackendLocations(
 	locs []http.Location,
 	serverID string,
@@ -870,12 +1007,11 @@ func appendInferenceBackendLocations(
 	bgName := r.BackendGroup.Name()
 	for backendIdx, b := range r.BackendGroup.Backends {
 		intLoc := http.Location{
-			Path: createInternalInferenceBackendPath(bgName, backendIdx),
-			Type: http.InternalLocationType,
-			Includes: createIncludesFromPolicyGenerateResult(
-				generator.GenerateForInternalLocation(rule.Policies),
-			),
+			Path:              createInternalInferenceBackendPath(bgName, backendIdx),
+			Type:              http.InternalLocationType,
+			RestoreRequestURI: true,
 		}
+		intLoc.Includes = createIncludesFromPolicyGenerateResult(generator.GenerateForLocation(rule.Policies, intLoc))
 
 		singleBackendRule := r
 		singleBackendRule.BackendGroup.Backends = []dataplane.Backend{b}
@@ -1035,7 +1171,8 @@ func ruleHasCORS(rule dataplane.PathRule) bool {
 	return false
 }
 
-func needsInternalLocationsForMatches(rule dataplane.PathRule) bool {
+// needsMatchLocations reports whether a PathRule needs nested predicate locations to select a MatchRule.
+func needsMatchLocations(rule dataplane.PathRule) bool {
 	if len(rule.MatchRules) > 1 {
 		return true
 	}
@@ -1052,14 +1189,8 @@ func getMaxLocationCountAndPathMap(pathRules []dataplane.PathRule) (int, pathAnd
 	// 1. Each path rule will have at least one external location.
 	// 2. Each path rule may have an additional external location if it's a non-slashed prefix path.
 	// 3. There may be an additional location for the default root path.
-	// 4. For inference backends:
-	//    - Single backend without matches: 1 external location with EPP and proxy pass
-	//    - Single backend with matches: 1 external + 1 internal location with EPP and proxy pass
-	//    - Multiple backends without matches: 1 external + numBackends internal locations
-	//    - Multiple backends with matches: 1 external + 1 split clients + numBackends internal locations
-	//    Shared backend groups may be counted more than once, so this is an upper bound.
-	// 5. For non-inference backends with matches:
-	//    - Each match rule gets an internal location
+	// 4. A path rule that needs matching adds an internal holder location for each exact path.
+	// 5. For inference backends, a match rule with multiple backends adds one internal location per backend.
 	// We also return a map of all paths and their types.
 
 	maxLocs := 0
@@ -1075,31 +1206,27 @@ func getMaxLocationCountAndPathMap(pathRules []dataplane.PathRule) (int, pathAnd
 		}
 		pathsAndTypes[rule.Path][rule.PathType] = struct{}{}
 
+		matches := needsMatchLocations(rule)
+
 		// Check if we need an additional external location for non-slashed prefix paths
 		if isNonSlashedPrefixPath(rule.PathType, rule.Path) {
 			maxLocs++ // Additional external location for exact match
+			if matches {
+				maxLocs++ // Internal holder location for the exact match
+			}
 		}
 
-		// Determine if we need internal locations for matches
-		needsInternalMatches := needsInternalLocationsForMatches(rule)
+		if matches && rule.PathType == dataplane.PathTypeExact {
+			maxLocs++ // Internal holder location for the exact path
+		}
 
-		// Internal locations calculation
+		if !rule.HasInferenceBackends {
+			continue
+		}
+
 		for _, matchRule := range rule.MatchRules {
-			if !rule.HasInferenceBackends {
-				// Non-inference backends with matches need internal locations
-				if needsInternalMatches {
-					maxLocs++ // Internal match location per match rule
-				}
-			} else {
-				// Inference backends calculation
-				numBackends := len(matchRule.BackendGroup.Backends)
-
-				if needsInternalMatches && numBackends > 1 {
-					maxLocs++ // Internal split clients location
-				}
-				if needsInternalMatches || numBackends > 1 {
-					maxLocs += numBackends // EPP and proxy pass share one location per backend
-				}
+			if numBackends := len(matchRule.BackendGroup.Backends); numBackends > 1 {
+				maxLocs += numBackends // EPP and proxy pass share one location per backend
 			}
 		}
 	}
@@ -1161,8 +1288,8 @@ func initializeExternalLocations(
 }
 
 func getLocationTypeForPathRule(rule dataplane.PathRule) http.LocationType {
-	if needsInternalLocationsForMatches(rule) {
-		return http.RedirectLocationType
+	if needsMatchLocations(rule) {
+		return http.ExternalLocationType
 	}
 
 	if rule.HasInferenceBackends {
@@ -1180,16 +1307,17 @@ func getLocationTypeForPathRule(rule dataplane.PathRule) http.LocationType {
 	return http.ExternalLocationType
 }
 
-// initializeInternalMatchLocation initializes the internal location that is redirected to by an
-// external location HTTP matching decision. This location will proxy_pass to the backend.
-func initializeInternalMatchLocation(
-	pathruleIdx,
-	matchRuleIdx int,
-	match dataplane.Match,
-	grpc bool,
-) (http.Location, routeMatch) {
-	path := fmt.Sprintf("%s-rule%d-route%d", http.InternalRoutePathPrefix, pathruleIdx, matchRuleIdx)
-	return createMatchLocation(path, grpc), createRouteMatch(match, path)
+// getLocationTypeForMatchRule returns the type of the nested predicate location of a MatchRule.
+func getLocationTypeForMatchRule(r dataplane.MatchRule) http.LocationType {
+	if r.Filters.RequestRedirect != nil {
+		return http.HTTPRedirectLocationType
+	}
+
+	if r.Filters.CORSFilter != nil {
+		return http.CORSLocationType
+	}
+
+	return http.ExternalLocationType
 }
 
 // createInternalInferenceLocationPath uses the globally unique backend group name for all inference destinations.
@@ -1202,20 +1330,6 @@ func createInternalInferenceLocationPath(groupName, suffix string) string {
 // inference_epp_* directives and proxy_pass to one inference backend.
 func createInternalInferenceBackendPath(groupName string, backendIdx int) string {
 	return createInternalInferenceLocationPath(groupName, fmt.Sprintf("backend%d", backendIdx))
-}
-
-// createInternalInferenceSplitClientsPath returns the path of the internal location that rewrites
-// to a location determined by a split_clients variable.
-func createInternalInferenceSplitClientsPath(groupName string) string {
-	return createInternalInferenceLocationPath(groupName, "split-clients")
-}
-
-// initializeInternalInferenceSplitClientsLocation initializes the internal inference split_clients location.
-func initializeInternalInferenceSplitClientsLocation(groupName string) http.Location {
-	return http.Location{
-		Path: createInternalInferenceSplitClientsPath(groupName),
-		Type: http.InternalLocationType,
-	}
 }
 
 // updateLocation updates a location with any relevant configurations, like proxy_pass, filters, tls settings, etc.
@@ -1240,7 +1354,11 @@ func updateLocation(
 		return location
 	}
 
-	location = updateLocationMirrorRoute(location, pathRule.Path, grpc)
+	location = updateLocationMirrorRoute(location, pathRule.Path)
+	if grpc && location.RestoreRequestURI {
+		// grpc_pass cannot set the upstream URI, so restore the original request URI with a rewrite.
+		location.Rewrites = append(location.Rewrites, grpcRestoreURIRewrite)
+	}
 	location.Includes = append(location.Includes, createIncludesFromLocationSnippetsFilters(filters.SnippetsFilters)...)
 	location = updateLocationAuthenticationFilter(location, filters.AuthenticationFilter)
 	location = updateLocationExternalAuthFilter(location, filters.ExternalAuthFilter)
@@ -1682,12 +1800,11 @@ func updateLocationCORSFilter(
 	return location
 }
 
-func updateLocationMirrorRoute(location http.Location, path string, grpc bool) http.Location {
+// updateLocationMirrorRoute marks a mirror target location as internal and restores the original request URI.
+func updateLocationMirrorRoute(location http.Location, path string) http.Location {
 	if strings.HasPrefix(path, http.InternalMirrorRoutePathPrefix) {
 		location.Type = http.InternalLocationType
-		if grpc {
-			location.Rewrites = []string{"^ $request_uri break"}
-		}
+		location.RestoreRequestURI = true
 	}
 
 	return location
@@ -1733,7 +1850,11 @@ func updateLocationRedirectFilter(
 	pathRule dataplane.PathRule,
 ) http.Location {
 	ret, rewrite := createReturnAndRewriteConfigForRedirectFilter(redirectFilter, listenerPort, pathRule)
-	if rewrite.MainRewrite != "" {
+	if rewrite != nil && rewrite.MainRewrite != "" {
+		// The main rewrite must run against the original request URI.
+		if location.RestoreRequestURI {
+			location.Rewrites = append(location.Rewrites, requestURIRewrite)
+		}
 		location.Rewrites = append(location.Rewrites, rewrite.MainRewrite)
 	}
 	location.Return = ret
@@ -1748,7 +1869,7 @@ func updateLocationRewriteFilter(
 ) http.Location {
 	rewrites := createRewritesValForRewriteFilter(rewriteFilter, pathRule)
 	if rewrites != nil {
-		if location.Type == http.InternalLocationType && rewrites.InternalRewrite != "" {
+		if location.RestoreRequestURI && rewrites.InternalRewrite != "" {
 			location.Rewrites = append(location.Rewrites, rewrites.InternalRewrite)
 		}
 		if rewrites.MainRewrite != "" {
@@ -1841,7 +1962,7 @@ func updateLocationProxySettings(
 		generateProtocolString(location.ProxySSLVerify, grpc),
 		grpc,
 		inferenceBackend,
-		location.Type,
+		uriRestoreFor(location),
 	)
 
 	location.ResponseHeaders = responseHeaders
@@ -2083,7 +2204,7 @@ func createRewritesValForRewriteFilter(
 
 	rewrites := &rewriteConfig{}
 	if filter.Path != nil {
-		rewrites.InternalRewrite = "^ $request_uri"
+		rewrites.InternalRewrite = requestURIRewrite
 
 		mainRewrite := createMainRewriteForFilters(filter.Path, pathRule)
 		if mainRewrite == "" {
@@ -2097,87 +2218,17 @@ func createRewritesValForRewriteFilter(
 	return rewrites
 }
 
-// routeMatch is an internal representation of an HTTPRouteMatch.
-// This struct is stored as a key-value pair in /etc/nginx/conf.d/matches.json with a key for the route's path.
-// The NJS httpmatches module will look up key specified in the nginx location on the request object
-// and compare the request against the Method, Headers, and QueryParams contained in routeMatch.
-// If the request satisfies the routeMatch, NGINX will redirect the request to the location RedirectPath.
-type routeMatch struct {
-	// Method is the HTTPMethod of the HTTPRouteMatch.
-	Method string `json:"method,omitempty"`
-	// RedirectPath is the path to redirect the request to if the request satisfies the match conditions.
-	RedirectPath string `json:"redirectPath,omitempty"`
-	// Headers is a list of HTTPHeaders name value pairs with the format "{name}:{value}".
-	Headers []string `json:"headers,omitempty"`
-	// QueryParams is a list of HTTPQueryParams name value pairs with the format "{name}={value}".
-	QueryParams []string `json:"params,omitempty"`
-	// Any represents a match with no match conditions.
-	Any bool `json:"any,omitempty"`
-}
-
-func createRouteMatch(match dataplane.Match, redirectPath string) routeMatch {
-	hm := routeMatch{
-		RedirectPath: redirectPath,
-	}
-
-	if isPathOnlyMatch(match) {
-		hm.Any = true
-		return hm
-	}
-
-	if match.Method != nil {
-		hm.Method = *match.Method
-	}
-
-	if match.Headers != nil {
-		headers := make([]string, 0, len(match.Headers))
-		headerNames := make(map[string]struct{})
-
-		for _, h := range match.Headers {
-			// duplicate header names are not permitted by the spec
-			// only configure the first entry for every header name (case-insensitive)
-			lowerName := strings.ToLower(h.Name)
-			if _, ok := headerNames[lowerName]; !ok {
-				headers = append(headers, createHeaderKeyValString(h))
-				headerNames[lowerName] = struct{}{}
-			}
-		}
-		hm.Headers = headers
-	}
-
-	if match.QueryParams != nil {
-		params := make([]string, 0, len(match.QueryParams))
-
-		for _, p := range match.QueryParams {
-			params = append(params, createQueryParamKeyValString(p))
-		}
-		hm.QueryParams = params
-	}
-
-	return hm
-}
-
-// The name, match type and values are delimited by "=".
-// A name, match type and value can always be recovered using strings.SplitN(arg,"=", 3).
-// Query Parameters are case-sensitive so case is preserved.
-// The match type is optional and defaults to "Exact".
-func createQueryParamKeyValString(p dataplane.HTTPQueryParamMatch) string {
-	return p.Name + "=" + string(p.Type) + "=" + p.Value
-}
-
-// The name, match type and values are delimited by ":".
-// A name, match type and value can always be recovered using strings.Split(arg, ":").
-// Header names are case-insensitive and header values are case-sensitive.
-// The match type is optional and defaults to "Exact".
-// Ex. foo:bar == FOO:bar, but foo:bar != foo:BAR,
-// We preserve the case of the name here because NGINX allows us to look up the header names in a case-insensitive
-// manner.
-func createHeaderKeyValString(h dataplane.HTTPHeaderMatch) string {
-	return h.Name + HeaderMatchSeparator + string(h.Type) + HeaderMatchSeparator + h.Value
-}
-
 func isPathOnlyMatch(match dataplane.Match) bool {
 	return match.Method == nil && len(match.Headers) == 0 && len(match.QueryParams) == 0
+}
+
+// uriRestoreFor returns whether the location restores the original request URI.
+func uriRestoreFor(location http.Location) uriRestore {
+	if location.RestoreRequestURI {
+		return uriRestoreOn
+	}
+
+	return uriRestoreOff
 }
 
 func createProxyPass(
@@ -2186,14 +2237,12 @@ func createProxyPass(
 	protocol string,
 	grpc bool,
 	inferenceBackend bool,
-	locationType http.LocationType,
+	restore uriRestore,
 ) string {
 	var requestURI string
-	// Only append $request_uri for internal locations where the URI has been changed by an
-	// internal redirect and needs to be restored to the original client request URI.
-	// For external locations, nginx's default behavior of using the processed URI is correct
-	// and also works properly with SSI (server-side includes).
-	if !grpc && locationType == http.InternalLocationType {
+	// Only append $request_uri where an internal redirect changed the URI; otherwise nginx's processed URI
+	// is correct and works with SSI (server-side includes).
+	if !grpc && restore == uriRestoreOn {
 		if filter == nil || filter.Path == nil {
 			requestURI = "$request_uri"
 		}
@@ -2210,21 +2259,6 @@ func createProxyPass(
 	}
 
 	return protocol + "://" + backendName + requestURI
-}
-
-func createMatchLocation(path string, grpc bool) http.Location {
-	var rewrites []string
-	if grpc {
-		rewrites = []string{"^ $request_uri break"}
-	}
-
-	loc := http.Location{
-		Path:     path,
-		Rewrites: rewrites,
-		Type:     http.InternalLocationType,
-	}
-
-	return loc
 }
 
 func generateProxySetHeaders(

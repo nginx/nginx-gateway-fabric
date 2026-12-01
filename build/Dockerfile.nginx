@@ -15,7 +15,6 @@ ARG NGINX_VERSION
 # renovate: datasource=github-tags depName=nginx/agent
 ARG NGINX_AGENT_VERSION=v3.12.5
 ARG NGINX_AGENT_BRANCH
-ARG NJS_DIR
 ARG NGINX_CONF_DIR
 ARG BUILD_AGENT
 ARG RUST_MODULES_DIR
@@ -68,7 +67,6 @@ RUN apk add --no-cache bash ca-certificates \
     && ln -sf /dev/stderr /var/log/nginx/error.log
 
 COPY build/entrypoint.sh /agent/entrypoint.sh
-COPY ${NJS_DIR}/ /usr/lib/nginx/modules/njs/
 COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libai_guardrails.so /usr/lib/nginx/modules/libai_guardrails.so
 COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libinference.so /usr/lib/nginx/modules/libinference.so
 COPY ${NGINX_CONF_DIR}/nginx.conf /etc/nginx/nginx.conf

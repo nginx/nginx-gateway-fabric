@@ -18,9 +18,6 @@ import (
 //			GenerateForHTTPFunc: func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles {
 //				panic("mock out the GenerateForHTTP method")
 //			},
-//			GenerateForInternalLocationFunc: func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles {
-//				panic("mock out the GenerateForInternalLocation method")
-//			},
 //			GenerateForLocationFunc: func(policiesMoqParam []policies.Policy, location http.Location) policies.GenerateResultFiles {
 //				panic("mock out the GenerateForLocation method")
 //			},
@@ -46,9 +43,6 @@ type GeneratorMock struct {
 	// GenerateForHTTPFunc mocks the GenerateForHTTP method.
 	GenerateForHTTPFunc func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles
 
-	// GenerateForInternalLocationFunc mocks the GenerateForInternalLocation method.
-	GenerateForInternalLocationFunc func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles
-
 	// GenerateForLocationFunc mocks the GenerateForLocation method.
 	GenerateForLocationFunc func(policiesMoqParam []policies.Policy, location http.Location) policies.GenerateResultFiles
 
@@ -68,11 +62,6 @@ type GeneratorMock struct {
 	calls struct {
 		// GenerateForHTTP holds details about calls to the GenerateForHTTP method.
 		GenerateForHTTP []struct {
-			// PoliciesMoqParam is the policiesMoqParam argument value.
-			PoliciesMoqParam []policies.Policy
-		}
-		// GenerateForInternalLocation holds details about calls to the GenerateForInternalLocation method.
-		GenerateForInternalLocation []struct {
 			// PoliciesMoqParam is the policiesMoqParam argument value.
 			PoliciesMoqParam []policies.Policy
 		}
@@ -106,13 +95,12 @@ type GeneratorMock struct {
 			PoliciesMoqParam []policies.Policy
 		}
 	}
-	lockGenerateForHTTP             sync.RWMutex
-	lockGenerateForInternalLocation sync.RWMutex
-	lockGenerateForLocation         sync.RWMutex
-	lockGenerateForMain             sync.RWMutex
-	lockGenerateForServer           sync.RWMutex
-	lockGenerateForStream           sync.RWMutex
-	lockGenerateForStreamServer     sync.RWMutex
+	lockGenerateForHTTP         sync.RWMutex
+	lockGenerateForLocation     sync.RWMutex
+	lockGenerateForMain         sync.RWMutex
+	lockGenerateForServer       sync.RWMutex
+	lockGenerateForStream       sync.RWMutex
+	lockGenerateForStreamServer sync.RWMutex
 }
 
 // GenerateForHTTP calls GenerateForHTTPFunc.
@@ -144,38 +132,6 @@ func (mock *GeneratorMock) GenerateForHTTPCalls() []struct {
 	mock.lockGenerateForHTTP.RLock()
 	calls = mock.calls.GenerateForHTTP
 	mock.lockGenerateForHTTP.RUnlock()
-	return calls
-}
-
-// GenerateForInternalLocation calls GenerateForInternalLocationFunc.
-func (mock *GeneratorMock) GenerateForInternalLocation(policiesMoqParam []policies.Policy) policies.GenerateResultFiles {
-	if mock.GenerateForInternalLocationFunc == nil {
-		panic("GeneratorMock.GenerateForInternalLocationFunc: method is nil but Generator.GenerateForInternalLocation was just called")
-	}
-	callInfo := struct {
-		PoliciesMoqParam []policies.Policy
-	}{
-		PoliciesMoqParam: policiesMoqParam,
-	}
-	mock.lockGenerateForInternalLocation.Lock()
-	mock.calls.GenerateForInternalLocation = append(mock.calls.GenerateForInternalLocation, callInfo)
-	mock.lockGenerateForInternalLocation.Unlock()
-	return mock.GenerateForInternalLocationFunc(policiesMoqParam)
-}
-
-// GenerateForInternalLocationCalls gets all the calls that were made to GenerateForInternalLocation.
-// Check the length with:
-//
-//	len(mockedGenerator.GenerateForInternalLocationCalls())
-func (mock *GeneratorMock) GenerateForInternalLocationCalls() []struct {
-	PoliciesMoqParam []policies.Policy
-} {
-	var calls []struct {
-		PoliciesMoqParam []policies.Policy
-	}
-	mock.lockGenerateForInternalLocation.RLock()
-	calls = mock.calls.GenerateForInternalLocation
-	mock.lockGenerateForInternalLocation.RUnlock()
 	return calls
 }
 

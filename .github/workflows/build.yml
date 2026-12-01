@@ -364,7 +364,6 @@ jobs:
           # branch names and commit messages, in every published image.
           provenance: mode=min
           build-args: |
-            NJS_DIR=internal/controller/nginx/modules/src
             NGINX_CONF_DIR=internal/controller/nginx/conf
             BUILD_AGENT=gha
             INCLUDE_NAP_WAF=${{ inputs.image == 'plus-nap-waf' && 'true' || 'false' }}

@@ -9,6 +9,8 @@ import (
 
 	"github.com/dlclark/regexp2/v2"
 	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/matchkeys"
 )
 
 const (
@@ -183,8 +185,8 @@ func validatePathInMatch(path string) error {
 // Checks:
 //  1. Non-empty.
 //  2. Satisfies NGINX location path shape.
-//  3. Compiles as a regexp2 regular expression with RE2 option to support named capturing group.
-//     No extra bans on backrefs, lookarounds, '$'.
+//  3. Compiles as a regexp2 regular expression with RE2 option.
+//  4. Has no named capture groups and no unbounded lookbehind (see rejectUnsupportedRegexConstructs).
 func validatePathInRegexMatch(path string) error {
 	if path == "" {
 		return errors.New("cannot be empty")
@@ -198,6 +200,11 @@ func validatePathInRegexMatch(path string) error {
 	}
 
 	if _, err := regexp2.Compile(path, regexp2.RE2); err != nil {
+		return fmt.Errorf("invalid regex for path %q: %w", path, err)
+	}
+
+	// NGINX unescapes the raw config word before PCRE sees it.
+	if err := rejectUnsupportedRegexConstructs(matchkeys.UnescapeNginxConfigWord(path)); err != nil {
 		return fmt.Errorf("invalid regex for path %q: %w", path, err)
 	}
 

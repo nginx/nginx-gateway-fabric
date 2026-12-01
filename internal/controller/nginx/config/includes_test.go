@@ -1053,3 +1053,39 @@ func TestCreateIncludesFromAuthZConfigs(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateIncludeExecuteResultsFromServers_Children(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	servers := []http.Server{
+		{
+			Locations: []http.Location{
+				{
+					Path:     "/coffee/",
+					Includes: []shared.Include{{Name: "parent.conf", Content: []byte("parent")}},
+					Children: []http.Location{
+						{
+							Path:     "$ngf_match_0_0_0",
+							Includes: []shared.Include{{Name: "child.conf", Content: []byte("child")}},
+							Children: []http.Location{
+								{
+									Path:     "$ngf_true",
+									Includes: []shared.Include{{Name: "grandchild.conf", Content: []byte("grandchild")}},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	results := createIncludeExecuteResultsFromServers(servers)
+
+	g.Expect(results).To(ConsistOf(
+		executeResult{dest: "parent.conf", data: []byte("parent")},
+		executeResult{dest: "child.conf", data: []byte("child")},
+		executeResult{dest: "grandchild.conf", data: []byte("grandchild")},
+	))
+}

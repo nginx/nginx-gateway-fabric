@@ -25,9 +25,15 @@ type HTTPFieldsValidator interface {
 	ValidatePathInMatch(path string) error
 	ValidatePathInRegexMatch(path string) error
 	ValidateHeaderNameInMatch(name string) error
+	// ValidateHeaderValueInMatch validates a header match value that is not a regular expression.
 	ValidateHeaderValueInMatch(value string) error
+	// ValidateHeaderRegexInMatch validates a RegularExpression header match value.
+	ValidateHeaderRegexInMatch(value string) error
 	ValidateQueryParamNameInMatch(name string) error
-	ValidateQueryParamValueInMatch(name string) error
+	// ValidateQueryParamValueInMatch validates a query parameter match value that is not a regular expression.
+	ValidateQueryParamValueInMatch(value string) error
+	// ValidateQueryParamRegexInMatch validates a RegularExpression query parameter match value.
+	ValidateQueryParamRegexInMatch(value string) error
 	ValidateMethodInMatch(method string) (valid bool, supportedValues []string)
 	ValidateRedirectScheme(scheme string) (valid bool, supportedValues []string)
 	ValidateRedirectPort(port int32) error
@@ -92,8 +98,10 @@ func (SkipValidator) ValidatePathInMatch(string) error               { return ni
 func (SkipValidator) ValidatePathInRegexMatch(string) error          { return nil }
 func (SkipValidator) ValidateHeaderNameInMatch(string) error         { return nil }
 func (SkipValidator) ValidateHeaderValueInMatch(string) error        { return nil }
+func (SkipValidator) ValidateHeaderRegexInMatch(string) error        { return nil }
 func (SkipValidator) ValidateQueryParamNameInMatch(string) error     { return nil }
 func (SkipValidator) ValidateQueryParamValueInMatch(string) error    { return nil }
+func (SkipValidator) ValidateQueryParamRegexInMatch(string) error    { return nil }
 func (SkipValidator) ValidateMethodInMatch(string) (bool, []string)  { return true, nil }
 func (SkipValidator) ValidateRedirectScheme(string) (bool, []string) { return true, nil }
 func (SkipValidator) ValidateRedirectPort(int32) error               { return nil }

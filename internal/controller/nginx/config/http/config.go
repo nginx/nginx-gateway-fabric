@@ -42,8 +42,8 @@ const (
 	InternalLocationType LocationType = "internal"
 	// ExternalLocationType defines a normal external location that is accessible by clients.
 	ExternalLocationType LocationType = "external"
-	// RedirectLocationType defines an external location that redirects to an internal location
-	// based on HTTP matching conditions.
+	// RedirectLocationType defines a location that only rewrites internally into another location.
+	// It carries the trace-start policy config, since tracing starts in the first location a request enters.
 	RedirectLocationType LocationType = "redirect"
 	// InferenceExternalLocationType defines an external location that uses the inference_epp
 	// Rust module to resolve the backend endpoint, then proxy_passes to $inference_endpoint.
@@ -92,8 +92,6 @@ type Location struct {
 	Type LocationType
 	// ProxyPassRequestHeaders renders proxy_pass_request_headers ("on"/"off"); unset leaves the directive out.
 	ProxyPassRequestHeaders string
-	// HTTPMatchKey is the key for associating HTTP match rules, used for routing and NJS module logic.
-	HTTPMatchKey string
 	// ProxyPass is the upstream backend (URL or name) to which requests are proxied.
 	ProxyPass string
 	// GuardrailsProxyPassVar, when non-empty, emits `set $guardrails_backend <value>;`
@@ -119,10 +117,14 @@ type Location struct {
 	Includes []shared.Include
 	// CORSHeaders are the CORS headers to be added for this location.
 	CORSHeaders []Header
+	// Children are nested locations rendered inside this location, before its own return.
+	Children []Location
 	// ClientMaxBodySize renders client_max_body_size in bytes; unset leaves the directive out.
 	ClientMaxBodySize int32
 	// GRPC indicates if this location proxies gRPC traffic.
 	GRPC bool
+	// RestoreRequestURI is true when $uri was changed internally before this location ran.
+	RestoreRequestURI bool
 }
 
 // AuthOIDC holds the OIDC authentication configuration for a location.

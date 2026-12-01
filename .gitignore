@@ -40,12 +40,6 @@ dist/
 # Test artifacts
 tests/**/*.csv
 
-# Node modules
-node_modules/
-
-# JS test coverage
-internal/controller/nginx/modules/coverage
-
 # MacOS Finder
 .DS_Store
 

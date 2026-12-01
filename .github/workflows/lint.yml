@@ -42,36 +42,6 @@ jobs:
       - name: Lint Go
         run: make lint
 
-  njs-lint:
-    name: NJS Lint
-    runs-on: ubuntu-26.04
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js Environment
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: .nvmrc
-          cache: 'npm'
-          cache-dependency-path: internal/controller/nginx/modules/package-lock.json
-
-      - name: Run Prettier on NJS code
-        id: prettier-run
-        uses: rutajdash/prettier-cli-action@d42c4325a3b344f3bd4be482bc34de521998d557 # v1.0.2
-        with:
-          config_path: ${{ github.workspace }}/internal/controller/nginx/modules/.prettierrc
-          file_pattern: ${{ github.workspace }}/internal/controller/nginx/modules/**/*.js
-          prettier_version: 3.3.3 # renovate: datasource=npm depName=prettier
-
-      - name: Prettier Output
-        if: failure()
-        shell: bash
-        run: |
-          echo "The following files are not formatted:"
-          echo "${{steps.prettier-run.outputs.prettier_output}}"
-          echo "Run \"make njs-fmt\" locally to format the code"
-
   rust-lint:
     name: Rust Lint
     runs-on: ubuntu-26.04

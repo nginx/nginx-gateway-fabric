@@ -19,10 +19,8 @@ type Generator interface {
 	GenerateForServer(policies []Policy, server http.Server) GenerateResultFiles
 	// GenerateForStreamServer generates policy configuration for the stream server block.
 	GenerateForStreamServer(policies []Policy) GenerateResultFiles
-	// GenerateForLocation generates policy configuration for a normal location block.
+	// GenerateForLocation generates policy configuration for a location block; the location's Type tells its kind.
 	GenerateForLocation(policies []Policy, location http.Location) GenerateResultFiles
-	// GenerateForInternalLocation generates policy configuration for an internal location block.
-	GenerateForInternalLocation(policies []Policy) GenerateResultFiles
 }
 
 // GenerateResultFiles is a list of files generated for inclusion by policy generators.
@@ -99,23 +97,12 @@ func (g *CompositeGenerator) GenerateForStreamServer(policies []Policy) Generate
 	return compositeResult
 }
 
-// GenerateForLocation calls all policy generators for a normal location block.
+// GenerateForLocation calls all policy generators for a location block.
 func (g *CompositeGenerator) GenerateForLocation(policies []Policy, location http.Location) GenerateResultFiles {
 	var compositeResult GenerateResultFiles
 
 	for _, generator := range g.generators {
 		compositeResult = append(compositeResult, generator.GenerateForLocation(policies, location)...)
-	}
-
-	return compositeResult
-}
-
-// GenerateForInternalLocation calls all policy generators for an internal location block.
-func (g *CompositeGenerator) GenerateForInternalLocation(policies []Policy) GenerateResultFiles {
-	var compositeResult GenerateResultFiles
-
-	for _, generator := range g.generators {
-		compositeResult = append(compositeResult, generator.GenerateForInternalLocation(policies)...)
 	}
 
 	return compositeResult
@@ -146,9 +133,5 @@ func (u UnimplementedGenerator) GenerateForStreamServer(_ []Policy) GenerateResu
 }
 
 func (u UnimplementedGenerator) GenerateForLocation(_ []Policy, _ http.Location) GenerateResultFiles {
-	return nil
-}
-
-func (u UnimplementedGenerator) GenerateForInternalLocation(_ []Policy) GenerateResultFiles {
 	return nil
 }

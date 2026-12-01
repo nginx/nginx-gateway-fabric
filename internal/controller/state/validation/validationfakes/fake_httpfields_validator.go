@@ -28,6 +28,9 @@ import (
 //			ValidateHeaderNameInMatchFunc: func(name string) error {
 //				panic("mock out the ValidateHeaderNameInMatch method")
 //			},
+//			ValidateHeaderRegexInMatchFunc: func(value string) error {
+//				panic("mock out the ValidateHeaderRegexInMatch method")
+//			},
 //			ValidateHeaderValueInMatchFunc: func(value string) error {
 //				panic("mock out the ValidateHeaderValueInMatch method")
 //			},
@@ -49,7 +52,10 @@ import (
 //			ValidateQueryParamNameInMatchFunc: func(name string) error {
 //				panic("mock out the ValidateQueryParamNameInMatch method")
 //			},
-//			ValidateQueryParamValueInMatchFunc: func(name string) error {
+//			ValidateQueryParamRegexInMatchFunc: func(value string) error {
+//				panic("mock out the ValidateQueryParamRegexInMatch method")
+//			},
+//			ValidateQueryParamValueInMatchFunc: func(value string) error {
 //				panic("mock out the ValidateQueryParamValueInMatch method")
 //			},
 //			ValidateRedirectPortFunc: func(port int32) error {
@@ -80,6 +86,9 @@ type HTTPFieldsValidatorMock struct {
 	// ValidateHeaderNameInMatchFunc mocks the ValidateHeaderNameInMatch method.
 	ValidateHeaderNameInMatchFunc func(name string) error
 
+	// ValidateHeaderRegexInMatchFunc mocks the ValidateHeaderRegexInMatch method.
+	ValidateHeaderRegexInMatchFunc func(value string) error
+
 	// ValidateHeaderValueInMatchFunc mocks the ValidateHeaderValueInMatch method.
 	ValidateHeaderValueInMatchFunc func(value string) error
 
@@ -101,8 +110,11 @@ type HTTPFieldsValidatorMock struct {
 	// ValidateQueryParamNameInMatchFunc mocks the ValidateQueryParamNameInMatch method.
 	ValidateQueryParamNameInMatchFunc func(name string) error
 
+	// ValidateQueryParamRegexInMatchFunc mocks the ValidateQueryParamRegexInMatch method.
+	ValidateQueryParamRegexInMatchFunc func(value string) error
+
 	// ValidateQueryParamValueInMatchFunc mocks the ValidateQueryParamValueInMatch method.
-	ValidateQueryParamValueInMatchFunc func(name string) error
+	ValidateQueryParamValueInMatchFunc func(value string) error
 
 	// ValidateRedirectPortFunc mocks the ValidateRedirectPort method.
 	ValidateRedirectPortFunc func(port int32) error
@@ -134,6 +146,11 @@ type HTTPFieldsValidatorMock struct {
 		ValidateHeaderNameInMatch []struct {
 			// Name is the name argument value.
 			Name string
+		}
+		// ValidateHeaderRegexInMatch holds details about calls to the ValidateHeaderRegexInMatch method.
+		ValidateHeaderRegexInMatch []struct {
+			// Value is the value argument value.
+			Value string
 		}
 		// ValidateHeaderValueInMatch holds details about calls to the ValidateHeaderValueInMatch method.
 		ValidateHeaderValueInMatch []struct {
@@ -170,10 +187,15 @@ type HTTPFieldsValidatorMock struct {
 			// Name is the name argument value.
 			Name string
 		}
+		// ValidateQueryParamRegexInMatch holds details about calls to the ValidateQueryParamRegexInMatch method.
+		ValidateQueryParamRegexInMatch []struct {
+			// Value is the value argument value.
+			Value string
+		}
 		// ValidateQueryParamValueInMatch holds details about calls to the ValidateQueryParamValueInMatch method.
 		ValidateQueryParamValueInMatch []struct {
-			// Name is the name argument value.
-			Name string
+			// Value is the value argument value.
+			Value string
 		}
 		// ValidateRedirectPort holds details about calls to the ValidateRedirectPort method.
 		ValidateRedirectPort []struct {
@@ -191,6 +213,7 @@ type HTTPFieldsValidatorMock struct {
 	lockValidateFilterHeaderName       sync.RWMutex
 	lockValidateFilterHeaderValue      sync.RWMutex
 	lockValidateHeaderNameInMatch      sync.RWMutex
+	lockValidateHeaderRegexInMatch     sync.RWMutex
 	lockValidateHeaderValueInMatch     sync.RWMutex
 	lockValidateHostname               sync.RWMutex
 	lockValidateMethodInMatch          sync.RWMutex
@@ -198,6 +221,7 @@ type HTTPFieldsValidatorMock struct {
 	lockValidatePathInMatch            sync.RWMutex
 	lockValidatePathInRegexMatch       sync.RWMutex
 	lockValidateQueryParamNameInMatch  sync.RWMutex
+	lockValidateQueryParamRegexInMatch sync.RWMutex
 	lockValidateQueryParamValueInMatch sync.RWMutex
 	lockValidateRedirectPort           sync.RWMutex
 	lockValidateRedirectScheme         sync.RWMutex
@@ -355,6 +379,38 @@ func (mock *HTTPFieldsValidatorMock) ValidateHeaderNameInMatchCalls() []struct {
 	mock.lockValidateHeaderNameInMatch.RLock()
 	calls = mock.calls.ValidateHeaderNameInMatch
 	mock.lockValidateHeaderNameInMatch.RUnlock()
+	return calls
+}
+
+// ValidateHeaderRegexInMatch calls ValidateHeaderRegexInMatchFunc.
+func (mock *HTTPFieldsValidatorMock) ValidateHeaderRegexInMatch(value string) error {
+	if mock.ValidateHeaderRegexInMatchFunc == nil {
+		panic("HTTPFieldsValidatorMock.ValidateHeaderRegexInMatchFunc: method is nil but HTTPFieldsValidator.ValidateHeaderRegexInMatch was just called")
+	}
+	callInfo := struct {
+		Value string
+	}{
+		Value: value,
+	}
+	mock.lockValidateHeaderRegexInMatch.Lock()
+	mock.calls.ValidateHeaderRegexInMatch = append(mock.calls.ValidateHeaderRegexInMatch, callInfo)
+	mock.lockValidateHeaderRegexInMatch.Unlock()
+	return mock.ValidateHeaderRegexInMatchFunc(value)
+}
+
+// ValidateHeaderRegexInMatchCalls gets all the calls that were made to ValidateHeaderRegexInMatch.
+// Check the length with:
+//
+//	len(mockedHTTPFieldsValidator.ValidateHeaderRegexInMatchCalls())
+func (mock *HTTPFieldsValidatorMock) ValidateHeaderRegexInMatchCalls() []struct {
+	Value string
+} {
+	var calls []struct {
+		Value string
+	}
+	mock.lockValidateHeaderRegexInMatch.RLock()
+	calls = mock.calls.ValidateHeaderRegexInMatch
+	mock.lockValidateHeaderRegexInMatch.RUnlock()
 	return calls
 }
 
@@ -582,20 +638,52 @@ func (mock *HTTPFieldsValidatorMock) ValidateQueryParamNameInMatchCalls() []stru
 	return calls
 }
 
+// ValidateQueryParamRegexInMatch calls ValidateQueryParamRegexInMatchFunc.
+func (mock *HTTPFieldsValidatorMock) ValidateQueryParamRegexInMatch(value string) error {
+	if mock.ValidateQueryParamRegexInMatchFunc == nil {
+		panic("HTTPFieldsValidatorMock.ValidateQueryParamRegexInMatchFunc: method is nil but HTTPFieldsValidator.ValidateQueryParamRegexInMatch was just called")
+	}
+	callInfo := struct {
+		Value string
+	}{
+		Value: value,
+	}
+	mock.lockValidateQueryParamRegexInMatch.Lock()
+	mock.calls.ValidateQueryParamRegexInMatch = append(mock.calls.ValidateQueryParamRegexInMatch, callInfo)
+	mock.lockValidateQueryParamRegexInMatch.Unlock()
+	return mock.ValidateQueryParamRegexInMatchFunc(value)
+}
+
+// ValidateQueryParamRegexInMatchCalls gets all the calls that were made to ValidateQueryParamRegexInMatch.
+// Check the length with:
+//
+//	len(mockedHTTPFieldsValidator.ValidateQueryParamRegexInMatchCalls())
+func (mock *HTTPFieldsValidatorMock) ValidateQueryParamRegexInMatchCalls() []struct {
+	Value string
+} {
+	var calls []struct {
+		Value string
+	}
+	mock.lockValidateQueryParamRegexInMatch.RLock()
+	calls = mock.calls.ValidateQueryParamRegexInMatch
+	mock.lockValidateQueryParamRegexInMatch.RUnlock()
+	return calls
+}
+
 // ValidateQueryParamValueInMatch calls ValidateQueryParamValueInMatchFunc.
-func (mock *HTTPFieldsValidatorMock) ValidateQueryParamValueInMatch(name string) error {
+func (mock *HTTPFieldsValidatorMock) ValidateQueryParamValueInMatch(value string) error {
 	if mock.ValidateQueryParamValueInMatchFunc == nil {
 		panic("HTTPFieldsValidatorMock.ValidateQueryParamValueInMatchFunc: method is nil but HTTPFieldsValidator.ValidateQueryParamValueInMatch was just called")
 	}
 	callInfo := struct {
-		Name string
+		Value string
 	}{
-		Name: name,
+		Value: value,
 	}
 	mock.lockValidateQueryParamValueInMatch.Lock()
 	mock.calls.ValidateQueryParamValueInMatch = append(mock.calls.ValidateQueryParamValueInMatch, callInfo)
 	mock.lockValidateQueryParamValueInMatch.Unlock()
-	return mock.ValidateQueryParamValueInMatchFunc(name)
+	return mock.ValidateQueryParamValueInMatchFunc(value)
 }
 
 // ValidateQueryParamValueInMatchCalls gets all the calls that were made to ValidateQueryParamValueInMatch.
@@ -603,10 +691,10 @@ func (mock *HTTPFieldsValidatorMock) ValidateQueryParamValueInMatch(name string)
 //
 //	len(mockedHTTPFieldsValidator.ValidateQueryParamValueInMatchCalls())
 func (mock *HTTPFieldsValidatorMock) ValidateQueryParamValueInMatchCalls() []struct {
-	Name string
+	Value string
 } {
 	var calls []struct {
-		Name string
+		Value string
 	}
 	mock.lockValidateQueryParamValueInMatch.RLock()
 	calls = mock.calls.ValidateQueryParamValueInMatch

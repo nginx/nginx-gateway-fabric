@@ -18,6 +18,21 @@ func TestExecuteMaps(t *testing.T) {
 	g := NewWithT(t)
 	pathRules := []dataplane.PathRule{
 		{
+			Path:     "/match",
+			PathType: dataplane.PathTypePrefix,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						Headers: []dataplane.HTTPHeaderMatch{
+							{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+						},
+					},
+				},
+			},
+		},
+		{
+			Path:     "/headers/",
+			PathType: dataplane.PathTypePrefix,
 			MatchRules: []dataplane.MatchRule{
 				{
 					Filters: dataplane.HTTPFilters{
@@ -64,6 +79,7 @@ func TestExecuteMaps(t *testing.T) {
 			{PathRules: pathRules},
 			{PathRules: pathRules},
 			{IsDefault: true},
+			regexGuardTestServer(),
 		},
 		SSLServers: []dataplane.VirtualServer{
 			{PathRules: pathRules},
@@ -84,6 +100,28 @@ func TestExecuteMaps(t *testing.T) {
 
 		"map $ssl_server_name $sni_listener_id_443": 1,
 		"map $host $host_listener_id_443":           1,
+
+		// match predicates use the same server IDs as the server blocks
+		"map $http_version $ngf_match_0_0_0_h0 {":     1,
+		"$ngf_match_0_0_0 {":                          1,
+		"map $http_version $ngf_match_1_0_0_h0 {":     1,
+		"map $http_version $ngf_match_SSL_0_0_0_h0 {": 1,
+		"$ngf_match_SSL_0_0_0 {":                      1,
+		"$ngf_match_2_":                               0,
+		"$ngf_match_SSL_1_":                           0,
+
+		// the server with a regex path rule guards the predicates of its prefix locations
+		"map $uri $ngf_regex_hit_3 {": 1,
+		`"~^/coffee/.*\\.jpg" 1;`:     1,
+		`"~^/tea/[0-9]+" 1;`:          1,
+		`map "$ngf_match_3_1_0_h0:$ngf_regex_hit_3" $ngf_match_3_1_0_guarded {`: 1,
+		`"1:" 1;`: 1,
+		`map $ngf_regex_hit_3 $ngf_match_3_1_1_guarded {`: 1,
+		`map "$ngf_match_3_1_0_h0" $ngf_match_3_1_0 {`:    1,
+		`map "$ngf_match_3_2_0_h0" $ngf_match_3_2_0 {`:    1,
+		"$ngf_match_3_2_0_guarded":                        0,
+		"$ngf_regex_hit_0":                                0,
+		"$ngf_regex_hit_SSL_":                             0,
 	}
 
 	mapResult := executeMaps(conf)
@@ -97,6 +135,88 @@ func TestExecuteMaps(t *testing.T) {
 			expSubStr, expCount, strings.Count(maps, expSubStr),
 		)
 	}
+}
+
+func TestBuildMatchMaps(t *testing.T) {
+	t.Parallel()
+
+	versionMatch := dataplane.Match{
+		Headers: []dataplane.HTTPHeaderMatch{
+			{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+		},
+	}
+
+	servers := []dataplane.VirtualServer{
+		{IsDefault: true},
+		{
+			PathRules: []dataplane.PathRule{
+				{
+					// Path-only rule: no matching needed, so no maps.
+					Path:       "/path-only",
+					PathType:   dataplane.PathTypePrefix,
+					MatchRules: []dataplane.MatchRule{{}},
+				},
+				{
+					// A header match, a path-only match, and a second path-only match that can never be selected.
+					Path:     "/coffee",
+					PathType: dataplane.PathTypePrefix,
+					MatchRules: []dataplane.MatchRule{
+						{Match: versionMatch},
+						{},
+						{},
+					},
+				},
+				{
+					Path:     "/tea",
+					PathType: dataplane.PathTypeExact,
+					MatchRules: []dataplane.MatchRule{
+						{Match: dataplane.Match{Method: helpers.GetPointer("GET")}},
+					},
+				},
+			},
+		},
+	}
+
+	g := NewWithT(t)
+
+	result := buildMatchMaps(servers, "SSL_")
+
+	variables := make([]string, 0, len(result))
+	for _, m := range result {
+		variables = append(variables, m.Variable)
+	}
+
+	g.Expect(variables).To(Equal([]string{
+		"$ngf_match_SSL_1_1_0_h0",
+		"$ngf_match_SSL_1_1_0",
+		"$ngf_match_SSL_1_2_0_method",
+		"$ngf_match_SSL_1_2_0",
+	}))
+	g.Expect(buildMatchMaps(nil, "")).To(BeEmpty())
+}
+
+func TestBuildMatchMaps_RegexGuard(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	result := buildMatchMaps([]dataplane.VirtualServer{regexGuardTestServer()}, "")
+
+	variables := make([]string, 0, len(result))
+	for _, m := range result {
+		variables = append(variables, m.Variable)
+	}
+
+	// The non-slashed prefix needs guarded predicates for "/coffee/" and unguarded ones for the "= /coffee" holder.
+	// The regex PathRule's predicate is unguarded, and the regex hit map is emitted once.
+	g.Expect(variables).To(Equal([]string{
+		"$ngf_regex_hit_0",
+		"$ngf_match_0_1_0_h0",
+		"$ngf_match_0_1_0_guarded",
+		"$ngf_match_0_1_1_guarded",
+		"$ngf_match_0_1_0",
+		"$ngf_match_0_2_0_h0",
+		"$ngf_match_0_2_0",
+	}))
 }
 
 func TestBuildAddHeaderMaps(t *testing.T) {

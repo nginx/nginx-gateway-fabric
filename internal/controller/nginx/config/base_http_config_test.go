@@ -610,7 +610,9 @@ func TestExecuteBaseHttp_ConnectionHeaderMaps(t *testing.T) {
 		"default upgrade;":                        2,
 		"'' close;":                               1,
 		"map $http_upgrade $connection_keepalive": 1,
-		"'' '';": 1,
+		"'' '';":               1,
+		"map \"\" $ngf_true {": 1,
+		"default 1;":           1,
 	}
 
 	g := NewWithT(t)

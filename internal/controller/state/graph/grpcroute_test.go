@@ -968,6 +968,8 @@ func TestBuildGRPCRoute(t *testing.T) {
 			ValidateHeaderValueInMatchFunc:     func(string) error { return nil },
 			ValidateQueryParamNameInMatchFunc:  func(string) error { return nil },
 			ValidateQueryParamValueInMatchFunc: func(string) error { return nil },
+			ValidateHeaderRegexInMatchFunc:     func(string) error { return nil },
+			ValidateQueryParamRegexInMatchFunc: func(string) error { return nil },
 			ValidateMethodInMatchFunc:          func(string) (bool, []string) { return true, nil },
 			ValidateFilterHeaderNameFunc:       func(string) error { return nil },
 			ValidateFilterHeaderValueFunc:      func(string) error { return nil },
@@ -2317,6 +2319,8 @@ func TestBuildGRPCRouteWithMirrorRoutes(t *testing.T) {
 				ValidateHeaderValueInMatchFunc:     func(string) error { return nil },
 				ValidateQueryParamNameInMatchFunc:  func(string) error { return nil },
 				ValidateQueryParamValueInMatchFunc: func(string) error { return nil },
+				ValidateHeaderRegexInMatchFunc:     func(string) error { return nil },
+				ValidateQueryParamRegexInMatchFunc: func(string) error { return nil },
 				ValidateMethodInMatchFunc:          func(string) (bool, []string) { return true, nil },
 			}
 			snippetsFilters := map[types.NamespacedName]*SnippetsFilter{}
@@ -2740,4 +2744,68 @@ func TestProcessGRPCRouteRule_BackendRefFilters(t *testing.T) {
 	g.Expect(ruleErrors.invalid).To(BeEmpty())
 	g.Expect(rule.RouteBackendRefs).To(HaveLen(1))
 	g.Expect(rule.RouteBackendRefs[0].Filters).To(HaveLen(1))
+}
+
+func TestValidateGRPCHeaderMatch(t *testing.T) {
+	t.Parallel()
+
+	createValidator := func(regexErr error) *validationfakes.HTTPFieldsValidatorMock {
+		return &validationfakes.HTTPFieldsValidatorMock{
+			ValidateHeaderNameInMatchFunc:  func(string) error { return nil },
+			ValidateHeaderValueInMatchFunc: func(string) error { return nil },
+			ValidateHeaderRegexInMatchFunc: func(string) error { return regexErr },
+		}
+	}
+
+	tests := []struct {
+		validator      validation.HTTPFieldsValidator
+		headerType     *v1.GRPCHeaderMatchType
+		name           string
+		value          string
+		expectErrField string
+		expectErrCount int
+	}{
+		{
+			validator:      createValidator(nil),
+			headerType:     helpers.GetPointer(v1.GRPCHeaderMatchRegularExpression),
+			value:          "headers-[a-z]+",
+			expectErrCount: 0,
+			name:           "valid regex",
+		},
+		{
+			validator:      createValidator(errors.New("invalid regex")),
+			headerType:     helpers.GetPointer(v1.GRPCHeaderMatchRegularExpression),
+			value:          "a((",
+			expectErrCount: 1,
+			expectErrField: "test.value",
+			name:           "invalid regex",
+		},
+		{
+			validator:      createValidator(errors.New("invalid regex")),
+			headerType:     helpers.GetPointer(v1.GRPCHeaderMatchExact),
+			value:          "a((",
+			expectErrCount: 0,
+			name:           "regex validation not applied to exact match",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			allErrs := validateGRPCHeaderMatch(
+				test.validator,
+				test.headerType,
+				"MyHeader",
+				test.value,
+				field.NewPath("test"),
+			)
+			g.Expect(allErrs).To(HaveLen(test.expectErrCount))
+			if test.expectErrField != "" {
+				g.Expect(allErrs[0].Type).To(Equal(field.ErrorTypeInvalid))
+				g.Expect(allErrs[0].Field).To(Equal(test.expectErrField))
+			}
+		})
+	}
 }

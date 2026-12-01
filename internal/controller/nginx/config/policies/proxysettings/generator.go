@@ -103,13 +103,8 @@ func (g Generator) GenerateForHTTP(pols []policies.Policy) policies.GenerateResu
 	return generate(pols)
 }
 
-// GenerateForLocation generates policy configuration for a normal location block.
+// GenerateForLocation generates policy configuration for a location block.
 func (g Generator) GenerateForLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
-	return generate(pols)
-}
-
-// GenerateForInternalLocation generates policy configuration for an internal location block.
-func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
 	return generate(pols)
 }
 

@@ -40,7 +40,6 @@ const (
 	fileNamePrefix         = "AccessPolicy"
 	fileNameSuffixServer   = "server"
 	fileNameSuffixLocation = "location"
-	fileNameSuffixInternal = "internal_location"
 	fileNameSuffixGeo      = "geo"
 	fileNameSuffixIf       = "if_location"
 
@@ -85,9 +84,8 @@ func (g Generator) GenerateForServer(pols []policies.Policy, _ http.Server) poli
 	return generateFiles(pols, fileNameSuffixServer)
 }
 
-// GenerateForLocation generates include files for an external location block.
-// For redirect locations, if blocks referencing geo variables are emitted to enforce access
-// control in the rewrite phase before the return directive fires.
+// GenerateForLocation generates include files for a location block.
+// For HTTP redirect locations, if blocks referencing geo variables enforce access control before the return fires.
 // For CORS locations, if blocks are emitted for OPTIONS preflight requests, and standard
 // allow/deny directives are also emitted so that proxied requests respect route-level policies.
 // For all other locations, standard allow/deny directives are used.
@@ -103,11 +101,6 @@ func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Loc
 	default:
 		return generateForLocationContext(pols, fileNameSuffixLocation)
 	}
-}
-
-// GenerateForInternalLocation generates include files for an internal location block.
-func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
-	return generateForLocationContext(pols, fileNameSuffixInternal)
 }
 
 // generateFiles generates allow/deny directives for the server context.

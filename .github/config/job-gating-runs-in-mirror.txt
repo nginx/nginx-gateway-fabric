@@ -9,7 +9,6 @@
 # ci.yml -- the cheap checks that catch a broken cherry-pick.
 .github/workflows/ci.yml:vars
 .github/workflows/ci.yml:unit-tests
-.github/workflows/ci.yml:njs-unit-tests
 .github/workflows/ci.yml:rust-unit-tests
 .github/workflows/ci.yml:cel-tests
 
@@ -28,7 +27,6 @@
 
 # lint.yml -- static analysis only. No job here can reach a registry.
 .github/workflows/lint.yml:lint
-.github/workflows/lint.yml:njs-lint
 .github/workflows/lint.yml:rust-lint
 .github/workflows/lint.yml:actionlint
 .github/workflows/lint.yml:release-scripts

@@ -8,7 +8,7 @@ import (
 // The validation rules are based on the nginx/config/http types and how they are used in the configuration templates
 // of the nginx/config package. Changes to those might require changing the validation rules.
 type HTTPValidator struct {
-	HTTPNJSMatchValidator
+	HTTPMatchValidator
 	HTTPRedirectValidator
 	HTTPURLRewriteValidator
 	HTTPHeaderValidator

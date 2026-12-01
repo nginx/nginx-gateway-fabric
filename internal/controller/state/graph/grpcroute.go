@@ -497,7 +497,13 @@ func validateGRPCHeaderMatch(
 		allErrs = append(allErrs, valErr)
 	}
 
-	allErrs = append(allErrs, validateHeaderMatchNameAndValue(validator, headerName, headerValue, headerPath)...)
+	allErrs = append(allErrs, validateHeaderMatchName(validator, headerName, headerPath)...)
+
+	if headerType != nil && *headerType == v1.GRPCHeaderMatchRegularExpression {
+		allErrs = append(allErrs, validateHeaderMatchRegex(validator, headerValue, headerPath)...)
+	} else {
+		allErrs = append(allErrs, validateHeaderMatchValue(validator, headerValue, headerPath)...)
+	}
 
 	return allErrs
 }

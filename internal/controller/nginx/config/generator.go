@@ -59,9 +59,6 @@ const (
 	// streamConfigFile is the path to the configuration file with Stream configuration.
 	streamConfigFile = streamFolder + "/stream.conf"
 
-	// httpMatchVarsFile is the path to the http_match pairs configuration file.
-	httpMatchVarsFile = httpFolder + "/matches.json"
-
 	// mainIncludesConfigFile is the path to the file containing NGINX configuration in the main context.
 	mainIncludesConfigFile = mainIncludesFolder + "/main.conf"
 

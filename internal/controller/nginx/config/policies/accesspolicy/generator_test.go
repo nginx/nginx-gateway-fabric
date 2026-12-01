@@ -426,25 +426,28 @@ func TestGenerateForLocation(t *testing.T) {
 	}
 }
 
-func TestGenerateForInternalLocation(t *testing.T) {
+func TestGenerateForLocationInternal(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 	gen := accesspolicy.NewGenerator()
 
-	result := gen.GenerateForInternalLocation([]policies.Policy{
-		allowPolicy("route-allow", "10.1.0.0/16"),
-		gatewayAnnotated(denyPolicy("gw-deny", "198.51.100.0/24")),
-	})
+	result := gen.GenerateForLocation(
+		[]policies.Policy{
+			allowPolicy("route-allow", "10.1.0.0/16"),
+			gatewayAnnotated(denyPolicy("gw-deny", "198.51.100.0/24")),
+		},
+		http.Location{Type: http.InternalLocationType},
+	)
 
 	g.Expect(fileNames(result)).To(Equal([]string{
-		"AccessPolicy_default_gw-deny_internal_location.conf",
-		"AccessPolicy_default_route-allow_internal_location.conf",
-		"AccessPolicy_terminal_deny_all_internal_location.conf",
+		"AccessPolicy_default_gw-deny_location.conf",
+		"AccessPolicy_default_route-allow_location.conf",
+		"AccessPolicy_terminal_deny_all_location.conf",
 	}))
 	g.Expect(fileMap(result)).To(Equal(map[string]string{
-		"AccessPolicy_default_gw-deny_internal_location.conf":     "deny 198.51.100.0/24;\n",
-		"AccessPolicy_default_route-allow_internal_location.conf": "allow 10.1.0.0/16;\n",
-		"AccessPolicy_terminal_deny_all_internal_location.conf":   "deny all;\n",
+		"AccessPolicy_default_gw-deny_location.conf":     "deny 198.51.100.0/24;\n",
+		"AccessPolicy_default_route-allow_location.conf": "allow 10.1.0.0/16;\n",
+		"AccessPolicy_terminal_deny_all_location.conf":   "deny all;\n",
 	}))
 }
 

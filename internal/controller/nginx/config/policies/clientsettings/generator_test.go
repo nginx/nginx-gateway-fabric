@@ -203,9 +203,6 @@ func TestGenerate(t *testing.T) {
 
 			resFiles = generator.GenerateForLocation([]policies.Policy{test.policy}, http.Location{})
 			checkResults(t, resFiles, test.expStrings)
-
-			resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy})
-			checkResults(t, resFiles, test.expStrings)
 		})
 	}
 }
@@ -226,11 +223,5 @@ func TestGenerateNoPolicies(t *testing.T) {
 	g.Expect(resFiles).To(BeEmpty())
 
 	resFiles = generator.GenerateForLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}}, http.Location{})
-	g.Expect(resFiles).To(BeEmpty())
-
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{})
-	g.Expect(resFiles).To(BeEmpty())
-
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}})
 	g.Expect(resFiles).To(BeEmpty())
 }

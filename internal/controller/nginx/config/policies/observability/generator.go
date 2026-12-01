@@ -2,6 +2,7 @@ package observability
 
 import (
 	"fmt"
+	"strings"
 	"text/template"
 
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
@@ -13,7 +14,6 @@ import (
 
 var (
 	tmpl            = template.Must(template.New("observability policy").Parse(observabilityTemplate))
-	tmplInternal    = template.Must(template.New("observability policy internal").Parse(internalTemplate))
 	tmplExtRedirect = template.Must(template.New("observability policy ext redirect").Parse(externalRedirectTemplate))
 )
 
@@ -25,21 +25,7 @@ otel_trace_context {{ .Tracing.Context }};
   {{- end }}
   {{- if .Tracing.SpanName }}
 otel_span_name "{{ .Tracing.SpanName }}";
-  {{- end }}
-  {{- range $attr := .Tracing.SpanAttributes }}
-otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
-  {{- end }}
-  {{- range $attr := .GlobalSpanAttributes }}
-otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
-  {{- end }}
-{{- end }}
-`
-
-const internalTemplate = `
-{{- if .Tracing }}
-  {{- if .Tracing.SpanName }}
-otel_span_name "{{ .Tracing.SpanName }}";
-  {{- else }}
+  {{- else if .DefaultSpanNameToURI }}
 otel_span_name $request_uri_path;
   {{- end }}
   {{- range $attr := .Tracing.SpanAttributes }}
@@ -72,10 +58,9 @@ func NewGenerator(telemetry dataplane.Telemetry) *Generator {
 	return &Generator{telemetryConf: telemetry}
 }
 
-// GenerateForLocation generates policy configuration for a normal location block.
-// For a normal location, all directives are applied.
-// When the configuration involves a normal location redirecting to an internal location,
-// only otel_trace and otel_trace_context are applied to the normal location.
+// GenerateForLocation generates policy configuration for a location block.
+// A RedirectLocationType location gets only otel_trace and otel_trace_context, because nginx-otel starts a trace
+// in the first location a request enters; the location it rewrites into sets the span name and attributes.
 func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Location) policies.GenerateResultFiles {
 	buildTemplate := func(
 		tmplate *template.Template,
@@ -96,6 +81,11 @@ func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Loc
 				fields["GlobalSpanAttributes"] = g.telemetryConf.SpanAttributes
 			}
 
+			if fileSuffix == "ext" && needsDefaultSpanName(obs, location) {
+				fields["DefaultSpanNameToURI"] = true
+				fileSuffix = "ext-uri"
+			}
+
 			return policies.GenerateResultFiles{
 				{
 					Name:    fmt.Sprintf("ObservabilityPolicy_%s_%s_%s.conf", obs.Namespace, obs.Name, fileSuffix),
@@ -112,30 +102,14 @@ func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Loc
 	return buildTemplate(tmpl, "ext", true)
 }
 
-// GenerateForInternalLocation generates policy configuration for an internal location block.
-// otel_span_attr and otel_span_name are set in the internal location, with otel_trace and otel_trace_context
-// being specified in the external location that redirects to the internal location.
-func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
-	for _, pol := range pols {
-		obs, ok := pol.(*ngfAPIv1alpha2.ObservabilityPolicy)
-		if !ok {
-			continue
-		}
-
-		fields := map[string]any{
-			"Tracing":              obs.Spec.Tracing,
-			"GlobalSpanAttributes": g.telemetryConf.SpanAttributes,
-		}
-
-		return policies.GenerateResultFiles{
-			{
-				Name:    fmt.Sprintf("ObservabilityPolicy_%s_%s_int.conf", obs.Namespace, obs.Name),
-				Content: helpers.MustExecuteTemplate(tmplInternal, fields),
-			},
-		}
+// needsDefaultSpanName reports whether the span needs the request URI path as its name, because the location
+// name is a variable or an internal URI.
+func needsDefaultSpanName(obs *ngfAPIv1alpha2.ObservabilityPolicy, location http.Location) bool {
+	if obs.Spec.Tracing == nil || obs.Spec.Tracing.SpanName != nil {
+		return false
 	}
 
-	return nil
+	return strings.HasPrefix(location.Path, "$") || location.Type == http.InternalLocationType
 }
 
 func getStrategy(obs *ngfAPIv1alpha2.ObservabilityPolicy) string {

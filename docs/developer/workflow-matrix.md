@@ -55,7 +55,7 @@ UTC, and a manual dispatch that takes no inputs. There is no longer a push trigg
 
 | Job | Public | Mirror |
 | --- | --- | --- |
-| `vars`, `unit-tests`, `njs-unit-tests`, `rust-unit-tests`, `cel-tests` | Yes | **Yes** |
+| `vars`, `unit-tests`, `rust-unit-tests`, `cel-tests` | Yes | **Yes** |
 | `binary`, `build-oss`, `build-plus`, `build-plus-nap-waf`, `build-operator` | Yes | No |
 | `functional-tests`, `conformance-tests`, `helm-tests`, `test-completion` | Yes | No |
 | `publish-helm` | Yes, on `main` only | No |
@@ -81,7 +81,7 @@ Pass** on `internal/release-*` so that a cherry-pick cannot merge with failing t
 The Helm suite is not run here: prep runs it, and the chart rarely changes on a release
 branch.
 
-All nine `lint.yml` jobs are ungated and run in both repositories. None can reach a
+All eight `lint.yml` jobs are ungated and run in both repositories. None can reach a
 registry.
 
 ### What each event builds and publishes

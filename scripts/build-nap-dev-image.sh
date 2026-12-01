@@ -16,7 +16,6 @@ fi
 NGINX_PLUS_PREFIX="${NGINX_PLUS_PREFIX:-nginx-gateway-fabric/nginx-plus}"
 TAG="${TAG:-edge}"
 GOARCH="${GOARCH:-amd64}"
-NJS_DIR="${NJS_DIR:-internal/controller/nginx/modules/src}"
 NGINX_CONF_DIR="${NGINX_CONF_DIR:-internal/controller/nginx/conf}"
 BUILD_AGENT="${BUILD_AGENT:-local}"
 APP_PROTECT_VERSION="${APP_PROTECT_VERSION:-37.1.5.715-r1}"
@@ -56,7 +55,6 @@ cat "${DOCKERFILE}" | awk -v repo_url="${NAP_WAF_REPO_URL}" -v app_protect_versi
 echo "Building NAP dev image..."
 docker build \
     --platform "linux/${GOARCH}" \
-    --build-arg NJS_DIR="${NJS_DIR}" \
     --build-arg NGINX_CONF_DIR="${NGINX_CONF_DIR}" \
     --build-arg BUILD_AGENT="${BUILD_AGENT}" \
     --build-arg INCLUDE_NAP_WAF=true \

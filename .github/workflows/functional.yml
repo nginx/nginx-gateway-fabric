@@ -230,7 +230,6 @@ jobs:
           no-cache: ${{ inputs.staging || inputs.agent-branch != '' }}
           pull: true
           build-args: |
-            NJS_DIR=internal/controller/nginx/modules/src
             NGINX_CONF_DIR=internal/controller/nginx/conf
             BUILD_AGENT=gha
             RUST_MODULES_DIR=rust-modules
