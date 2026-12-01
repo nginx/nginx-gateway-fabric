@@ -966,12 +966,11 @@ func processPolicies(
 	for key, policy := range pols {
 		var conds []conditions.Condition
 
-		targetRefs := make([]PolicyTargetRef, 0, len(policy.GetTargetRefs()))
+		refsWithSN := policy.GetTargetRefsWithSectionName()
+		targetRefs := make([]PolicyTargetRef, 0, len(refsWithSN))
 		targetedRoutes := make(map[types.NamespacedName]*L7Route)
 
-		sectionName := getTargetRefSectionName(policy)
-
-		for _, ref := range policy.GetTargetRefs() {
+		for _, ref := range refsWithSN {
 			refNsName := types.NamespacedName{Name: string(ref.Name), Namespace: policy.GetNamespace()}
 
 			switch refGroupKind(ref.Group, ref.Kind) {
@@ -1002,7 +1001,7 @@ func processPolicies(
 					Kind:        ref.Kind,
 					Group:       ref.Group,
 					Nsname:      refNsName,
-					SectionName: sectionName,
+					SectionName: ref.SectionName,
 				})
 		}
 
@@ -1318,23 +1317,13 @@ func refGroupKind(group v1.Group, kind v1.Kind) string {
 	return fmt.Sprintf("%s/%s", group, kind)
 }
 
-// getTargetRefSectionName extracts the SectionName from a policy's TargetRef, if the policy supports it.
-// Currently only ClientSettingsPolicy uses LocalPolicyTargetReferenceWithSectionName.
-func getTargetRefSectionName(policy policies.Policy) *v1.SectionName {
-	csp, ok := policy.(*ngfAPIv1alpha1.ClientSettingsPolicy)
-	if !ok {
-		return nil
-	}
-
-	return csp.Spec.TargetRef.SectionName
-}
-
 // findListenerByName returns the Listener with the given name from the Gateway's own listeners.
-// It does not search attached ListenerSets; use findListenerByNameOnListenerSet for that.
+// Listeners originating from an attached ListenerSet are excluded.
+// Use findListenerByNameOnListenerSet for ListenerSet listeners.
 // Returns nil if not found.
 func findListenerByName(gw *Gateway, name v1.SectionName) *Listener {
 	for _, l := range gw.Listeners {
-		if v1.SectionName(l.Name) == name {
+		if l.ListenerSetName.Name == "" && v1.SectionName(l.Name) == name {
 			return l
 		}
 	}

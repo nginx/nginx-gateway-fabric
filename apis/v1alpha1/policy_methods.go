@@ -10,6 +10,14 @@ func (p *AccessPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
 	return p.Spec.TargetRefs
 }
 
+func (p *AccessPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
+}
+
 func (p *AccessPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
 	return p.Status
 }
@@ -20,6 +28,10 @@ func (p *AccessPolicy) SetPolicyStatus(status gatewayv1.PolicyStatus) {
 
 func (p *ClientSettingsPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
 	return []gatewayv1.LocalPolicyTargetReference{p.Spec.TargetRef.LocalPolicyTargetReference}
+}
+
+func (p *ClientSettingsPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	return []gatewayv1.LocalPolicyTargetReferenceWithSectionName{p.Spec.TargetRef}
 }
 
 func (p *ClientSettingsPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
@@ -34,6 +46,12 @@ func (p *PayloadProcessor) GetTargetRefs() []gatewayv1.LocalPolicyTargetReferenc
 	return []gatewayv1.LocalPolicyTargetReference{p.Spec.TargetRef}
 }
 
+func (p *PayloadProcessor) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	return []gatewayv1.LocalPolicyTargetReferenceWithSectionName{
+		{LocalPolicyTargetReference: p.Spec.TargetRef},
+	}
+}
+
 func (p *PayloadProcessor) GetPolicyStatus() gatewayv1.PolicyStatus {
 	return p.Status
 }
@@ -44,6 +62,14 @@ func (p *PayloadProcessor) SetPolicyStatus(status gatewayv1.PolicyStatus) {
 
 func (p *ProxySettingsPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
 	return p.Spec.TargetRefs
+}
+
+func (p *ProxySettingsPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
 }
 
 func (p *ProxySettingsPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
@@ -58,6 +84,14 @@ func (p *RateLimitPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference
 	return p.Spec.TargetRefs
 }
 
+func (p *RateLimitPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
+}
+
 func (p *RateLimitPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
 	return p.Status
 }
@@ -68,6 +102,14 @@ func (p *RateLimitPolicy) SetPolicyStatus(status gatewayv1.PolicyStatus) {
 
 func (p *SnippetsPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
 	return p.Spec.TargetRefs
+}
+
+func (p *SnippetsPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
 }
 
 func (p *SnippetsPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
@@ -82,6 +124,14 @@ func (p *UpstreamSettingsPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetRe
 	return p.Spec.TargetRefs
 }
 
+func (p *UpstreamSettingsPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
+}
+
 func (p *UpstreamSettingsPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
 	return p.Status
 }
@@ -92,6 +142,14 @@ func (p *UpstreamSettingsPolicy) SetPolicyStatus(status gatewayv1.PolicyStatus) 
 
 func (p *WAFPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
 	return p.Spec.TargetRefs
+}
+
+func (p *WAFPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
 }
 
 func (p *WAFPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {

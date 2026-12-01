@@ -12,7 +12,13 @@ import (
 
 // Policy is an extension of client.Object. It adds methods that are common among all NGF Policies.
 type Policy interface {
+	// GetTargetRefs returns the policy's target references as the base type, for use by callers
+	// that do not need SectionName.
 	GetTargetRefs() []gatewayv1.LocalPolicyTargetReference
+	// GetTargetRefsWithSectionName returns the policy's target references including any SectionName.
+	// For policies that use LocalPolicyTargetReferenceWithSectionName this carries the real value;
+	// for all others the SectionName field is nil.
+	GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName
 	GetPolicyStatus() gatewayv1.PolicyStatus
 	SetPolicyStatus(status gatewayv1.PolicyStatus)
 	client.Object

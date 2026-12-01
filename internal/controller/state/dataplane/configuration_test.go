@@ -10102,6 +10102,106 @@ func TestBuildConfiguration_GatewaysAndListeners(t *testing.T) {
 	}
 }
 
+// TestListenerPolicyNotAppliedToMoreSpecificHostname verifies that a listener-level policy
+// on a wildcard listener (*.example.com) does not appear on the server block for
+// cafe.example.com when a more-specific listener (cafe.example.com) owns that hostname.
+// ensureHostEntries assigns cafe.example.com to the more-specific listener, so its
+// server block must carry that listener's policies (nil), not the wildcard listener's.
+func TestListenerPolicyNotAppliedToMoreSpecificHostname(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	fakeResolver := &resolverfakes.ServiceResolverMock{
+		ResolveFunc: func(
+			context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType,
+		) ([]resolver.Endpoint, error) {
+			return fooEndpoints, nil
+		},
+	}
+
+	wildcardPolicy := &graph.Policy{
+		Source: createFakePolicy("wildcard-listener-csp", "ClientSettingsPolicy"),
+		Valid:  true,
+	}
+
+	wildcardListener := v1.Listener{
+		Name:     "wildcard-listener",
+		Hostname: (*v1.Hostname)(helpers.GetPointer("*.example.com")),
+		Port:     80,
+		Protocol: v1.HTTPProtocolType,
+	}
+	specificListener := v1.Listener{
+		Name:     "specific-listener",
+		Hostname: (*v1.Hostname)(helpers.GetPointer("cafe.example.com")),
+		Port:     80,
+		Protocol: v1.HTTPProtocolType,
+	}
+
+	wildcardHR, _, wildcardRoute := createTestResources(
+		"wildcard-hr", "cafe.example.com", "wildcard-listener",
+		pathAndType{path: "/", pathType: prefix},
+	)
+	specificHR, _, specificRoute := createTestResources(
+		"specific-hr", "cafe.example.com", "specific-listener",
+		pathAndType{path: "/cafe", pathType: prefix},
+	)
+
+	gr := getModifiedGraph(func(gr *graph.Graph) *graph.Graph {
+		gw := gr.Gateways[gatewayNsName]
+		gw.Listeners = append(gw.Listeners,
+			&graph.Listener{
+				Name:        "wildcard-listener",
+				GatewayName: gatewayNsName,
+				Source:      wildcardListener,
+				Valid:       true,
+				Policies:    []*graph.Policy{wildcardPolicy},
+				Routes: map[graph.RouteKey]*graph.L7Route{
+					graph.CreateRouteKey(wildcardHR): wildcardRoute,
+				},
+			},
+			&graph.Listener{
+				Name:        "specific-listener",
+				GatewayName: gatewayNsName,
+				Source:      specificListener,
+				Valid:       true,
+				// No listener-level policy — cafe.example.com server block must have nil Policies.
+				Routes: map[graph.RouteKey]*graph.L7Route{
+					graph.CreateRouteKey(specificHR): specificRoute,
+				},
+			},
+		)
+		gr.Routes = map[graph.RouteKey]*graph.L7Route{
+			graph.CreateRouteKey(wildcardHR): wildcardRoute,
+			graph.CreateRouteKey(specificHR): specificRoute,
+		}
+		return gr
+	})
+
+	conf := BuildConfiguration(
+		t.Context(),
+		logr.Discard(),
+		gr,
+		gr.Gateways[gatewayNsName],
+		fakeResolver,
+		false,
+		ngfAPIv1alpha2.Dual,
+	)
+
+	// Find the cafe.example.com server block.
+	var cafeServer *VirtualServer
+	for i := range conf.HTTPServers {
+		if conf.HTTPServers[i].Hostname == "cafe.example.com" {
+			cafeServer = &conf.HTTPServers[i]
+			break
+		}
+	}
+	g.Expect(cafeServer).ToNot(BeNil(), "cafe.example.com server block should exist")
+
+	// The specific listener owns cafe.example.com and has no policy — Policies must be nil.
+	g.Expect(cafeServer.Policies).To(BeNil(),
+		"wildcard listener policy must not appear on server block owned by the more-specific listener")
+}
+
 func TestBuildConfiguration_NginxProxy(t *testing.T) {
 	t.Parallel()
 

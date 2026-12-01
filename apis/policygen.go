@@ -48,7 +48,37 @@ func (p *{{ .Name }}) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
 	return []gatewayv1.LocalPolicyTargetReference{p.Spec.TargetRef}
 		{{- end }}
 	{{- else }}
+		{{- if .WithSectionName }}
+	refs := make([]gatewayv1.LocalPolicyTargetReference, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = r.LocalPolicyTargetReference
+	}
+	return refs
+		{{- else }}
 	return p.Spec.TargetRefs
+		{{- end }}
+	{{- end }}
+}
+
+func (p *{{ .Name }}) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	{{- if .SingleRef }}
+		{{- if .WithSectionName }}
+	return []gatewayv1.LocalPolicyTargetReferenceWithSectionName{p.Spec.TargetRef}
+		{{- else }}
+	return []gatewayv1.LocalPolicyTargetReferenceWithSectionName{
+		{LocalPolicyTargetReference: p.Spec.TargetRef},
+	}
+		{{- end }}
+	{{- else }}
+		{{- if .WithSectionName }}
+	return p.Spec.TargetRefs
+		{{- else }}
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
+		{{- end }}
 	{{- end }}
 }
 
@@ -136,8 +166,9 @@ func targetRefField(structType *ast.StructType) targetRefInfo {
 				}
 			case "TargetRefs":
 				return targetRefInfo{
-					singleRef: false,
-					found:     true,
+					singleRef:       false,
+					withSectionName: fieldTypeContains(field.Type, "WithSectionName"),
+					found:           true,
 				}
 			}
 		}
@@ -147,8 +178,11 @@ func targetRefField(structType *ast.StructType) targetRefInfo {
 
 // fieldTypeContains checks if the AST expression for a field type contains
 // a selector or identifier matching the given substring.
+// It recurses into array/slice types so that []SomeType is handled the same as SomeType.
 func fieldTypeContains(expr ast.Expr, substr string) bool {
 	switch t := expr.(type) {
+	case *ast.ArrayType:
+		return fieldTypeContains(t.Elt, substr)
 	case *ast.SelectorExpr:
 		return strings.Contains(t.Sel.Name, substr)
 	case *ast.Ident:

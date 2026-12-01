@@ -957,17 +957,22 @@ func TestAttachPolicyToListener(t *testing.T) {
 			expListenerPols: 0,
 		},
 		{
-			// A ListenerSet listener with the same name must NOT match a Gateway-level SectionName
-			// lookup. Kind=Gateway+SectionName only searches the Gateway's own listeners.
-			name:   "SectionName matches a ListenerSet listener but not the Gateway's own listeners",
+			// mergeGatewayAndListenerSetListeners appends ListenerSet listeners into gw.Listeners
+			// with a non-empty ListenerSetName. Kind=Gateway+SectionName must not match them.
+			name:   "SectionName matches a ListenerSet listener merged into gw.Listeners — must return TargetNotFound",
 			policy: newPolicy(), // targets "listener-a" on the Gateway
 			gws: func() map[types.NamespacedName]*Gateway {
-				gws := newGateway(true /* valid */) // Gateway has no own listeners
-				gws[gatewayNsName].AttachedListenerSets = map[types.NamespacedName]*ListenerSet{
-					{Namespace: testNs, Name: "ls"}: {
-						Listeners: []*Listener{newListener("listener-a")},
+				gws := newGateway(true /* valid */) // no own Gateway listener named "listener-a"
+				// Simulate mergeGatewayAndListenerSetListeners: ListenerSet listener appended
+				// to gw.Listeners with a non-empty ListenerSetName.
+				gws[gatewayNsName].Listeners = append(
+					gws[gatewayNsName].Listeners,
+					&Listener{
+						Name:            "listener-a",
+						Valid:           true,
+						ListenerSetName: types.NamespacedName{Namespace: testNs, Name: "ls"},
 					},
-				}
+				)
 				return gws
 			}(),
 			expAncestors: []PolicyAncestor{
@@ -2451,6 +2456,74 @@ func TestMarkConflictedPolicies(t *testing.T) {
 			conflictedNames:       []string{"orange3-conflicts-with-1", "orange5-conflicts-with-4"},
 			expConflictToBeCalled: true,
 		},
+		{
+			// Two policies of the same type targeting the same listener (same kind, gateway,
+			// and sectionName) must be detected as conflicting.
+			name: "two listener-level policies targeting the same sectionName conflict",
+			policies: func() map[PolicyKey]*Policy {
+				gwRef := createTestRef(kinds.Gateway, v1.GroupName, "gw")
+				listenerA := v1.SectionName("listener-a")
+				listenerTargetRef := PolicyTargetRef{
+					Kind:        gwRef.Kind,
+					Group:       gwRef.Group,
+					Nsname:      types.NamespacedName{Namespace: testNs, Name: string(gwRef.Name)},
+					SectionName: &listenerA,
+				}
+				return map[PolicyKey]*Policy{
+					createTestPolicyKey(orangeGVK, "listener-csp-1"): {
+						Source:     createTestPolicy(orangeGVK, "listener-csp-1", gwRef),
+						TargetRefs: []PolicyTargetRef{listenerTargetRef},
+						Valid:      true,
+					},
+					createTestPolicyKey(orangeGVK, "listener-csp-2"): {
+						Source:     createTestPolicy(orangeGVK, "listener-csp-2", gwRef),
+						TargetRefs: []PolicyTargetRef{listenerTargetRef},
+						Valid:      true,
+					},
+				}
+			}(),
+			fakeValidator: &policiesfakes.FakeValidator{
+				ConflictsStub: func(_, _ policies.Policy) bool { return true },
+			},
+			conflictedNames:       []string{"listener-csp-2"},
+			expConflictToBeCalled: true,
+		},
+		{
+			// A gateway-wide policy (sectionName nil) and a listener-level policy (sectionName set)
+			// on the same gateway must NOT be detected as conflicting — they target different scopes
+			// and are designed to coexist via NGINX directive inheritance.
+			name: "gateway-wide policy and listener-level policy on the same gateway do not conflict",
+			policies: func() map[PolicyKey]*Policy {
+				gwRef := createTestRef(kinds.Gateway, v1.GroupName, "gw")
+				listenerA := v1.SectionName("listener-a")
+				gwTargetRef := PolicyTargetRef{
+					Kind:   gwRef.Kind,
+					Group:  gwRef.Group,
+					Nsname: types.NamespacedName{Namespace: testNs, Name: string(gwRef.Name)},
+					// SectionName is nil — gateway-wide
+				}
+				listenerTargetRef := PolicyTargetRef{
+					Kind:        gwRef.Kind,
+					Group:       gwRef.Group,
+					Nsname:      types.NamespacedName{Namespace: testNs, Name: string(gwRef.Name)},
+					SectionName: &listenerA,
+				}
+				return map[PolicyKey]*Policy{
+					createTestPolicyKey(orangeGVK, "gw-csp"): {
+						Source:     createTestPolicy(orangeGVK, "gw-csp", gwRef),
+						TargetRefs: []PolicyTargetRef{gwTargetRef},
+						Valid:      true,
+					},
+					createTestPolicyKey(orangeGVK, "listener-csp"): {
+						Source:     createTestPolicy(orangeGVK, "listener-csp", gwRef),
+						TargetRefs: []PolicyTargetRef{listenerTargetRef},
+						Valid:      true,
+					},
+				}
+			}(),
+			fakeValidator:         &policiesfakes.FakeValidator{},
+			expConflictToBeCalled: false,
+		},
 	}
 
 	for _, test := range tests {
@@ -2567,6 +2640,13 @@ func createTestPolicy(
 		},
 		GetTargetRefsFunc: func() []v1.LocalPolicyTargetReference {
 			return refs
+		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			out := make([]v1.LocalPolicyTargetReferenceWithSectionName, len(refs))
+			for i, r := range refs {
+				out[i] = v1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+			}
+			return out
 		},
 		GetPolicyStatusFunc: func() v1.PolicyStatus {
 			return v1.PolicyStatus{}
@@ -3465,6 +3545,15 @@ func TestNGFPolicyAncestorLimitHandling(t *testing.T) {
 				},
 			}
 		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			return []v1.LocalPolicyTargetReferenceWithSectionName{
+				{LocalPolicyTargetReference: v1.LocalPolicyTargetReference{
+					Group: v1.GroupName,
+					Kind:  kinds.Gateway,
+					Name:  v1.ObjectName("gateway1"),
+				}},
+			}
+		},
 	}
 
 	// Create a policy with fewer ancestors (normal case)
@@ -3494,6 +3583,15 @@ func TestNGFPolicyAncestorLimitHandling(t *testing.T) {
 					Kind:  kinds.Gateway,
 					Name:  v1.ObjectName("gateway2"),
 				},
+			}
+		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			return []v1.LocalPolicyTargetReferenceWithSectionName{
+				{LocalPolicyTargetReference: v1.LocalPolicyTargetReference{
+					Group: v1.GroupName,
+					Kind:  kinds.Gateway,
+					Name:  v1.ObjectName("gateway2"),
+				}},
 			}
 		},
 	}
@@ -3661,6 +3759,9 @@ func createFakePolicy(name, namespace string) *policiesfakes.PolicyMock {
 		},
 		GetTargetRefsFunc: func() []v1.LocalPolicyTargetReference {
 			return []v1.LocalPolicyTargetReference{}
+		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			return []v1.LocalPolicyTargetReferenceWithSectionName{}
 		},
 	}
 }
