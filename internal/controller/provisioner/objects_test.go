@@ -1339,6 +1339,7 @@ func TestBuildNginxResourceObjects_Plus(t *testing.T) {
 
 	// 1 agentTLS + 1 jwt + 1 ca + 1 clientSSL + 1 mgmt-bootstrap (secrets)
 	// + 2 configmaps + serviceaccount + service + deployment
+	// Order: [agentTLS, jwt, ca, clientSSL, mgmt-bootstrap, bootstrapCM, agentCM, serviceAccount, service, deployment]
 	g.Expect(objects).To(HaveLen(10))
 
 	expLabels := map[string]string{
@@ -1378,8 +1379,8 @@ func TestBuildNginxResourceObjects_Plus(t *testing.T) {
 	g.Expect(secret.Data).To(HaveKey(secrets.TLSCertKey))
 	g.Expect(secret.Data[secrets.TLSCertKey]).To(Equal([]byte("tls")))
 
-	// mgmt.conf lives in the mgmt-bootstrap Secret (objects[6]), not the ConfigMap.
-	mgmtSecretObj := objects[6]
+	// mgmt.conf lives in the mgmt-bootstrap Secret (objects[4]).
+	mgmtSecretObj := objects[4]
 	mgmtSecret, ok := mgmtSecretObj.(*corev1.Secret)
 	g.Expect(ok).To(BeTrue())
 	mgmtConf := string(mgmtSecret.Data[configmaps.MgmtConfKey])
@@ -1390,7 +1391,7 @@ func TestBuildNginxResourceObjects_Plus(t *testing.T) {
 	g.Expect(mgmtConf).To(ContainSubstring("ssl_certificate_key"))
 	g.Expect(mgmtConf).To(ContainSubstring("enforce_initial_report off"))
 
-	cmObj := objects[5]
+	cmObj := objects[6]
 	cm, ok := cmObj.(*corev1.ConfigMap)
 	g.Expect(ok).To(BeTrue())
 	g.Expect(cm.Data).To(HaveKey(configmaps.AgentConfKey))
@@ -3006,7 +3007,7 @@ func TestBuildNginxConfigMaps_AgentConfigUsesCustomServerTLSDomain(t *testing.T)
 	g.Expect(data).To(ContainSubstring("server_name: test-service.default.internal.mycompany.com"))
 }
 
-func TestBuildNginxConfigMaps_ProxyConfig(t *testing.T) {
+func TestBuildMgmtBootstrapSecret_ProxyConfig(t *testing.T) {
 	t.Parallel()
 
 	const (
@@ -3099,7 +3100,7 @@ func TestBuildNginxConfigMaps_ProxyConfig(t *testing.T) {
 			}
 			names := provisioner.buildResourceNames("gw-nginx")
 
-			objects, errs := provisioner.buildNginxConfigMaps(objectMeta, nil, names, gateway)
+			mgmtSecret, errs := provisioner.buildMgmtBootstrapSecret(objectMeta, names, gateway)
 
 			if test.expErr {
 				g.Expect(errs).ToNot(BeEmpty())
@@ -3107,14 +3108,6 @@ func TestBuildNginxConfigMaps_ProxyConfig(t *testing.T) {
 			}
 			g.Expect(errs).To(BeEmpty())
 
-			// mgmt.conf is always in the mgmt-bootstrap Secret (objects[2]) for Plus.
-			g.Expect(objects).To(HaveLen(3))
-			bootstrapCM, ok := objects[0].(*corev1.ConfigMap)
-			g.Expect(ok).To(BeTrue())
-			g.Expect(bootstrapCM.Data).NotTo(HaveKey(configmaps.MgmtConfKey))
-
-			mgmtSecret, ok := objects[2].(*corev1.Secret)
-			g.Expect(ok).To(BeTrue())
 			mgmtConf := string(mgmtSecret.Data[configmaps.MgmtConfKey])
 
 			if test.expProxy {

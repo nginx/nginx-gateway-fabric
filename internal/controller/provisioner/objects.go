@@ -815,6 +815,12 @@ func (p *NginxProvisioner) buildNginxSecrets(
 		secretsList = append(secretsList, newSecret)
 	}
 
+	if names.mgmtBootstrap != "" {
+		mgmtSecret, mgmtErrs := p.buildMgmtBootstrapSecret(objectMeta, names, gateway)
+		errs = append(errs, mgmtErrs...)
+		secretsList = append(secretsList, mgmtSecret)
+	}
+
 	return secretsList, errors.Join(errs...)
 }
 
@@ -867,8 +873,30 @@ func (p *NginxProvisioner) buildNginxConfigMaps(
 ) ([]client.Object, []error) {
 	var errs []error
 
+	bootstrapCM := p.buildBootstrapConfigMap(objectMeta, nProxyCfg, names.nginxIncludesConfigMap)
+	if err := p.setOwnerReference(bootstrapCM, gateway); err != nil {
+		errs = append(errs, fmt.Errorf("failed to set owner reference on ConfigMap %s: %w", bootstrapCM.GetName(), err))
+	}
+
+	agentCM := p.buildAgentConfigMap(objectMeta, nProxyCfg, names.nginxAgentConfigMap)
+	if err := p.setOwnerReference(agentCM, gateway); err != nil {
+		errs = append(errs, fmt.Errorf("failed to set owner reference on ConfigMap %s: %w", agentCM.GetName(), err))
+	}
+
+	return []client.Object{bootstrapCM, agentCM}, errs
+}
+
+// buildMgmtBootstrapSecret renders the mgmt {} block directly into a Secret.
+// Credentials never touch the bootstrap ConfigMap.
+func (p *NginxProvisioner) buildMgmtBootstrapSecret(
+	objectMeta metav1.ObjectMeta,
+	names resourceNames,
+	gateway *gatewayv1.Gateway,
+) (*corev1.Secret, []error) {
+	var errs []error
+
 	var proxyUsername, proxyPassword string
-	if p.cfg.Plus && p.cfg.PlusUsageConfig.ProxyCredentialsSecretName != "" {
+	if p.cfg.PlusUsageConfig.ProxyCredentialsSecretName != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -895,30 +923,20 @@ func (p *NginxProvisioner) buildNginxConfigMaps(
 		}
 	}
 
-	bootstrapCM := p.buildBootstrapConfigMap(
-		objectMeta,
-		nProxyCfg,
-		names.nginxIncludesConfigMap,
-		names.ca != "",
-		names.clientSSL != "",
-		proxyUsername,
-		proxyPassword,
-	)
-	if err := p.setOwnerReference(bootstrapCM, gateway); err != nil {
-		errs = append(errs, fmt.Errorf("failed to set owner reference on ConfigMap %s: %w", bootstrapCM.GetName(), err))
+	mgmtFields := map[string]any{
+		"UsageEndpoint": p.cfg.PlusUsageConfig.Endpoint,
+		"SkipVerify":    p.cfg.PlusUsageConfig.SkipVerify,
+		"ProxyHost":     p.cfg.PlusUsageConfig.ProxyHost,
+		"ProxyUsername": proxyUsername,
+		"ProxyPassword": proxyPassword,
 	}
-
-	agentCM := p.buildAgentConfigMap(objectMeta, nProxyCfg, names.nginxAgentConfigMap)
-	if err := p.setOwnerReference(agentCM, gateway); err != nil {
-		errs = append(errs, fmt.Errorf("failed to set owner reference on ConfigMap %s: %w", agentCM.GetName(), err))
+	if names.ca != "" {
+		mgmtFields["UsageCAFile"] = nginxconfig.MgmtCAFile
 	}
-
-	if names.mgmtBootstrap == "" {
-		return []client.Object{bootstrapCM, agentCM}, errs
+	if names.clientSSL != "" {
+		mgmtFields["UsageClientSSLCertFile"] = nginxconfig.MgmtClientSSLCertFile
+		mgmtFields["UsageClientSSLKeyFile"] = nginxconfig.MgmtClientSSLKeyFile
 	}
-
-	mgmtConf := bootstrapCM.Data[configmaps.MgmtConfKey]
-	delete(bootstrapCM.Data, configmaps.MgmtConfKey)
 
 	mgmtSecretLabels := objectMeta.Labels
 	if p.cfg.SecretSelector != nil {
@@ -933,7 +951,7 @@ func (p *NginxProvisioner) buildNginxConfigMaps(
 			Annotations: objectMeta.Annotations,
 		},
 		Data: map[string][]byte{
-			configmaps.MgmtConfKey: []byte(mgmtConf),
+			configmaps.MgmtConfKey: helpers.MustExecuteTemplate(mgmtTemplate, mgmtFields),
 		},
 		Type: corev1.SecretTypeOpaque,
 	}
@@ -941,17 +959,13 @@ func (p *NginxProvisioner) buildNginxConfigMaps(
 		errs = append(errs, fmt.Errorf("failed to set owner reference on Secret %s: %w", mgmtSecret.GetName(), err))
 	}
 
-	return []client.Object{bootstrapCM, agentCM, mgmtSecret}, errs
+	return mgmtSecret, errs
 }
 
 func (p *NginxProvisioner) buildBootstrapConfigMap(
 	objectMeta metav1.ObjectMeta,
 	nProxyCfg *graph.EffectiveNginxProxy,
 	name string,
-	caSecret bool,
-	clientSSLSecret bool,
-	proxyUsername string,
-	proxyPassword string,
 ) *corev1.ConfigMap {
 	logLevel := defaultNginxErrorLogLevel
 	if nProxyCfg != nil && nProxyCfg.Logging != nil && nProxyCfg.Logging.ErrorLevel != nil {
@@ -999,24 +1013,6 @@ func (p *NginxProvisioner) buildBootstrapConfigMap(
 			configmaps.MainConfKey:   string(helpers.MustExecuteTemplate(mainTemplate, mainFields)),
 			configmaps.EventsConfKey: string(helpers.MustExecuteTemplate(eventsTemplate, eventsFields)),
 		},
-	}
-
-	if p.cfg.Plus {
-		mgmtFields := map[string]any{
-			"UsageEndpoint": p.cfg.PlusUsageConfig.Endpoint,
-			"SkipVerify":    p.cfg.PlusUsageConfig.SkipVerify,
-			"ProxyHost":     p.cfg.PlusUsageConfig.ProxyHost,
-			"ProxyUsername": proxyUsername,
-			"ProxyPassword": proxyPassword,
-		}
-		if caSecret {
-			mgmtFields["UsageCAFile"] = nginxconfig.MgmtCAFile
-		}
-		if clientSSLSecret {
-			mgmtFields["UsageClientSSLCertFile"] = nginxconfig.MgmtClientSSLCertFile
-			mgmtFields["UsageClientSSLKeyFile"] = nginxconfig.MgmtClientSSLKeyFile
-		}
-		cm.Data[configmaps.MgmtConfKey] = string(helpers.MustExecuteTemplate(mgmtTemplate, mgmtFields))
 	}
 
 	return cm
