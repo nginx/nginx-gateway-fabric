@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Tests for the release helper scripts: image targets, release completeness,
-# and binary version stamping.
+# binary version stamping, and the telemetry endpoint stamped into binaries.
 #
 # Usage: release-scripts_test.sh
 
@@ -124,6 +124,77 @@ if assert_version 2.0.3; then
     no "a build that produced no binaries is rejected"
 else
     ok "a build that produced no binaries is rejected"
+fi
+
+# A release build reporting telemetry anywhere but production must not pass.
+# Fake binaries: the endpoint is stamped through -ldflags -X, so it sits in the
+# binary as a plain string among other bytes.
+PROD_ENDPOINT="oss.edge.df.f5.com:443"
+DEV_ENDPOINT="oss-dev.edge.df.f5.com:443"
+tdist="${TMP}/telemetry-dist"
+
+fake_binary() {
+    mkdir -p "${tdist}/$1"
+    printf '\177ELF\0junk\0%s\0more junk\0' "$2" >"${tdist}/$1/gateway"
+}
+
+assert_endpoint() {
+    EXPECT_TELEMETRY_ENDPOINT="$1" DIST_DIR="${tdist}" "${DIR}/assert-telemetry-endpoint.sh" >/dev/null 2>&1
+}
+
+fake_binary gateway_linux_amd64_v1 "${PROD_ENDPOINT}"
+fake_binary gateway_linux_arm64_v8.0 "${PROD_ENDPOINT}"
+
+if assert_endpoint "${PROD_ENDPOINT}"; then
+    ok "a build reporting to the production endpoint passes"
+else
+    no "a build reporting to the production endpoint passes"
+fi
+
+# The regression this check exists for: prep stamped the dev endpoint.
+fake_binary gateway_linux_amd64_v1 "${DEV_ENDPOINT}"
+fake_binary gateway_linux_arm64_v8.0 "${DEV_ENDPOINT}"
+
+if assert_endpoint "${PROD_ENDPOINT}"; then
+    no "a build reporting to the dev endpoint is rejected"
+else
+    ok "a build reporting to the dev endpoint is rejected"
+fi
+
+# Every binary is checked, not just the first one found.
+fake_binary gateway_linux_amd64_v1 "${PROD_ENDPOINT}"
+
+if assert_endpoint "${PROD_ENDPOINT}"; then
+    no "one binary with the wrong endpoint fails the build"
+else
+    ok "one binary with the wrong endpoint fails the build"
+fi
+
+# An empty TELEMETRY_ENDPOINT builds a binary that only logs its telemetry.
+fake_binary gateway_linux_amd64_v1 ""
+fake_binary gateway_linux_arm64_v8.0 ""
+
+if assert_endpoint "${PROD_ENDPOINT}"; then
+    no "a build with no telemetry endpoint is rejected"
+else
+    ok "a build with no telemetry endpoint is rejected"
+fi
+
+rm -rf "${tdist}"
+mkdir -p "${tdist}"
+if assert_endpoint "${PROD_ENDPOINT}"; then
+    no "a telemetry check with no binaries is rejected"
+else
+    ok "a telemetry check with no binaries is rejected"
+fi
+
+fake_binary gateway_linux_amd64_v1 "${PROD_ENDPOINT}"
+EXPECT_TELEMETRY_ENDPOINT="" DIST_DIR="${tdist}" "${DIR}/assert-telemetry-endpoint.sh" >/dev/null 2>&1
+rc=$?
+if [ "${rc}" -eq 2 ]; then
+    ok "a telemetry check with no expected endpoint is a usage error"
+else
+    no "a telemetry check with no expected endpoint is a usage error" "exit status: ${rc}, expected 2"
 fi
 
 printf '\n%s passed, %s failed\n' "${PASSED}" "${FAILED}"
