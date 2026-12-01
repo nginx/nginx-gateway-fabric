@@ -209,6 +209,14 @@ func (v *Validator) validateCaching(caching ngfAPI.ProxyCache, fieldPath *field.
 		}
 	}
 
+	if caching.Revalidate != nil {
+		allErrs = append(allErrs, validateRevalidate(*caching.Revalidate, fieldPath.Child("revalidate"))...)
+	}
+
+	if caching.BackgroundUpdate != nil {
+		allErrs = append(allErrs, validateBackgroundUpdate(*caching.BackgroundUpdate, fieldPath.Child("backgroundUpdate"))...)
+	}
+
 	if caching.Methods != nil {
 		methodsPath := fieldPath.Child("methods")
 		if err := validateCacheMethods(caching.Methods); err != nil {
@@ -233,20 +241,21 @@ func (v *Validator) validateCaching(caching ngfAPI.ProxyCache, fieldPath *field.
 	}
 
 	if caching.CachePurgeAllow != nil {
-		purgePath := fieldPath.Child("cachePurgeAllow")
-		if !v.plusEnabled {
-			allErrs = append(allErrs, field.Forbidden(purgePath, "cachePurgeAllow is an NGINX Plus only feature"))
-		}
-
-		allErrs = append(allErrs, validateCachePurgeAllow(caching.CachePurgeAllow, purgePath)...)
+		allErrs = append(allErrs,
+			v.validateCachePurgeAllow(caching.CachePurgeAllow, fieldPath.Child("cachePurgeAllow"))...,
+		)
 	}
 
 	return allErrs
 }
 
 // validateCachePurgeAllow validates that every cachePurgeAllow entry is a valid IP address or CIDR range.
-func validateCachePurgeAllow(entries []string, fieldPath *field.Path) field.ErrorList {
+func (v *Validator) validateCachePurgeAllow(entries []string, fieldPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
+
+	if !v.plusEnabled {
+		allErrs = append(allErrs, field.Forbidden(fieldPath, "cachePurgeAllow is an NGINX Plus only feature"))
+	}
 
 	for i, entry := range entries {
 		entryPath := fieldPath.Index(i)
@@ -346,6 +355,60 @@ func validateUseStale(useStale []ngfAPI.UseStale) error {
 	return nil
 }
 
+func validateRevalidate(value ngfAPI.ProxyCacheRevalidate, fieldPath *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+
+	supportedValues := httpConfig.SupportedRevalidateValues
+	if _, ok := supportedValues[value]; !ok {
+		allErrs = append(allErrs, field.Invalid(
+			fieldPath,
+			value,
+			fmt.Sprintf("caching supports the following revalidate values: %s", strings.Join([]string{
+				string(ngfAPI.ProxyCacheRevalidateOff),
+				string(ngfAPI.ProxyCacheRevalidateOn),
+			}, ", ")),
+		))
+	}
+
+	return allErrs
+}
+
+func validateBackgroundUpdate(value ngfAPI.ProxyCacheBackgroundUpdate, fieldPath *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+
+	supportedValues := httpConfig.SupportedBackgroundUpdateValues
+	if _, ok := supportedValues[value]; !ok {
+		allErrs = append(allErrs, field.Invalid(
+			fieldPath,
+			value,
+			fmt.Sprintf("caching supports the following backgroundUpdate values: %s", strings.Join([]string{
+				string(ngfAPI.ProxyCacheBackgroundUpdateOff),
+				string(ngfAPI.ProxyCacheBackgroundUpdateOn),
+			}, ", ")),
+		))
+	}
+
+	return allErrs
+}
+
+func validateLockEnable(value ngfAPI.ProxyCacheLockEnable, fieldPath *field.Path) field.ErrorList {
+	var allErrs field.ErrorList
+
+	supportedValues := httpConfig.SupportedLockEnableValues
+	if _, ok := supportedValues[value]; !ok {
+		allErrs = append(allErrs, field.Invalid(
+			fieldPath,
+			value,
+			fmt.Sprintf("caching supports the following lock enable values: %s", strings.Join([]string{
+				string(ngfAPI.ProxyCacheLockEnableOff),
+				string(ngfAPI.ProxyCacheLockEnableOn),
+			}, ", ")),
+		))
+	}
+
+	return allErrs
+}
+
 func validateCacheMethods(methods []string) error {
 	for _, method := range methods {
 		if !httpMethodRegexp.MatchString(method) {
@@ -364,6 +427,10 @@ func validateCacheMethods(methods []string) error {
 
 func (v *Validator) validateCacheLock(lock *ngfAPI.ProxyCacheLock, fieldPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
+
+	if lock.Enable != nil {
+		allErrs = append(allErrs, validateLockEnable(*lock.Enable, fieldPath.Child("lock").Child("enable"))...)
+	}
 
 	if lock.Timeout != nil {
 		if err := v.genericValidator.ValidateNginxDuration(string(*lock.Timeout)); err != nil {

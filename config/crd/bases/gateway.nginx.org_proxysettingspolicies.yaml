@@ -102,10 +102,13 @@ spec:
                 properties:
                   backgroundUpdate:
                     description: |-
-                      BackgroundUpdate allows starting a background subrequest to update an expired cache item, while a stale cached
-                      response is returned to the client.
+                      BackgroundUpdate enables or disables starting a background subrequest to update an expired cache item, while a
+                      stale cached response is returned to the client.
                       Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_background_update
-                    type: boolean
+                    enum:
+                    - "on"
+                    - "off"
+                    type: string
                   cachePurgeAllow:
                     description: |-
                       CachePurgeAllow defines an allowlist of client IP addresses and CIDR ranges that are permitted to
@@ -182,7 +185,10 @@ spec:
                         description: |-
                           Enable enables or disables proxy cache locking.
                           Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_lock
-                        type: boolean
+                        enum:
+                        - "on"
+                        - "off"
+                        type: string
                       timeout:
                         description: |-
                           Timeout sets a timeout for proxy_cache_lock. When the time expires, the request will be passed to the proxied
@@ -208,10 +214,13 @@ spec:
                     type: integer
                   revalidate:
                     description: |-
-                      Revalidate enables revalidation of expired cache items using conditional requests with the
+                      Revalidate enables or disables revalidation of expired cache items using conditional requests with the
                       "If-Modified-Since" and "If-None-Match" header fields.
                       Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_revalidate
-                    type: boolean
+                    enum:
+                    - "on"
+                    - "off"
+                    type: string
                   useStale:
                     description: |-
                       UseStale determines in which cases a stale cached response can be used during communication with the

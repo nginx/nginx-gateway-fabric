@@ -550,6 +550,21 @@ var (
 		ngfAPI.UseStaleOff:           {},
 	}
 
+	SupportedRevalidateValues = map[ngfAPI.ProxyCacheRevalidate]struct{}{
+		ngfAPI.ProxyCacheRevalidateOn:  {},
+		ngfAPI.ProxyCacheRevalidateOff: {},
+	}
+
+	SupportedBackgroundUpdateValues = map[ngfAPI.ProxyCacheBackgroundUpdate]struct{}{
+		ngfAPI.ProxyCacheBackgroundUpdateOn:  {},
+		ngfAPI.ProxyCacheBackgroundUpdateOff: {},
+	}
+
+	SupportedLockEnableValues = map[ngfAPI.ProxyCacheLockEnable]struct{}{
+		ngfAPI.ProxyCacheLockEnableOn:  {},
+		ngfAPI.ProxyCacheLockEnableOff: {},
+	}
+
 	SupportedHeaders = map[ngfAPI.ProxyCacheIgnoreHeader]struct{}{
 		ngfAPI.ProxyCacheIgnoreHeaderXAccelExpires: {},
 		ngfAPI.ProxyCacheIgnoreHeaderExpires:       {},

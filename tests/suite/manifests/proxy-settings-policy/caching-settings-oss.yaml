@@ -14,12 +14,12 @@ spec:
       time: "10m"
     key: "$scheme$host$request_uri$request_method"
     useStale: ["error", "timeout", "updating", "http_500"]
-    revalidate: true
-    backgroundUpdate: true
+    revalidate: "on"
+    backgroundUpdate: "on"
     minUses: 3
     methods: ["GET", "HEAD", "POST"]
     lock:
-      enable: true
+      enable: "on"
       timeout: "5s"
       age: "30s"
     conditions:

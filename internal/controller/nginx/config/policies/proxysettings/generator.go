@@ -226,11 +226,11 @@ func getCachingSettings(
 	}
 
 	if caching.Revalidate != nil {
-		settings.ProxyCache.Revalidate = boolDirective(caching.Revalidate)
+		settings.ProxyCache.Revalidate = string(*caching.Revalidate)
 	}
 
 	if caching.BackgroundUpdate != nil {
-		settings.ProxyCache.BackgroundUpdate = boolDirective(caching.BackgroundUpdate)
+		settings.ProxyCache.BackgroundUpdate = string(*caching.BackgroundUpdate)
 	}
 
 	if caching.MinUses != nil {
@@ -299,7 +299,7 @@ func setCacheKey(caching *ngfAPI.ProxyCache) *string {
 func getCacheLockSettings(lock *ngfAPI.ProxyCacheLock, settings proxySettings) proxySettings {
 	settings.ProxyCache.Lock = &http.ProxyCacheLock{}
 	if lock.Enable != nil {
-		settings.ProxyCache.Lock.Enable = boolDirective(lock.Enable)
+		settings.ProxyCache.Lock.Enable = string(*lock.Enable)
 	}
 	if lock.Timeout != nil {
 		settings.ProxyCache.Lock.Timeout = (*string)(lock.Timeout)
@@ -309,16 +309,6 @@ func getCacheLockSettings(lock *ngfAPI.ProxyCacheLock, settings proxySettings) p
 	}
 
 	return settings
-}
-
-func boolDirective(value *bool) string {
-	if value == nil {
-		return ""
-	}
-	if *value {
-		return "on"
-	}
-	return "off"
 }
 
 // Generator generates nginx configuration based on a ProxySettingsPolicy.

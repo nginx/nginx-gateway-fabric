@@ -268,7 +268,7 @@ type Cache struct {
 	// +optional
 	ZoneSize *v1alpha1.Size `json:"zoneSize,omitempty"`
 
-	// MinFree sets the minimum amount of free space required on the file system with cache. When there is no enough
+	// MinFree sets the minimum amount of free space required on the file system with cache. When there is not enough
 	// free space, the cache manager removes the least recently used data.
 	//
 	// +optional

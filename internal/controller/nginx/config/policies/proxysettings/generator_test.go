@@ -184,12 +184,12 @@ func TestGenerate(t *testing.T) {
 						},
 						Key:              helpers.GetPointer("$scheme$proxy_host$request_uri"),
 						UseStale:         []ngfAPIv1alpha1.UseStale{ngfAPIv1alpha1.UseStaleError, ngfAPIv1alpha1.UseStaleTimeout},
-						Revalidate:       helpers.GetPointer(true),
-						BackgroundUpdate: helpers.GetPointer(true),
+						Revalidate:       helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheRevalidateOn),
+						BackgroundUpdate: helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheBackgroundUpdateOn),
 						MinUses:          helpers.GetPointer(int32(2)),
 						Methods:          []string{"GET", "POST"},
 						Lock: &ngfAPIv1alpha1.ProxyCacheLock{
-							Enable:  helpers.GetPointer(true),
+							Enable:  helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheLockEnableOn),
 							Timeout: helpers.GetPointer[ngfAPIv1alpha1.Duration]("10s"),
 							Age:     helpers.GetPointer[ngfAPIv1alpha1.Duration]("20s"),
 						},
@@ -290,10 +290,10 @@ func TestGenerate(t *testing.T) {
 				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 					Caching: &ngfAPIv1alpha1.ProxyCache{
 						Enable:           helpers.GetPointer(false),
-						Revalidate:       helpers.GetPointer(false),
-						BackgroundUpdate: helpers.GetPointer(false),
+						Revalidate:       helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheRevalidateOff),
+						BackgroundUpdate: helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheBackgroundUpdateOff),
 						Lock: &ngfAPIv1alpha1.ProxyCacheLock{
-							Enable: helpers.GetPointer(false),
+							Enable: helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheLockEnableOff),
 						},
 					},
 				},

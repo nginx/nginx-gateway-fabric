@@ -238,12 +238,12 @@ func TestValidator_Validate(t *testing.T) {
 					},
 					Key:              helpers.GetPointer("$scheme$proxy_host$request_uri"),
 					UseStale:         []ngfAPI.UseStale{ngfAPI.UseStaleError, ngfAPI.UseStaleTimeout},
-					Revalidate:       helpers.GetPointer(true),
-					BackgroundUpdate: helpers.GetPointer(true),
+					Revalidate:       helpers.GetPointer(ngfAPI.ProxyCacheRevalidateOn),
+					BackgroundUpdate: helpers.GetPointer(ngfAPI.ProxyCacheBackgroundUpdateOn),
 					MinUses:          helpers.GetPointer(int32(2)),
 					Methods:          []string{"GET", "POST"},
 					Lock: &ngfAPI.ProxyCacheLock{
-						Enable:  helpers.GetPointer(true),
+						Enable:  helpers.GetPointer(ngfAPI.ProxyCacheLockEnableOn),
 						Timeout: helpers.GetPointer[ngfAPI.Duration]("10s"),
 						Age:     helpers.GetPointer[ngfAPI.Duration]("20s"),
 					},
@@ -298,6 +298,48 @@ func TestValidator_Validate(t *testing.T) {
 				conditions.NewPolicyInvalid("spec.caching.useStale: Invalid value: [\"unsupported\"]: caching " +
 					"supports the following useStale responses: error, http_403, http_404, http_429, http_500, " +
 					"http_502, http_503, http_504, invalid_header, off, timeout, updating"),
+			},
+		},
+		{
+			name: "invalid caching revalidate",
+			policy: createModifiedPolicy(func(p *ngfAPI.ProxySettingsPolicy) *ngfAPI.ProxySettingsPolicy {
+				value := ngfAPI.ProxyCacheRevalidate("invalid")
+				p.Spec.Caching = &ngfAPI.ProxyCache{Revalidate: &value}
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid(
+					"spec.caching.revalidate: Invalid value: \"invalid\": caching supports the following " +
+						"revalidate values: off, on",
+				),
+			},
+		},
+		{
+			name: "invalid caching background update",
+			policy: createModifiedPolicy(func(p *ngfAPI.ProxySettingsPolicy) *ngfAPI.ProxySettingsPolicy {
+				value := ngfAPI.ProxyCacheBackgroundUpdate("invalid")
+				p.Spec.Caching = &ngfAPI.ProxyCache{BackgroundUpdate: &value}
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid(
+					"spec.caching.backgroundUpdate: Invalid value: \"invalid\": caching " +
+						"supports the following backgroundUpdate values: off, on",
+				),
+			},
+		},
+		{
+			name: "invalid caching lock enable",
+			policy: createModifiedPolicy(func(p *ngfAPI.ProxySettingsPolicy) *ngfAPI.ProxySettingsPolicy {
+				value := ngfAPI.ProxyCacheLockEnable("invalid")
+				p.Spec.Caching = &ngfAPI.ProxyCache{Lock: &ngfAPI.ProxyCacheLock{Enable: &value}}
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid(
+					"spec.caching.lock.enable: Invalid value: \"invalid\": caching supports the following " +
+						"lock enable values: off, on",
+				),
 			},
 		},
 		{
@@ -733,20 +775,20 @@ func TestValidator_Conflicts(t *testing.T) {
 		{
 			name: "caching revalidate conflicts",
 			polA: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Revalidate: helpers.GetPointer(true),
+				Revalidate: helpers.GetPointer(ngfAPI.ProxyCacheRevalidateOn),
 			}}},
 			polB: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Revalidate: helpers.GetPointer(false),
+				Revalidate: helpers.GetPointer(ngfAPI.ProxyCacheRevalidateOff),
 			}}},
 			conflicts: true,
 		},
 		{
 			name: "caching background update conflicts",
 			polA: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				BackgroundUpdate: helpers.GetPointer(true),
+				BackgroundUpdate: helpers.GetPointer(ngfAPI.ProxyCacheBackgroundUpdateOn),
 			}}},
 			polB: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				BackgroundUpdate: helpers.GetPointer(false),
+				BackgroundUpdate: helpers.GetPointer(ngfAPI.ProxyCacheBackgroundUpdateOff),
 			}}},
 			conflicts: true,
 		},
@@ -773,10 +815,10 @@ func TestValidator_Conflicts(t *testing.T) {
 		{
 			name: "caching lock enable conflicts",
 			polA: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Lock: &ngfAPI.ProxyCacheLock{Enable: helpers.GetPointer(true)},
+				Lock: &ngfAPI.ProxyCacheLock{Enable: helpers.GetPointer(ngfAPI.ProxyCacheLockEnableOn)},
 			}}},
 			polB: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Lock: &ngfAPI.ProxyCacheLock{Enable: helpers.GetPointer(false)},
+				Lock: &ngfAPI.ProxyCacheLock{Enable: helpers.GetPointer(ngfAPI.ProxyCacheLockEnableOff)},
 			}}},
 			conflicts: true,
 		},

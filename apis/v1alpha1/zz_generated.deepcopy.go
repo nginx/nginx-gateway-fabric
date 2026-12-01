@@ -1999,12 +1999,12 @@ func (in *ProxyCache) DeepCopyInto(out *ProxyCache) {
 	}
 	if in.Revalidate != nil {
 		in, out := &in.Revalidate, &out.Revalidate
-		*out = new(bool)
+		*out = new(ProxyCacheRevalidate)
 		**out = **in
 	}
 	if in.BackgroundUpdate != nil {
 		in, out := &in.BackgroundUpdate, &out.BackgroundUpdate
-		*out = new(bool)
+		*out = new(ProxyCacheBackgroundUpdate)
 		**out = **in
 	}
 	if in.MinUses != nil {
@@ -2079,7 +2079,7 @@ func (in *ProxyCacheLock) DeepCopyInto(out *ProxyCacheLock) {
 	*out = *in
 	if in.Enable != nil {
 		in, out := &in.Enable, &out.Enable
-		*out = new(bool)
+		*out = new(ProxyCacheLockEnable)
 		**out = **in
 	}
 	if in.Timeout != nil {

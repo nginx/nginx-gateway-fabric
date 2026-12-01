@@ -94,7 +94,7 @@ spec:
                     type: string
                   minFree:
                     description: |-
-                      MinFree sets the minimum amount of free space required on the file system with cache. When there is no enough
+                      MinFree sets the minimum amount of free space required on the file system with cache. When there is not enough
                       free space, the cache manager removes the least recently used data.
                     pattern: ^\d{1,4}(k|m|g)?$
                     type: string

@@ -167,19 +167,19 @@ type ProxyCache struct {
 	// +optional
 	UseStale []UseStale `json:"useStale,omitempty"`
 
-	// Revalidate enables revalidation of expired cache items using conditional requests with the
+	// Revalidate enables or disables revalidation of expired cache items using conditional requests with the
 	// "If-Modified-Since" and "If-None-Match" header fields.
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_revalidate
 	//
 	// +optional
-	Revalidate *bool `json:"revalidate,omitempty"`
+	Revalidate *ProxyCacheRevalidate `json:"revalidate,omitempty"`
 
-	// BackgroundUpdate allows starting a background subrequest to update an expired cache item, while a stale cached
-	// response is returned to the client.
+	// BackgroundUpdate enables or disables starting a background subrequest to update an expired cache item, while a
+	// stale cached response is returned to the client.
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_background_update
 	//
 	// +optional
-	BackgroundUpdate *bool `json:"backgroundUpdate,omitempty"`
+	BackgroundUpdate *ProxyCacheBackgroundUpdate `json:"backgroundUpdate,omitempty"`
 
 	// MinUses sets the number of requests after which the response will be cached.
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_min_uses
@@ -224,6 +224,36 @@ type ProxyCache struct {
 	CachePurgeAllow []string `json:"cachePurgeAllow,omitempty"`
 }
 
+// ProxyCacheRevalidate controls whether expired cache items are revalidated.
+//
+// +kubebuilder:validation:Enum=on;off
+type ProxyCacheRevalidate string
+
+const (
+	ProxyCacheRevalidateOn  ProxyCacheRevalidate = "on"
+	ProxyCacheRevalidateOff ProxyCacheRevalidate = "off"
+)
+
+// ProxyCacheBackgroundUpdate controls whether expired cache items are updated in the background.
+//
+// +kubebuilder:validation:Enum=on;off
+type ProxyCacheBackgroundUpdate string
+
+const (
+	ProxyCacheBackgroundUpdateOn  ProxyCacheBackgroundUpdate = "on"
+	ProxyCacheBackgroundUpdateOff ProxyCacheBackgroundUpdate = "off"
+)
+
+// ProxyCacheLockEnable controls whether proxy cache locking is enabled.
+//
+// +kubebuilder:validation:Enum=on;off
+type ProxyCacheLockEnable string
+
+const (
+	ProxyCacheLockEnableOn  ProxyCacheLockEnable = "on"
+	ProxyCacheLockEnableOff ProxyCacheLockEnable = "off"
+)
+
 // ProxyCacheIgnoreHeader identifies a response header whose processing is disabled for proxy caching.
 //
 // +kubebuilder:validation:Enum=X-Accel-Expires;Expires;Cache-Control;Set-Cookie;Vary
@@ -252,7 +282,7 @@ type ProxyCacheLock struct {
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_lock
 	//
 	// +optional
-	Enable *bool `json:"enable,omitempty"`
+	Enable *ProxyCacheLockEnable `json:"enable,omitempty"`
 
 	// Timeout sets a timeout for proxy_cache_lock. When the time expires, the request will be passed to the proxied
 	// server, however, the response will not be cached.
