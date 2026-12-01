@@ -240,12 +240,16 @@ var _ = Describe("ClientSettingsPolicy", Ordered, Label("functional", "cspolicy"
 				}),
 				Entry("soda route policy", func() []framework.ExpectedNginxField {
 					return []framework.ExpectedNginxField{
+						// The method-matched exact /soda location hands the request off to an internal location,
+						// whose nested predicate location serves it.
 						{
-							Directive: "include",
-							Value:     fmt.Sprintf("%s_soda-route-csp.conf", filePrefix),
-							File:      "http.conf",
-							Server:    "cafe.example.com",
-							Location:  "/soda",
+							Directive:             "include",
+							Value:                 fmt.Sprintf("%s_soda-route-csp.conf", filePrefix),
+							File:                  "http.conf",
+							Server:                "cafe.example.com",
+							ParentLocation:        "/_ngf-internal-exact-",
+							Location:              "$ngf_match_",
+							LocationPrefixAllowed: true,
 						},
 						{
 							Directive: "client_max_body_size",

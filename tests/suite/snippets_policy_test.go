@@ -215,12 +215,25 @@ var _ = Describe("SnippetsPolicy", Ordered, Label("functional", "snippets-policy
 						Location:  "/coffee",
 						Server:    "cafe.example.com",
 					},
+					// The header-matched tea route is served by nested predicate locations: one in the /tea/ prefix
+					// location, and one in the internal location that the exact /tea location hands off to.
 					{
-						Directive: "include",
-						Value:     "/etc/nginx/includes/SnippetsPolicy_location_snippets-policy-valid-sp.conf",
-						File:      "http.conf",
-						Location:  "/_ngf-internal-rule1-route0",
-						Server:    "cafe.example.com",
+						Directive:             "include",
+						Value:                 "/etc/nginx/includes/SnippetsPolicy_location_snippets-policy-valid-sp.conf",
+						File:                  "http.conf",
+						ParentLocation:        "/tea/",
+						Location:              "$ngf_match_",
+						LocationPrefixAllowed: true,
+						Server:                "cafe.example.com",
+					},
+					{
+						Directive:             "include",
+						Value:                 "/etc/nginx/includes/SnippetsPolicy_location_snippets-policy-valid-sp.conf",
+						File:                  "http.conf",
+						ParentLocation:        "/_ngf-internal-exact-",
+						Location:              "$ngf_match_",
+						LocationPrefixAllowed: true,
+						Server:                "cafe.example.com",
 					},
 					{
 						Directive: "include",

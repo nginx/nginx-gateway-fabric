@@ -27,8 +27,11 @@ type ExpectedNginxField struct {
 	Value string
 	// File is the file name that should contain the directive. Can be a full filename or a substring.
 	File string
-	// Location is the location name that the directive should exist in.
+	// Location is the location name that the directive should exist in. The location can be nested in other
+	// locations at any depth.
 	Location string
+	// ParentLocation, when set, requires the Location to be nested at any depth in a location with this name.
+	ParentLocation string
 	// Server is the server name that the directive should exist in.
 	Server string
 	// Upstream is the upstream name that the directive should exist in.
@@ -45,6 +48,8 @@ type ExpectedNginxField struct {
 	// This makes it easier for cases when real values are complex file names or contain things we
 	// don't care about, and we just want to check if a substring exists.
 	ValueSubstringAllowed bool
+	// LocationPrefixAllowed allows Location and ParentLocation to be prefixes of the real location names.
+	LocationPrefixAllowed bool
 }
 
 const crossplaneImageName = "nginx-crossplane:latest"
@@ -245,18 +250,44 @@ func (e ExpectedNginxField) fieldFound(directive *Directive, opts ...Option) boo
 	return false
 }
 
+// fieldExistsInLocation reports whether the expected directive is in locationDirective or a location nested in it.
 func fieldExistsInLocation(locationDirective *Directive, expFieldCfg ExpectedNginxField) bool {
+	return expFieldCfg.fieldExistsInLocationTree(locationDirective, expFieldCfg.ParentLocation == "")
+}
+
+// fieldExistsInLocationTree searches locationDirective and its nested locations; insideParent is true once
+// within the ParentLocation (or when none is set).
+func (e ExpectedNginxField) fieldExistsInLocationTree(locationDirective *Directive, insideParent bool) bool {
+	if len(locationDirective.Args) == 0 {
+		return false
+	}
+
 	// location could start with '=', so get the last element which is the path
 	loc := locationDirective.Args[len(locationDirective.Args)-1]
-	if loc == expFieldCfg.Location {
+	if insideParent && e.nameMatches(loc, e.Location) {
 		for _, directive := range locationDirective.Block {
-			if expFieldCfg.fieldFound(directive) {
+			if e.fieldFound(directive) {
 				return true
 			}
 		}
 	}
 
+	childInsideParent := insideParent || e.nameMatches(loc, e.ParentLocation)
+	for _, directive := range locationDirective.Block {
+		if directive.Directive == "location" && e.fieldExistsInLocationTree(directive, childInsideParent) {
+			return true
+		}
+	}
+
 	return false
+}
+
+func (e ExpectedNginxField) nameMatches(loc, expected string) bool {
+	if e.LocationPrefixAllowed {
+		return strings.HasPrefix(loc, expected)
+	}
+
+	return loc == expected
 }
 
 // injectCrossplaneContainer adds an ephemeral container that contains crossplane for parsing
