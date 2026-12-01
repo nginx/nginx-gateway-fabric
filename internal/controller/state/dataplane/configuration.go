@@ -2086,19 +2086,9 @@ func buildUpstream(
 		referencedServices,
 		useClusterIP,
 	)
-	logKey, logName := backendLogKey(br)
+	logEndpointResolution(logger, br, err)
 	if err != nil {
 		errMsg = err.Error()
-		logger.V(1).Info(
-			"Failed to resolve endpoints, endpoints may not be ready",
-			"error", errMsg,
-			logKey, logName,
-		)
-	} else {
-		logger.V(1).Info(
-			"Successfully resolved endpoints",
-			logKey, logName,
-		)
 	}
 
 	var sp SessionPersistenceConfig
@@ -3214,13 +3204,33 @@ func useClusterIPForNginxProxy(np *graph.EffectiveNginxProxy) bool {
 	return np != nil && np.UseClusterIP != nil && *np.UseClusterIP
 }
 
-// backendLogKey returns the log key and name that identify the backend of br.
-func backendLogKey(br graph.BackendRef) (string, types.NamespacedName) {
-	if br.IsBackend {
-		return "xbackend", br.BackendNsName
+// logEndpointResolution logs the result of resolving the endpoints of br, identifying the XBackend or the
+// Service it targets.
+func logEndpointResolution(logger logr.Logger, br graph.BackendRef, err error) {
+	switch {
+	case br.IsBackend && err != nil:
+		logger.V(1).Info(
+			"Failed to resolve endpoints, endpoints may not be ready",
+			"error", err.Error(),
+			"xbackend", br.BackendNsName,
+		)
+	case br.IsBackend:
+		logger.V(1).Info(
+			"Successfully resolved endpoints",
+			"xbackend", br.BackendNsName,
+		)
+	case err != nil:
+		logger.V(1).Info(
+			"Failed to resolve endpoints, endpoints may not be ready",
+			"error", err.Error(),
+			"service", br.SvcNsName,
+		)
+	default:
+		logger.V(1).Info(
+			"Successfully resolved endpoints",
+			"service", br.SvcNsName,
+		)
 	}
-
-	return "service", br.SvcNsName
 }
 
 // resolveUpstreamEndpoints handles service resolution for both regular and ExternalName services.
