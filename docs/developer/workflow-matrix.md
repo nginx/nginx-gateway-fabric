@@ -13,6 +13,7 @@ release, see the [release process](/docs/developer/release-process.md) documenta
 - [The rule that decides everything](#the-rule-that-decides-everything)
 - [Everyday CI](#everyday-ci)
   - [Pull requests in the mirror](#pull-requests-in-the-mirror)
+  - [Pull requests that skip the functional and conformance suites](#pull-requests-that-skip-the-functional-and-conformance-suites)
   - [What each event builds and publishes](#what-each-event-builds-and-publishes)
   - [What is actually fork-specific](#what-is-actually-fork-specific)
   - [Why a fork can build Plus images without the certificate](#why-a-fork-can-build-plus-images-without-the-certificate)
@@ -80,6 +81,17 @@ Pass** on `internal/release-*` so that a cherry-pick cannot merge with failing t
 
 The Helm suite is not run here: prep runs it, and the chart rarely changes on a release
 branch.
+
+### Pull requests that skip the functional and conformance suites
+
+On a pull request, `functional-tests` and `conformance-tests` run only when the `product`
+filter in `ci.yml` matches a changed file. Every file counts as product code unless it
+matches an exclusion, so new paths run the suites by default. Exclusions cover docs,
+Markdown, `examples/` (except the `examples/helm/` values files, which generate the published manifests),
+`.github/skills/`, issue and PR templates, workflows that do not drive the suites, and the
+operator bundle and Dockerfile. Scripts, `renovate.json`, `.nvmrc` and
+`.github/workflows/{ci,functional,conformance,build}.yml` always run the suites. Pushes to
+`main` and nightly runs are never skipped, because the check only applies to pull requests.
 
 All nine `lint.yml` jobs are ungated and run in both repositories. None can reach a
 registry.
