@@ -1262,3 +1262,73 @@ func TestExecuteServersPreRoutingInferenceRedirectBudget(t *testing.T) {
 	g.Expect(rendered).To(ContainSubstring("try_files /_ngf_pf_continue @ngf_pf_0_match_pr0;"))
 	g.Expect(strings.Count(rendered, "rewrite ^ $inference_backend_")).To(Equal(1))
 }
+
+// A mirror path rule is reached only by the mirror subrequest of a request that has already run the
+// chain, so it stays out of pre-routing: entering the chain would drop internal; from its location,
+// exposing the mirror backend to clients, and would authenticate and match the copy a second time.
+func TestCreateLocationsPreRoutingMirrorRoute(t *testing.T) {
+	t.Parallel()
+
+	mirrorPath := http.InternalMirrorRoutePathPrefix + "-mirror-svc-testNS/route-0"
+
+	rule := testPreRoutingPathRule()
+	rule.MatchRules[0].Filters.RequestMirrors = []*dataplane.HTTPRequestMirrorFilter{
+		{
+			Name:      helpers.GetPointer("mirror"),
+			Namespace: helpers.GetPointer("testNS"),
+			Target:    helpers.GetPointer(mirrorPath),
+			Percent:   helpers.GetPointer(float64(50)),
+		},
+	}
+
+	mirrorRule := dataplane.PathRule{
+		Path:     mirrorPath,
+		PathType: dataplane.PathTypeExact,
+		MatchRules: []dataplane.MatchRule{
+			{
+				Match: dataplane.Match{},
+				BackendGroup: dataplane.BackendGroup{
+					Source: types.NamespacedName{Namespace: "testNS", Name: "route"},
+					Backends: []dataplane.Backend{
+						{UpstreamName: "default_mirror_svc_8080", Valid: true, Weight: 1},
+					},
+				},
+			},
+		},
+	}
+
+	server := dataplane.VirtualServer{
+		Hostname:   "cafe.example.com",
+		Port:       80,
+		PreRouting: testPreRouting(),
+		PathRules:  []dataplane.PathRule{rule, mirrorRule},
+	}
+
+	locs, _, _ := createLocations(
+		&server,
+		"0",
+		newEmptyPolicyGenerator(),
+		alwaysFalseKeepAliveChecker,
+		nil,
+		nil,
+	)
+	byPath := locationsByPath(locs)
+
+	g := NewWithT(t)
+
+	mirrorLoc := byPath[exactPath(mirrorPath)]
+	g.Expect(mirrorLoc.Type).To(Equal(http.InternalLocationType))
+	g.Expect(mirrorLoc.PreRoutingFilter).To(BeNil())
+	g.Expect(mirrorLoc.HTTPMatchKey).To(BeEmpty())
+	g.Expect(mirrorLoc.PreRoutingSetHeaders).To(BeNil())
+	g.Expect(mirrorLoc.ProxyPass).To(Equal("http://default_mirror_svc_8080$request_uri"))
+
+	entry := byPath["= /foo"]
+	g.Expect(entry.PreRoutingFilter).NotTo(BeNil())
+
+	matched := byPath[fmt.Sprintf("%s-rule0-route0", http.InternalRoutePathPrefix)]
+	g.Expect(matched.MirrorPaths).To(ConsistOf(mirrorPath))
+
+	rendered := renderedHTTPServers(t, server)
+	g.Expect(rendered).To(ContainSubstring(fmt.Sprintf("location = %s {\n        internal;", mirrorPath)))
+}

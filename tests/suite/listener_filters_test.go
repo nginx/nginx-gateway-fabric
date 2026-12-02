@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -327,7 +328,13 @@ var _ = Describe(
 			setFilterBackend := func(name string) {
 				var gw gatewayv1.Gateway
 				Expect(resourceManager.Get(context.Background(), gwNsName, &gw)).To(Succeed())
-				gw.Spec.Listeners[0].Filters.Requests[0].ExternalAuth.BackendRef.Name = gatewayv1.ObjectName(name)
+
+				i := slices.IndexFunc(gw.Spec.Listeners, func(l gatewayv1.Listener) bool {
+					return l.Name == gatewayv1.SectionName(listenerFilterListenerName)
+				})
+				Expect(i).To(BeNumerically(">=", 0), "listener %q not found", listenerFilterListenerName)
+
+				gw.Spec.Listeners[i].Filters.Requests[0].ExternalAuth.BackendRef.Name = gatewayv1.ObjectName(name)
 				Expect(resourceManager.Apply([]client.Object{&gw})).To(Succeed())
 			}
 

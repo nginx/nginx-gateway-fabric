@@ -1454,7 +1454,8 @@ func getFrontendTLSCertRefNsName(
 // maxListenerFilters caps the pre-routing filter chain length. Each ExternalAuth filter costs one
 // internal redirect hop (auth_request runs once per location), on top of the njs match handoff and,
 // for a rule with multiple inference backends, the split_clients rewrite. NGINX allows only 10
-// internal redirects per request, so the CRD maximum of 16 would exceed it.
+// internal redirects per request, so the CRD maximum of 16 would exceed it. The cap is a chain-length
+// limit rather than an ordering problem, so exceeding it reports InvalidListenerFilter.
 const maxListenerFilters = 8
 
 // createListenerFiltersValidator returns a listenerValidator that validates the pre-routing filters of a Listener.
@@ -1486,7 +1487,7 @@ func createListenerFiltersValidator(
 
 		if len(listener.Filters.Requests) > maxListenerFilters {
 			valErr := field.TooMany(filtersPath, len(listener.Filters.Requests), maxListenerFilters)
-			return conditions.NewListenerUnsupportedValue(valErr.Error()), false
+			return conditions.NewListenerInvalidFilter(valErr.Error()), false
 		}
 
 		for i, filter := range listener.Filters.Requests {

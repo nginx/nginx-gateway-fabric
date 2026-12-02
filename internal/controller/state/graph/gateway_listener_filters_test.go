@@ -655,7 +655,7 @@ func TestCreateListenerFiltersValidatorFilterCountCap(t *testing.T) {
 	)
 	g.Expect(attachable).To(BeFalse())
 	g.Expect(conds).NotTo(BeEmpty())
-	g.Expect(conds[0].Reason).To(Equal(string(conditions.ListenerReasonUnsupportedValue)))
+	g.Expect(conds[0].Reason).To(Equal(string(conditions.ListenerReasonInvalidListenerFilter)))
 	g.Expect(conds[0].Message).To(ContainSubstring("must have at most 8"))
 }
 

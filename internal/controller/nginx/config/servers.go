@@ -553,7 +553,11 @@ func createLocations(
 
 	for pathRuleIdx, rule := range server.PathRules {
 		mirrorPercentage := mirrorPathToPercentage[rule.Path]
-		extLocations := initializeExternalLocations(rule, pathsAndTypes, prActive)
+
+		rulePRCtx := preRoutingForRule(prCtx, rule)
+		rulePR := rulePRCtx != nil
+
+		extLocations := initializeExternalLocations(rule, pathsAndTypes, rulePR)
 
 		for i := range extLocations {
 			extLocations[i].Includes = createIncludesFromPolicyGenerateResult(
@@ -562,7 +566,7 @@ func createLocations(
 		}
 
 		switch {
-		case !needsInternalLocationsForMatches(rule) && !rule.HasInferenceBackends && !prActive:
+		case !needsInternalLocationsForMatches(rule) && !rule.HasInferenceBackends && !rulePR:
 			locs = append(locs, updateExternalLocationsForRule(
 				serverID,
 				pathRuleIdx,
@@ -573,7 +577,7 @@ func createLocations(
 				disableBaseProxySetHeaders,
 				mirrorPercentage)...,
 			)
-		case needsInternalLocationsForMatches(rule) || prActive:
+		case needsInternalLocationsForMatches(rule) || rulePR:
 			chainID := strconv.Itoa(pathRuleIdx)
 
 			internalLocations, matches := createInternalLocationsForRule(
@@ -586,10 +590,10 @@ func createLocations(
 				disableBaseProxySetHeaders,
 				mirrorPercentage,
 				eppTLS,
-				prCtx,
+				rulePRCtx,
 			)
 
-			chainLocs := wireMatchLocations(prCtx, serverID, chainID, rule.GRPC, extLocations, matches, matchPairs)
+			chainLocs := wireMatchLocations(rulePRCtx, serverID, chainID, rule.GRPC, extLocations, matches, matchPairs)
 
 			locs = append(locs, extLocations...)
 			locs = append(locs, internalLocations...)
@@ -728,6 +732,16 @@ type preRoutingCtx struct {
 	serverID string
 	// setHeaders are the proxy_set_header entries for the merged header variables, sorted by name.
 	setHeaders []http.Header
+}
+
+// preRoutingForRule returns the pre-routing context for a path rule's locations, or nil for a mirror
+// path rule: only the mirror subrequest of a request that already ran the chain reaches it.
+func preRoutingForRule(prCtx *preRoutingCtx, rule dataplane.PathRule) *preRoutingCtx {
+	if strings.HasPrefix(rule.Path, http.InternalMirrorRoutePathPrefix) {
+		return nil
+	}
+
+	return prCtx
 }
 
 func newPreRoutingCtx(serverID string, preRouting *dataplane.PreRouting) *preRoutingCtx {
