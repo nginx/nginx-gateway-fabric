@@ -183,7 +183,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GOPATH: ${{ needs.vars.outputs.go_path }}
-          TELEMETRY_ENDPOINT: oss-dev.edge.df.f5.com:443
+          # Production, not dev: prep builds the binaries that ship, so every
+          # install of the release reports here.
+          TELEMETRY_ENDPOINT: oss.edge.df.f5.com:443
           TELEMETRY_ENDPOINT_INSECURE: "false"
           # snapshot.version_template overrides GORELEASER_CURRENT_TAG, so the
           # version must be passed explicitly here, without the `v`.
@@ -194,6 +196,12 @@ jobs:
           EXPECT_VERSION: ${{ needs.vars.outputs.version }}
           DIST_DIR: ${{ github.workspace }}/dist
         run: .github/scripts/assert-binary-version.sh
+
+      - name: Assert the build reports telemetry to production
+        env:
+          EXPECT_TELEMETRY_ENDPOINT: oss.edge.df.f5.com:443
+          DIST_DIR: ${{ github.workspace }}/dist
+        run: .github/scripts/assert-telemetry-endpoint.sh
 
       - name: Collect release assets
         id: assets
