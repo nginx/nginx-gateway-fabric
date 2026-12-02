@@ -114,6 +114,15 @@ var _ = Describe("ClientSettingsPolicy Listener-level attachment", Ordered, Labe
 					})).To(Succeed())
 				})
 
+				It("does not include the gateway policy on listener-a's server block (it is overridden)", func() {
+					Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
+						Directive: "include",
+						Value:     fmt.Sprintf("%s_gw-csp.conf", filePrefix),
+						File:      "http.conf",
+						Server:    "a.example.com",
+					})).ToNot(Succeed())
+				})
+
 				It("sets the correct client_max_body_size for listener-a (overridden to 5000)", func() {
 					Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 						Directive: "client_max_body_size",
@@ -137,18 +146,17 @@ var _ = Describe("ClientSettingsPolicy Listener-level attachment", Ordered, Labe
 						port := helpers.BuildPortFwdPort(80, portFwdPort)
 						url := helpers.BuildPortFwdURL(host, port) + uri
 
-						payload := make([]byte, bodySize)
-						_, err := rand.Read(payload)
-						Expect(err).ToNot(HaveOccurred())
-
-						request := framework.Request{
-							URL:     url,
-							Address: address,
-							Body:    bytes.NewReader(payload),
-							Timeout: timeoutConfig.RequestTimeout,
-						}
 						Eventually(func() int {
-							resp, err := framework.Post(request)
+							payload := make([]byte, bodySize)
+							_, err := rand.Read(payload)
+							Expect(err).ToNot(HaveOccurred())
+
+							resp, err := framework.Post(framework.Request{
+								URL:     url,
+								Address: address,
+								Body:    bytes.NewReader(payload),
+								Timeout: timeoutConfig.RequestTimeout,
+							})
 							if err != nil {
 								return 0
 							}
@@ -223,6 +231,24 @@ var _ = Describe("ClientSettingsPolicy Listener-level attachment", Ordered, Labe
 						File:      fmt.Sprintf("%s_ls-listener-csp.conf", filePrefix),
 					})).To(Succeed())
 				})
+
+				It("does not include the ListenerSet listener policy on the Gateway's listener-a server block", func() {
+					Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
+						Directive: "include",
+						Value:     fmt.Sprintf("%s_ls-listener-csp.conf", filePrefix),
+						File:      "http.conf",
+						Server:    "a.example.com",
+					})).ToNot(Succeed())
+				})
+
+				It("does not include the ListenerSet listener policy on the Gateway's listener-b server block", func() {
+					Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
+						Directive: "include",
+						Value:     fmt.Sprintf("%s_ls-listener-csp.conf", filePrefix),
+						File:      "http.conf",
+						Server:    "b.example.com",
+					})).ToNot(Succeed())
+				})
 			})
 
 			Context("traffic", func() {
@@ -231,18 +257,19 @@ var _ = Describe("ClientSettingsPolicy Listener-level attachment", Ordered, Labe
 						port := helpers.BuildPortFwdPort(80, portFwdPort)
 						url := helpers.BuildPortFwdURL("ls.example.com", port) + "/"
 
-						payload := make([]byte, bodySize)
-						_, err := rand.Read(payload)
-						Expect(err).ToNot(HaveOccurred())
-
-						request := framework.Request{
-							URL:     url,
-							Address: address,
-							Body:    bytes.NewReader(payload),
-							Timeout: timeoutConfig.RequestTimeout,
-						}
 						Eventually(func() int {
-							resp, err := framework.Post(request)
+							// Recreate the payload and reader on every attempt so retries
+							// send a full body rather than an exhausted reader.
+							payload := make([]byte, bodySize)
+							_, err := rand.Read(payload)
+							Expect(err).ToNot(HaveOccurred())
+
+							resp, err := framework.Post(framework.Request{
+								URL:     url,
+								Address: address,
+								Body:    bytes.NewReader(payload),
+								Timeout: timeoutConfig.RequestTimeout,
+							})
 							if err != nil {
 								return 0
 							}

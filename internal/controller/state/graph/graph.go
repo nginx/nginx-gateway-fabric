@@ -592,7 +592,7 @@ func BuildGraph(
 	addGatewaysForBackendTLSPolicies(processedBackendTLSPolicies, referencedServices, controllerName, gws, logger)
 
 	// add status conditions to each targetRef based on the policies that affect them.
-	addPolicyAffectedStatusToTargetRefs(processedPolicies, routes, gws)
+	addPolicyAffectedStatusToTargetRefs(processedPolicies, routes, gws, listenerSets)
 
 	setPlusSecretContent(state.Secrets, plusSecrets)
 

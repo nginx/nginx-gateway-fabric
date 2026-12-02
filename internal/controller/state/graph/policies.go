@@ -677,6 +677,45 @@ func attachPolicyToGateway(
 	propagateSnippetsPolicyToRoutes(policy, gw, routes)
 }
 
+// buildGlobalSettings constructs a GlobalSettings from a Gateway's effective NginxProxy config.
+func buildGlobalSettings(gw *Gateway) *policies.GlobalSettings {
+	return &policies.GlobalSettings{
+		TelemetryEnabled: TelemetryEnabledForNginxProxy(gw.EffectiveNginxProxy),
+		WAFEnabled:       WAFEnabledForNginxProxy(gw.EffectiveNginxProxy),
+	}
+}
+
+// validateAndAttachToListeners validates global settings and, if valid, records the ancestor
+// and attaches the policy to each listener in the provided slice.
+// When overrides is true, any existing policy of the same GVK is removed from each listener before
+// attaching: this implements listener-specific precedence over a broader scoped policy of the same type,
+// consistent with how mergeGatewayAndListenerPolicies handles Gateway→Listener precedence.
+func validateAndAttachToListeners(
+	policy *Policy,
+	ancestor PolicyAncestor,
+	gw *Gateway,
+	validator validation.PolicyValidator,
+	listeners []*Listener,
+	overrides bool,
+) {
+	if conds := validator.ValidateGlobalSettings(policy.Source, buildGlobalSettings(gw)); len(conds) > 0 {
+		ancestor.Conditions = conds
+		policy.Ancestors = append(policy.Ancestors, ancestor)
+		return
+	}
+
+	policy.Ancestors = append(policy.Ancestors, ancestor)
+	for _, l := range listeners {
+		if overrides && len(l.Policies) > 0 {
+			gvk := policy.Source.GetObjectKind().GroupVersionKind()
+			l.Policies = slices.DeleteFunc(l.Policies, func(p *Policy) bool {
+				return p.Source.GetObjectKind().GroupVersionKind() == gvk
+			})
+		}
+		l.Policies = append(l.Policies, policy)
+	}
+}
+
 // attachPolicyToListener attaches a policy to a specific Listener on a Gateway, identified by SectionName.
 func attachPolicyToListener(
 	policy *Policy,
@@ -743,19 +782,7 @@ func attachPolicyToListener(
 		return
 	}
 
-	globalSettings := &policies.GlobalSettings{
-		TelemetryEnabled: TelemetryEnabledForNginxProxy(gw.EffectiveNginxProxy),
-		WAFEnabled:       WAFEnabledForNginxProxy(gw.EffectiveNginxProxy),
-	}
-
-	if conds := validator.ValidateGlobalSettings(policy.Source, globalSettings); len(conds) > 0 {
-		ancestor.Conditions = conds
-		policy.Ancestors = append(policy.Ancestors, ancestor)
-		return
-	}
-
-	policy.Ancestors = append(policy.Ancestors, ancestor)
-	listener.Policies = append(listener.Policies, policy)
+	validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, false)
 }
 
 // attachPolicyToListenerSet attaches a policy to a ListenerSet, optionally targeting a specific Listener
@@ -832,38 +859,14 @@ func attachPolicyToListenerSet(
 			return
 		}
 
-		globalSettings := &policies.GlobalSettings{
-			TelemetryEnabled: TelemetryEnabledForNginxProxy(gw.EffectiveNginxProxy),
-			WAFEnabled:       WAFEnabledForNginxProxy(gw.EffectiveNginxProxy),
-		}
-
-		if conds := validator.ValidateGlobalSettings(policy.Source, globalSettings); len(conds) > 0 {
-			ancestor.Conditions = conds
-			policy.Ancestors = append(policy.Ancestors, ancestor)
-			return
-		}
-
-		policy.Ancestors = append(policy.Ancestors, ancestor)
-		listener.Policies = append(listener.Policies, policy)
+		// overrides=true: a listener-specific policy takes precedence over any existing
+		// ListenerSet-wide policy of the same GVK on this listener.
+		validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, true)
 		return
 	}
 
 	// No SectionName — attach to all listeners on the ListenerSet
-	globalSettings := &policies.GlobalSettings{
-		TelemetryEnabled: TelemetryEnabledForNginxProxy(gw.EffectiveNginxProxy),
-		WAFEnabled:       WAFEnabledForNginxProxy(gw.EffectiveNginxProxy),
-	}
-
-	if conds := validator.ValidateGlobalSettings(policy.Source, globalSettings); len(conds) > 0 {
-		ancestor.Conditions = conds
-		policy.Ancestors = append(policy.Ancestors, ancestor)
-		return
-	}
-
-	policy.Ancestors = append(policy.Ancestors, ancestor)
-	for _, listener := range ls.Listeners {
-		listener.Policies = append(listener.Policies, policy)
-	}
+	validateAndAttachToListeners(policy, ancestor, gw, validator, ls.Listeners, false)
 }
 
 func propagateSnippetsPolicyToRoutes(
@@ -1235,8 +1238,18 @@ func buildGatewayHostPortPaths(route *L7Route) gatewayHostPortPathIndex {
 func markConflictedPolicies(pols map[PolicyKey]*Policy, validator validation.PolicyValidator) {
 	// Policies can only conflict if they are the same policy type (gvk) and they target the same resource(s).
 	type key struct {
-		PolicyTargetRef
-		policyGVK schema.GroupVersionKind
+		Kind        v1.Kind
+		Group       v1.Group
+		Nsname      types.NamespacedName
+		SectionName v1.SectionName // value, not pointer: pointer equality would miss equal names.
+		policyGVK   schema.GroupVersionKind
+	}
+
+	sectionNameVal := func(sn *v1.SectionName) v1.SectionName {
+		if sn == nil {
+			return ""
+		}
+		return *sn
 	}
 
 	possibles := make(map[key][]*Policy)
@@ -1246,8 +1259,11 @@ func markConflictedPolicies(pols map[PolicyKey]*Policy, validator validation.Pol
 		if policy.Valid {
 			for _, ref := range policy.TargetRefs {
 				ak := key{
-					PolicyTargetRef: ref,
-					policyGVK:       policyKey.GVK,
+					Kind:        ref.Kind,
+					Group:       ref.Group,
+					Nsname:      ref.Nsname,
+					SectionName: sectionNameVal(ref.SectionName),
+					policyGVK:   policyKey.GVK,
 				}
 				if possibles[ak] == nil {
 					possibles[ak] = make([]*Policy, 0)
@@ -1367,6 +1383,7 @@ func addPolicyAffectedStatusToTargetRefs(
 	processedPolicies map[PolicyKey]*Policy,
 	routes map[RouteKey]*L7Route,
 	gws map[types.NamespacedName]*Gateway,
+	listenerSets map[types.NamespacedName]*ListenerSet,
 ) {
 	for policyKey, policy := range processedPolicies {
 		if !policy.Valid {
@@ -1387,18 +1404,14 @@ func addPolicyAffectedStatusToTargetRefs(
 				policyKind := policyKey.GVK.Kind
 				addStatusToTargetRefs(policyKind, &gw.Conditions)
 			case kinds.ListenerSet:
-				gwNsName, found := listenerSetExistsOnAnyGateway(ref.Nsname, gws)
-				if !found {
-					continue
-				}
-				gw := gws[gwNsName]
-				if gw == nil {
+				ls, exists := listenerSets[ref.Nsname]
+				if !exists || ls == nil {
 					continue
 				}
 
-				// set the policy status on the owning Gateway.
+				// set the policy status on the ListenerSet.
 				policyKind := policyKey.GVK.Kind
-				addStatusToTargetRefs(policyKind, &gw.Conditions)
+				addStatusToTargetRefs(policyKind, &ls.Conditions)
 			case kinds.HTTPRoute, kinds.GRPCRoute:
 				routeKey := routeKeyForKind(ref.Kind, ref.Nsname)
 				l7route, exists := routes[routeKey]
