@@ -880,6 +880,31 @@ func (p *NginxProvisioner) deleteObject(ctx context.Context, obj client.Object) 
 	return nil
 }
 
+// exactMatchCopies returns the ObjectMetas of generated Secret copies in a Gateway namespace whose
+// configured source name exactly equals sourceName. Used for safe exact-match cleanup when a shared
+// Secret is deleted, without the HasSuffix collision risk of deprovisionMatchingSecrets.
+func (p *NginxProvisioner) exactMatchCopies(resources *NginxResources, sourceName string) []metav1.ObjectMeta {
+	var copies []metav1.ObjectMeta
+	if p.cfg.AgentTLSSecretName == sourceName {
+		copies = append(copies, resources.AgentTLSSecret)
+	}
+	if p.cfg.NginxOneConsoleTelemetryConfig.DataplaneKeySecretName == sourceName {
+		copies = append(copies, resources.DataplaneKeySecret)
+	}
+	if p.cfg.PlusUsageConfig != nil {
+		if p.cfg.PlusUsageConfig.SecretName == sourceName {
+			copies = append(copies, resources.PlusJWTSecret)
+		}
+		if p.cfg.PlusUsageConfig.CASecretName == sourceName {
+			copies = append(copies, resources.PlusCASecret)
+		}
+		if p.cfg.PlusUsageConfig.ClientSSLSecretName == sourceName {
+			copies = append(copies, resources.PlusClientSSLSecret)
+		}
+	}
+	return copies
+}
+
 // isProxyCredentialsSecret returns true if the provided secret name is the proxy credentials secret.
 func (p *NginxProvisioner) isProxyCredentialsSecret(name string) bool {
 	return p.cfg.PlusUsageConfig != nil &&

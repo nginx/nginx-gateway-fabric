@@ -187,21 +187,25 @@ func (h *eventHandler) handleDeleteEvent(ctx context.Context, e *events.DeleteEv
 			return fmt.Errorf("error re-provisioning nginx resources: %w", err)
 		}
 	case *corev1.Secret:
-		switch {
-		case h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name):
-			// Proxy credentials are never copied into Gateway namespaces — they are
-			// rendered inline into mgmt-bootstrap. Re-render it without credentials
-			// so replacement Pods do not bootstrap with the deleted password.
-			// deprovisionSecretsForAllGateways is intentionally skipped: running it
-			// risks a suffix collision that could delete the JWT copy.
-			if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
-				return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
+		if h.provisioner.isUserSecret(e.NamespacedName.Name) {
+			switch {
+			case h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name):
+				// Proxy credentials are rendered inline into mgmt-bootstrap, never copied.
+				// Re-render it without credentials so replacement Pods don't bootstrap
+				// with the deleted password. Use exact-match deletion for any other role
+				// (JWT, CA, SSL) that shares this same source Secret.
+				if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
+					return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
+				}
+				if err := h.deprovisionExactMatchCopiesForAllGateways(ctx, e.NamespacedName.Name); err != nil {
+					return fmt.Errorf("error removing shared Secret copies: %w", err)
+				}
+			default:
+				if err := h.deprovisionSecretsForAllGateways(ctx, e.NamespacedName.Name); err != nil {
+					return fmt.Errorf("error removing secrets: %w", err)
+				}
 			}
-		case h.provisioner.isUserSecret(e.NamespacedName.Name):
-			if err := h.deprovisionSecretsForAllGateways(ctx, e.NamespacedName.Name); err != nil {
-				return fmt.Errorf("error removing secrets: %w", err)
-			}
-		default:
+		} else {
 			if err := h.reprovisionResources(ctx, e); err != nil {
 				return fmt.Errorf("error re-provisioning nginx resources: %w", err)
 			}
@@ -429,6 +433,26 @@ func (h *eventHandler) reprovisionMgmtBootstrapForAllGateways(ctx context.Contex
 					allErrs = append(allErrs, err)
 				}
 				break
+			}
+		}
+	}
+	return errors.Join(allErrs...)
+}
+
+// deprovisionExactMatchCopiesForAllGateways deletes generated Secret copies in every Gateway
+// namespace whose configured source name exactly equals sourceName. Called when a proxy credentials
+// Secret is deleted and that same Secret may also be used for other roles (JWT, CA, SSL).
+// Unlike deprovisionSecretsForAllGateways this uses exact source-name comparison to avoid suffix collisions.
+func (h *eventHandler) deprovisionExactMatchCopiesForAllGateways(ctx context.Context, sourceName string) error {
+	var allErrs []error
+	for gateway := range h.store.getGateways() {
+		resources := h.store.getNginxResourcesForGateway(gateway)
+		if resources == nil {
+			continue
+		}
+		for _, meta := range h.provisioner.exactMatchCopies(resources, sourceName) {
+			if err := h.provisioner.deleteObject(ctx, &corev1.Secret{ObjectMeta: meta}); err != nil {
+				allErrs = append(allErrs, err)
 			}
 		}
 	}
