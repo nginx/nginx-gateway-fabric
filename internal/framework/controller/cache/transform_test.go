@@ -94,21 +94,22 @@ func TestTransformSecret(t *testing.T) {
 	resSecret, ok := res.(*corev1.Secret)
 	g.Expect(ok).To(BeTrue())
 
-	// Only relevant keys remain
-	g.Expect(resSecret.Data).To(HaveKey(secrets.LicenseJWTKey))
-	g.Expect(resSecret.Data).To(HaveKey(secrets.CAKey))
-	g.Expect(resSecret.Data).To(HaveKey(secrets.TLSCertKey))
-	g.Expect(resSecret.Data).To(HaveKey(secrets.TLSKeyKey))
-	g.Expect(resSecret.Data).To(HaveKey(secrets.DataplaneSecretKey))
-	g.Expect(resSecret.Data).To(HaveKey(corev1.DockerConfigJsonKey))
-	g.Expect(resSecret.Data).To(HaveKey(corev1.DockerConfigKey))
-	g.Expect(resSecret.Data).To(HaveKey(secrets.ClientSecretKey))
-	g.Expect(resSecret.Data).To(HaveKey(secrets.CRLKey))
-	g.Expect(resSecret.Data).To(HaveKey(secrets.GuardrailsTokenKey))
-	g.Expect(resSecret.Data).ToNot(HaveKey("irrelevant"))
+	// Allow-listed keys retain their values
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.LicenseJWTKey, []byte("jwt")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.CAKey, []byte("ca")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.TLSCertKey, []byte("cert")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.TLSKeyKey, []byte("key")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.DataplaneSecretKey, []byte(secrets.DataplaneSecretKey)))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(corev1.DockerConfigJsonKey, []byte("docker")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(corev1.DockerConfigKey, []byte("docker2")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.ClientSecretKey, []byte("client-secret")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.CRLKey, []byte("crl")))
+	g.Expect(resSecret.Data).To(HaveKeyWithValue(secrets.GuardrailsTokenKey, []byte("guardrails-token")))
+	// Non-allow-listed keys are retained with emptied values.
+	g.Expect(resSecret.Data).To(HaveKeyWithValue("irrelevant", []byte{}))
 	g.Expect(resSecret.ManagedFields).To(BeNil())
 
-	// Secret with no relevant keys returns stripped Secret (preserves cache key integrity)
+	// Secret with no relevant keys retains its key names with emptied values
 	secret2 := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:          "irrelevant-secret",
@@ -124,8 +125,18 @@ func TestTransformSecret(t *testing.T) {
 	g.Expect(ok).To(BeTrue())
 	g.Expect(resSecret2.Name).To(Equal("irrelevant-secret"))
 	g.Expect(resSecret2.Namespace).To(Equal("default"))
-	g.Expect(resSecret2.Data).To(BeNil())
+	g.Expect(resSecret2.Data).To(HaveKeyWithValue("foo", []byte{}))
 	g.Expect(resSecret2.ManagedFields).To(BeNil())
+
+	// Secret with nil Data is returned unchanged (no panic, Data stays nil)
+	secret3 := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "nil-data"},
+	}
+	res, err = tr(secret3)
+	g.Expect(err).ToNot(HaveOccurred())
+	resSecret3, ok := res.(*corev1.Secret)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(resSecret3.Data).To(BeNil())
 
 	// Not a Secret returns the object as-is
 	cmObj := &corev1.ConfigMap{}
@@ -174,13 +185,14 @@ func TestTransformConfigMap(t *testing.T) {
 	resCM, ok := res.(*corev1.ConfigMap)
 	g.Expect(ok).To(BeTrue())
 
-	// Only relevant keys remain
+	// Allow-listed keys retain their values
 	for _, k := range keys {
 		g.Expect(resCM.Data).To(HaveKey(k))
 		g.Expect(resCM.BinaryData).To(HaveKey(k))
 	}
-	g.Expect(resCM.Data).ToNot(HaveKey("irrelevant"))
-	g.Expect(resCM.BinaryData).ToNot(HaveKey("irrelevant"))
+	// Non-allow-listed keys are retained with emptied values.
+	g.Expect(resCM.Data).To(HaveKeyWithValue("irrelevant", ""))
+	g.Expect(resCM.BinaryData).To(HaveKeyWithValue("irrelevant", []byte{}))
 	g.Expect(resCM.ManagedFields).To(BeNil())
 
 	// ConfigMap with only one relevant key in Data
@@ -207,7 +219,7 @@ func TestTransformConfigMap(t *testing.T) {
 	g.Expect(resCM.Data).To(BeNil())
 	g.Expect(resCM.BinaryData).To(Equal(map[string][]byte{"events.conf": []byte("ev-bin")}))
 
-	// ConfigMap with no relevant keys returns stripped ConfigMap (preserves cache key integrity)
+	// ConfigMap with no relevant keys retains its key names with emptied values
 	cm4 := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:          "irrelevant-cm",
@@ -224,8 +236,8 @@ func TestTransformConfigMap(t *testing.T) {
 	g.Expect(ok).To(BeTrue())
 	g.Expect(resCM4.Name).To(Equal("irrelevant-cm"))
 	g.Expect(resCM4.Namespace).To(Equal("default"))
-	g.Expect(resCM4.Data).To(BeNil())
-	g.Expect(resCM4.BinaryData).To(BeNil())
+	g.Expect(resCM4.Data).To(HaveKeyWithValue("foo", ""))
+	g.Expect(resCM4.BinaryData).To(HaveKeyWithValue("baz", []byte{}))
 	g.Expect(resCM4.ManagedFields).To(BeNil())
 
 	// Not a ConfigMap returns the object as-is
