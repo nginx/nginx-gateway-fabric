@@ -309,6 +309,150 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 	g.Expect(string(updatedSecret.Data[configmaps.MgmtConfKey])).To(ContainSubstring(`proxy_password "newpass";`))
 }
 
+func TestHandleEventBatch_SharedSecretProxyCredentialsRotation(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	// nplus-license holds both license.jwt and proxy credentials
+	sharedSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: jwtTestSecretName, Namespace: ngfNamespace},
+		Data: map[string][]byte{
+			"license.jwt": []byte("jwt"),
+			"username":    []byte("olduser"),
+			"password":    []byte("oldpass"),
+		},
+	}
+
+	provisioner, fakeClient, _ := defaultNginxProvisioner(sharedSecret)
+	provisioner.cfg.PlusUsageConfig.ProxyCredentialsSecretName = jwtTestSecretName
+	provisioner.cfg.StatusQueue = status.NewQueue()
+
+	ctx := t.Context()
+	logger := logr.Discard()
+
+	gateway := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
+	}
+
+	testStore := newStore([]string{}, "", jwtTestSecretName, "", "", "", "nginx")
+	testStore.updateGateway(gateway)
+	testStore.registerResourceInGatewayConfig(
+		client.ObjectKeyFromObject(gateway),
+		&graph.Gateway{
+			Source: gateway, Valid: true,
+			Listeners: []*graph.Listener{{Name: "l", Source: gatewayv1.Listener{Port: 80}}},
+		},
+	)
+
+	labelSelector := metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}
+	handler, err := newEventHandler(testStore, provisioner, fakeClient, labelSelector, "nginx")
+	g.Expect(err).ToNot(HaveOccurred())
+
+	mgmtSecretName := controller.CreateNginxResourceName("gw-nginx", nginxMgmtBootstrapSecretNameSuffix)
+	mgmtBootstrapSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      mgmtSecretName,
+			Namespace: "default",
+			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+		},
+		Data: map[string][]byte{
+			configmaps.MgmtConfKey: []byte(`mgmt {` + "\n" +
+				`    proxy_username "olduser";` + "\n" +
+				`    proxy_password "oldpass";` + "\n}"),
+		},
+	}
+	g.Expect(fakeClient.Create(ctx, mgmtBootstrapSecret)).To(Succeed())
+
+	// Rotate proxy credentials on the shared Secret.
+	sharedSecret.Data["username"] = []byte("newuser")
+	sharedSecret.Data["password"] = []byte("newpass")
+	g.Expect(fakeClient.Update(ctx, sharedSecret)).To(Succeed())
+
+	handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: sharedSecret}})
+
+	// mgmt-bootstrap must reflect the new credentials even though the JWT copy also matched.
+	updated := &corev1.Secret{}
+	g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(mgmtBootstrapSecret), updated)).To(Succeed())
+	g.Expect(string(updated.Data[configmaps.MgmtConfKey])).To(ContainSubstring(`proxy_username "newuser";`))
+	g.Expect(string(updated.Data[configmaps.MgmtConfKey])).To(ContainSubstring(`proxy_password "newpass";`))
+}
+
+func TestHandleEventBatch_ProxyCredentialsSecretDeletion(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	const proxyCredsSecretName = "proxy-creds"
+
+	proxyCredsSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: proxyCredsSecretName, Namespace: ngfNamespace},
+		Data: map[string][]byte{
+			"username": []byte("myuser"),
+			"password": []byte("mypass"),
+		},
+	}
+	jwtSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: jwtTestSecretName, Namespace: ngfNamespace},
+		Data:       map[string][]byte{"license.jwt": []byte("jwt")},
+	}
+
+	provisioner, fakeClient, _ := defaultNginxProvisioner(proxyCredsSecret, jwtSecret)
+	provisioner.cfg.PlusUsageConfig.ProxyCredentialsSecretName = proxyCredsSecretName
+	provisioner.cfg.StatusQueue = status.NewQueue()
+
+	ctx := t.Context()
+	logger := logr.Discard()
+
+	gateway := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
+	}
+
+	testStore := newStore([]string{}, "", jwtTestSecretName, "", "", proxyCredsSecretName, "nginx")
+	testStore.updateGateway(gateway)
+	testStore.registerResourceInGatewayConfig(
+		client.ObjectKeyFromObject(gateway),
+		&graph.Gateway{
+			Source: gateway, Valid: true,
+			Listeners: []*graph.Listener{{Name: "l", Source: gatewayv1.Listener{Port: 80}}},
+		},
+	)
+
+	labelSelector := metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}
+	handler, err := newEventHandler(testStore, provisioner, fakeClient, labelSelector, "nginx")
+	g.Expect(err).ToNot(HaveOccurred())
+
+	mgmtSecretName := controller.CreateNginxResourceName("gw-nginx", nginxMgmtBootstrapSecretNameSuffix)
+	mgmtBootstrapSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      mgmtSecretName,
+			Namespace: "default",
+			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+		},
+		Data: map[string][]byte{
+			configmaps.MgmtConfKey: []byte(`mgmt {` + "\n" +
+				`    proxy_username "myuser";` + "\n" +
+				`    proxy_password "mypass";` + "\n}"),
+		},
+	}
+	g.Expect(fakeClient.Create(ctx, mgmtBootstrapSecret)).To(Succeed())
+	testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtBootstrapSecret)
+
+	// Delete the proxy credentials Secret.
+	g.Expect(fakeClient.Delete(ctx, proxyCredsSecret)).To(Succeed())
+	deleteEvent := &events.DeleteEvent{
+		Type:           proxyCredsSecret,
+		NamespacedName: client.ObjectKeyFromObject(proxyCredsSecret),
+	}
+	handler.HandleEventBatch(ctx, logger, events.EventBatch{deleteEvent})
+
+	// mgmt-bootstrap must no longer contain the proxy credentials.
+	updated := &corev1.Secret{}
+	g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(mgmtBootstrapSecret), updated)).To(Succeed())
+	g.Expect(string(updated.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("proxy_username"))
+	g.Expect(string(updated.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("proxy_password"))
+}
+
 func TestHandleEventBatch_MgmtBootstrapSecretEdit(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

@@ -13,6 +13,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/file"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
@@ -444,6 +445,35 @@ func TestGenerateMgmtFiles_Secrets(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGenerateMgmtFiles_SecretFileMode(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gen := GeneratorImpl{
+		plus: true,
+		usageReportConfig: &ngfConfig.UsageReportConfig{
+			Endpoint: "product.connect.nginx.com",
+		},
+	}
+
+	conf := dataplane.Configuration{
+		AuxiliarySecrets: map[graph.SecretFileType][]byte{
+			graph.PlusReportJWTToken: []byte("jwt"),
+		},
+	}
+
+	files := gen.generateMgmtFiles(logr.Discard(), conf)
+
+	for _, f := range files {
+		if f.Meta.Name == mgmtIncludesFile {
+			g.Expect(f.Meta.Permissions).To(Equal(file.SecretFileMode),
+				"mgmt.conf must use SecretFileMode (0640) since it may contain proxy credentials")
+			return
+		}
+	}
+	g.Fail("mgmt.conf file not found in generateMgmtFiles output")
 }
 
 func TestExecuteMainConfig_WorkerConnections(t *testing.T) {

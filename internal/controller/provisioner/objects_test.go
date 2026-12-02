@@ -38,6 +38,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/configmaps"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/controller"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/file"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
@@ -1408,6 +1409,7 @@ func TestBuildNginxResourceObjects_Plus(t *testing.T) {
 	initContainer := template.Spec.InitContainers[0]
 
 	g.Expect(initContainer.Command).To(ContainElement(path.Join(mgmtBootstrapMountPath, configmaps.MgmtConfKey)))
+	g.Expect(initContainer.Command).To(ContainElement(file.SecretFileMode))
 	g.Expect(container.VolumeMounts).To(ContainElement(corev1.VolumeMount{
 		Name:      "nginx-plus-license",
 		MountPath: "/etc/nginx/" + secrets.LicenseJWTKey,

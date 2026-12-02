@@ -2027,7 +2027,7 @@ func (p *NginxProvisioner) configureNginxPlus(
 		initCmd,
 		"--source", path.Join(mgmtBootstrapMountPath, configmaps.MgmtConfKey),
 		"--destination", "/etc/nginx/main-includes",
-		"--permissions", file.RegularFileMode,
+		"--permissions", file.SecretFileMode,
 		"--nginx-plus",
 	)
 	spec.Spec.InitContainers[0].Command = initCmd

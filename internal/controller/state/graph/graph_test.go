@@ -3389,6 +3389,44 @@ func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 	}
 }
 
+func TestSetProxyCredentialsMissingConditions_MalformedSecret(t *testing.T) {
+	t.Parallel()
+
+	proxyCredsSecretName := types.NamespacedName{Namespace: "nginx-gateway", Name: "proxy-creds"}
+
+	// Secret exists but is missing the username field (e.g., after a bad rotation).
+	malformedSecret := &v1.Secret{
+		Data: map[string][]byte{
+			// password present, username absent
+			"password": []byte("pass"),
+		},
+	}
+
+	plusSecrets := map[types.NamespacedName][]PlusSecretFile{
+		proxyCredsSecretName: {
+			{FieldName: "username", Type: PlusReportProxyUsername},
+			{FieldName: "password", Type: PlusReportProxyPassword},
+		},
+	}
+	clusterSecrets := map[types.NamespacedName]*v1.Secret{
+		proxyCredsSecretName: malformedSecret,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		{Namespace: "default", Name: "gw"}: {Conditions: []conditions.Condition{}},
+	}
+
+	setProxyCredentialsMissingConditions(clusterSecrets, plusSecrets, gws)
+
+	for _, gw := range gws {
+		g := NewWithT(t)
+		g.Expect(gw.Conditions).To(ContainElement(
+			conditions.NewGatewayNotProgrammedInvalid(
+				`proxy credentials Secret "nginx-gateway/proxy-creds" is missing required field "username"`,
+			),
+		))
+	}
+}
+
 func TestGatewayExists(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
