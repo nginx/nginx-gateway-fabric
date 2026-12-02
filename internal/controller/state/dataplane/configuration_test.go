@@ -3408,6 +3408,190 @@ func TestUpsertRoute_PathRuleHasInferenceBackend(t *testing.T) {
 	g.Expect(found).To(BeTrue(), "PathRule for '/infer' not found")
 }
 
+func TestBuildServers_WildcardListenerWithWildcardRoute(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	listenerName := "listener-443"
+	gwName := types.NamespacedName{Namespace: "test", Name: "gw"}
+
+	createRoute := func(name string, acceptedHostname string) *graph.L7Route {
+		return &graph.L7Route{
+			RouteType: graph.RouteTypeHTTP,
+			Source: &v1.HTTPRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: "test",
+				},
+			},
+			Spec: graph.L7RouteSpec{
+				Rules: []graph.RouteRule{
+					{
+						ValidMatches: true,
+						Filters:      graph.RouteRuleFilters{Valid: true},
+						Matches: []v1.HTTPRouteMatch{
+							{
+								Path: &v1.HTTPPathMatch{
+									Type:  helpers.GetPointer(v1.PathMatchPathPrefix),
+									Value: helpers.GetPointer("/"),
+								},
+							},
+						},
+					},
+				},
+			},
+			ParentRefs: []graph.ParentRef{
+				{
+					Attachment: &graph.ParentRefAttachmentStatus{
+						Listeners: []graph.ListenerAttachmentStatus{{
+							Key:               graph.CreateParentRefListenerKey(gwName, listenerName),
+							AcceptedHostnames: []string{acceptedHostname},
+						}},
+					},
+				},
+			},
+			Valid: true,
+		}
+	}
+
+	// A route without hostnames, plus enough routes with hostnames to put more than 12 servers on the port,
+	// past the point where sort.Slice stops using a stable insertion sort.
+	routes := make(map[graph.RouteKey]*graph.L7Route)
+
+	wildcardRoute := createRoute("hr-wildcard", wildcardHostname)
+	routes[graph.CreateRouteKey(wildcardRoute.Source)] = wildcardRoute
+
+	for i := range 12 {
+		route := createRoute(fmt.Sprintf("hr-%d", i), fmt.Sprintf("host-%d.example.com", i))
+		routes[graph.CreateRouteKey(route.Source)] = route
+	}
+
+	listener := &graph.Listener{
+		Name:        listenerName,
+		GatewayName: gwName,
+		Source: v1.Listener{
+			Name:     v1.SectionName(listenerName),
+			Protocol: v1.HTTPSProtocolType,
+			Port:     443,
+		},
+		Valid:           true,
+		Routes:          routes,
+		ResolvedSecrets: []types.NamespacedName{{Namespace: "test", Name: "secret"}},
+	}
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "gw",
+				Namespace: "test",
+			},
+		},
+		Listeners: []*graph.Listener{listener},
+	}
+
+	hpr := newHostPathRules()
+	hpr.upsertListener(listener, gateway, nil, nil, nil)
+	servers := hpr.buildServers(map[CertBundleID]struct{}{})
+
+	// The wildcard route's server must be the only one with the wildcard hostname, since NGINX only uses the first
+	// of two servers with the same regex server_name.
+	var wildcardServers []VirtualServer
+	var defaultServer *VirtualServer
+	for i := range servers {
+		if servers[i].Hostname == wildcardHostname {
+			wildcardServers = append(wildcardServers, servers[i])
+		}
+		if servers[i].IsDefault {
+			defaultServer = &servers[i]
+		}
+	}
+
+	g.Expect(wildcardServers).To(HaveLen(1))
+	g.Expect(wildcardServers[0].PathRules).ToNot(BeEmpty())
+	g.Expect(wildcardServers[0].SSL).ToNot(BeNil())
+
+	// The default server still terminates TLS with the wildcard listener's certificate for requests without SNI
+	g.Expect(defaultServer).ToNot(BeNil())
+	g.Expect(defaultServer.SSL).ToNot(BeNil())
+	g.Expect(defaultServer.SSL.KeyPairIDs).To(Equal([]SSLKeyPairID{"ssl_keypair_test_secret"}))
+}
+
+func TestBuildServers_RouteHostnameMatchesListenerWithoutRoutes(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	// A route for foo.example.com attached only to the wildcard listener, plus a listener for foo.example.com with
+	// no routes, which generates a 404 server for the same hostname
+	_, _, route := createTestResources(
+		"hr-foo",
+		"foo.example.com",
+		"listener-443-wildcard",
+		pathAndType{path: "/", pathType: prefix},
+	)
+
+	wildcardListener := &graph.Listener{
+		Name:        "listener-443-wildcard",
+		GatewayName: gatewayNsName,
+		Source: v1.Listener{
+			Name:     "listener-443-wildcard",
+			Protocol: v1.HTTPSProtocolType,
+			Port:     443,
+		},
+		Valid: true,
+		Routes: map[graph.RouteKey]*graph.L7Route{
+			graph.CreateRouteKey(route.Source): route,
+		},
+		ResolvedSecrets: []types.NamespacedName{secret1NsName},
+	}
+
+	fooListener := &graph.Listener{
+		Name:        "listener-443-foo",
+		GatewayName: gatewayNsName,
+		Source: v1.Listener{
+			Name:     "listener-443-foo",
+			Hostname: helpers.GetPointer[v1.Hostname]("foo.example.com"),
+			Protocol: v1.HTTPSProtocolType,
+			Port:     443,
+		},
+		Valid:           true,
+		Routes:          map[graph.RouteKey]*graph.L7Route{},
+		ResolvedSecrets: []types.NamespacedName{secret2NsName},
+	}
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      gatewayNsName.Name,
+				Namespace: gatewayNsName.Namespace,
+			},
+		},
+		Listeners: []*graph.Listener{wildcardListener, fooListener},
+	}
+
+	hpr := newHostPathRules()
+	hpr.upsertListener(wildcardListener, gateway, nil, nil, nil)
+	hpr.upsertListener(fooListener, gateway, nil, nil, nil)
+	servers := hpr.buildServers(map[CertBundleID]struct{}{})
+
+	serversPerHostname := make(map[string][]VirtualServer)
+	for _, server := range servers {
+		serversPerHostname[server.Hostname] = append(serversPerHostname[server.Hostname], server)
+	}
+
+	// The route's server must be the only one for its hostname, since NGINX only uses the first of two servers with
+	// the same server_name, and it keeps the certificate of the listener the route attached to
+	fooServers := serversPerHostname["foo.example.com"]
+	g.Expect(fooServers).To(HaveLen(1))
+	g.Expect(fooServers[0].PathRules).ToNot(BeEmpty())
+	g.Expect(fooServers[0].SSL).ToNot(BeNil())
+	g.Expect(fooServers[0].SSL.KeyPairIDs).To(Equal([]SSLKeyPairID{"ssl_keypair_test_secret-1"}))
+
+	// The wildcard listener's 404 server is kept, since no route generated a server for the wildcard hostname
+	wildcardServers := serversPerHostname[wildcardHostname]
+	g.Expect(wildcardServers).To(HaveLen(1))
+	g.Expect(wildcardServers[0].PathRules).To(BeEmpty())
+}
+
 func TestNewBackendGroup_Mirror(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
