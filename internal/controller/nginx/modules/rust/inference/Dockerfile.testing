@@ -12,7 +12,7 @@ FROM alpine:3.24 AS nginx-source
 # renovate: datasource=github-tags depName=nginx/nginx
 ARG NGINX_VERSION=1.31.6
 
-RUN apk add --no-cache gcc musl-dev openssl-dev pcre2-dev zlib-dev linux-headers perl make wget
+RUN apk add --no-cache gcc musl-dev openssl-dev pcre2-dev zlib-dev linux-headers perl make
 
 RUN wget -q https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz \
     && tar xzf nginx-${NGINX_VERSION}.tar.gz
