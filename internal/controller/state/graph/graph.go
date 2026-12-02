@@ -771,8 +771,8 @@ func setPlusSecretContent(
 				content, ok := secret.Data[file.FieldName]
 				if !ok {
 					if file.Type == PlusReportProxyUsername || file.Type == PlusReportProxyPassword {
-						// Leave Content nil; setProxyCredentialsMissingConditions will
-						// add a Programmed: False condition instead of panicking.
+						file.Content = nil
+						plusSecrets[name][idx] = file
 						continue
 					}
 					panic(fmt.Errorf("NGINX Plus Secret did not have expected field %q", file.FieldName))
