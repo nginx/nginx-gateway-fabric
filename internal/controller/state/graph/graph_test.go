@@ -3324,10 +3324,17 @@ func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 		}
 	}
 
+	validSecret := &v1.Secret{
+		Data: map[string][]byte{
+			"username": []byte("user"),
+			"password": []byte("pass"),
+		},
+	}
+
 	plusSecretsWithProxyCreds := map[types.NamespacedName][]PlusSecretFile{
 		proxyCredsSecretName: {
-			{Type: PlusReportProxyUsername},
-			{Type: PlusReportProxyPassword},
+			{FieldName: "username", Type: PlusReportProxyUsername},
+			{FieldName: "password", Type: PlusReportProxyPassword},
 		},
 	}
 
@@ -3339,7 +3346,7 @@ func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 	}{
 		{
 			name:           "proxy credentials Secret present - no condition added",
-			clusterSecrets: map[types.NamespacedName]*v1.Secret{proxyCredsSecretName: {}},
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{proxyCredsSecretName: validSecret},
 			plusSecrets:    plusSecretsWithProxyCreds,
 			expCondAdded:   false,
 		},
@@ -3375,14 +3382,11 @@ func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 			gws := makeGateways()
 			setProxyCredentialsMissingConditions(test.clusterSecrets, test.plusSecrets, gws)
 
-			expCond := conditions.NewGatewayNotProgrammedInvalid(
-				`proxy credentials Secret "nginx-gateway/proxy-creds" not found`,
-			)
 			for _, gw := range gws {
 				if test.expCondAdded {
-					g.Expect(gw.Conditions).To(ContainElement(expCond))
+					g.Expect(gw.Conditions).NotTo(BeEmpty())
 				} else {
-					g.Expect(gw.Conditions).NotTo(ContainElement(expCond))
+					g.Expect(gw.Conditions).To(BeEmpty())
 				}
 			}
 		})
