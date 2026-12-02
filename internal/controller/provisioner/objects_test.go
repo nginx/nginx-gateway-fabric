@@ -2053,6 +2053,50 @@ func TestGetAndUpdateSecret_NotFound(t *testing.T) {
 	g.Expect(err.Error()).To(ContainSubstring("error getting secret"))
 }
 
+func TestGetAndUpdateSecret_DropsEmptyValuedKeys(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	sourceSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "source-secret",
+			Namespace: "default",
+		},
+		Data: map[string][]byte{
+			"tls.crt":          []byte("cert"),
+			"tls.key":          []byte("key"),
+			"http-custom.conf": {},
+			"other":            {},
+		},
+	}
+
+	fakeClient := createFakeClientWithScheme(sourceSecret)
+
+	provisioner := &NginxProvisioner{
+		cfg: Config{
+			GatewayPodConfig: &config.GatewayPodConfig{
+				Namespace: "default",
+			},
+		},
+		k8sClient: fakeClient,
+	}
+
+	newSecret, err := provisioner.getAndUpdateSecret(
+		"source-secret",
+		metav1.ObjectMeta{
+			Name:      "new-secret",
+			Namespace: "default",
+		},
+		corev1.SecretTypeTLS,
+	)
+
+	g.Expect(err).ToNot(HaveOccurred())
+	g.Expect(newSecret.Data).To(HaveKeyWithValue("tls.crt", []byte("cert")))
+	g.Expect(newSecret.Data).To(HaveKeyWithValue("tls.key", []byte("key")))
+	g.Expect(newSecret.Data).ToNot(HaveKey("http-custom.conf"))
+	g.Expect(newSecret.Data).ToNot(HaveKey("other"))
+}
+
 func TestBuildResourcesForInvalidGatewayCleanup(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

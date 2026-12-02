@@ -148,7 +148,13 @@ var _ = Describe("eventHandler", func() {
 			},
 		}
 		fakeNginxUpdater = &agentfakes.NginxUpdaterMock{
-			UpdateConfigFunc: func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+			UpdateConfigFunc: func(
+				*agent.Deployment,
+				[]agent.File,
+				[]agent.File,
+				[]v1.VolumeMount,
+				[]string,
+			) bool {
 				return true
 			},
 			UpdateUpstreamServersFunc: func(*agent.Deployment, dataplane.Configuration) {},
@@ -740,7 +746,13 @@ var _ = Describe("eventHandler", func() {
 				},
 			}
 		}
-		fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+		fakeNginxUpdater.UpdateConfigFunc = func(
+			*agent.Deployment,
+			[]agent.File,
+			[]agent.File,
+			[]v1.VolumeMount,
+			[]string,
+		) bool {
 			return false
 		}
 
@@ -1456,6 +1468,87 @@ var _ = Describe("eventHandler", func() {
 		Expect(updateConfigCalls[0].VolumeMounts).To(HaveLen(1))
 		Expect(updateConfigCalls[0].VolumeMounts[0].Name).To(Equal("daemon-volume"))
 		Expect(updateConfigCalls[0].VolumeMounts[0].MountPath).To(Equal("/var/daemon"))
+	})
+
+	It("should resolve mounted file names from a Secret-backed volume", func() {
+		customIncludes := &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "test",
+				Name:      "custom-includes",
+			},
+			Data: map[string][]byte{
+				"http-custom.conf":   []byte("# http snippet"),
+				"server-custom.conf": []byte("# server snippet"),
+			},
+		}
+
+		gatewaySvc := &v1.Service{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway-nginx"},
+			Spec:       v1.ServiceSpec{ClusterIP: "1.2.3.4"},
+		}
+		handler.cfg.k8sClient = fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(gatewaySvc, customIncludes).
+			Build()
+
+		gatewayWithVolumeMounts := &graph.Graph{
+			Gateways: map[types.NamespacedName]*graph.Gateway{
+				{Namespace: "test", Name: "gateway"}: {
+					Valid: true,
+					Source: &gatewayv1.Gateway{
+						ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: "test"},
+					},
+					Listeners: []*graph.Listener{{}},
+					DeploymentName: types.NamespacedName{
+						Namespace: "test",
+						Name:      controller.CreateNginxResourceName("gateway", "nginx"),
+					},
+					EffectiveNginxProxy: &graph.EffectiveNginxProxy{
+						Kubernetes: &v1alpha2.KubernetesSpec{
+							Deployment: &v1alpha2.DeploymentSpec{
+								Container: v1alpha2.ContainerSpec{
+									VolumeMounts: []v1.VolumeMount{
+										{
+											Name:      "custom-includes",
+											MountPath: "/etc/nginx/custom-includes",
+											ReadOnly:  true,
+										},
+									},
+								},
+								Pod: v1alpha2.PodSpec{
+									Volumes: []v1.Volume{
+										{
+											Name: "custom-includes",
+											VolumeSource: v1.VolumeSource{
+												Secret: &v1.SecretVolumeSource{
+													SecretName: "custom-includes",
+												},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		fakeProcessor.ProcessFunc = func(context.Context, logr.Logger, events.EventBatch) *graph.Graph {
+			return gatewayWithVolumeMounts
+		}
+
+		e := &events.UpsertEvent{Resource: &gatewayv1.HTTPRoute{}}
+		batch := []any{e}
+
+		handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+
+		updateConfigCalls := fakeNginxUpdater.UpdateConfigCalls()
+		Expect(updateConfigCalls).Should(HaveLen(1))
+		Expect(updateConfigCalls[0].MountedFileNames).To(ConsistOf(
+			"/etc/nginx/custom-includes/http-custom.conf",
+			"/etc/nginx/custom-includes/server-custom.conf",
+		))
 	})
 })
 
