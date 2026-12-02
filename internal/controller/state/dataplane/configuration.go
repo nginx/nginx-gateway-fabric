@@ -26,10 +26,12 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/upstreamsettings"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/clustertrustbundles"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/configmaps"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
 
 const (
@@ -166,7 +168,11 @@ func BuildConfiguration(
 		nginxPlus = buildNginxPlus(gateway)
 	}
 
-	refCertBundles := buildRefCertificateBundles(g.ReferencedSecrets, g.ReferencedCaCertConfigMaps)
+	refCertBundles := buildRefCertificateBundles(
+		g.ReferencedSecrets,
+		g.ReferencedCaCertConfigMaps,
+		g.ReferencedClusterTrustBundles,
+	)
 
 	// Guardrails HTTPS backends carry their own BackendTLSPolicy-derived CA bundle that must be
 	// materialized so the guardrails internal location can proxy_ssl_verify the backend certificate.
@@ -792,6 +798,14 @@ func getFrontendTLSCertBundles(
 		if ref.Namespace != nil {
 			refNamespace = *ref.Namespace
 		}
+		if ref.Kind == kinds.ClusterTrustBundle {
+			// Skip ClusterTrustBundle refs that the graph rejected (wrong group or a namespace set), so that a
+			// bundle resolved elsewhere in the graph can't be added to this listener's trusted CAs.
+			if !graph.IsValidFrontendClusterTrustBundleRef(ref) {
+				continue
+			}
+			refNamespace = ""
+		}
 
 		key := refCertBundleKey{
 			kind:      ref.Kind,
@@ -877,6 +891,7 @@ func addClientSettingsToTLSServers(
 func buildRefCertificateBundles(
 	secretsMap map[types.NamespacedName]*secrets.Secret,
 	configMaps map[types.NamespacedName]*configmaps.CaCertConfigMap,
+	clusterTrustBundles map[types.NamespacedName]*clustertrustbundles.CaCertClusterTrustBundle,
 ) []secrets.CertificateBundle {
 	bundles := []secrets.CertificateBundle{}
 
@@ -889,6 +904,12 @@ func buildRefCertificateBundles(
 	for _, configMap := range configMaps {
 		if configMap.CertBundle != nil {
 			bundles = append(bundles, *configMap.CertBundle)
+		}
+	}
+
+	for _, ctb := range clusterTrustBundles {
+		if ctb.CertBundle != nil {
+			bundles = append(bundles, *ctb.CertBundle)
 		}
 	}
 
@@ -1921,6 +1942,13 @@ func (hpr *hostPathRules) buildServers() []VirtualServer {
 				}
 			}
 
+			// Skip the 404 server if a route already generated a server for this hostname (e.g., a route without
+			// hostnames attached to a wildcard listener). That server handles unmatched requests itself, and NGINX
+			// only uses the first of two servers with the same server_name, so the 404 server could shadow it.
+			if _, exists := hpr.rulesPerHost[hostname]; exists {
+				continue
+			}
+
 			servers = append(servers, s)
 		}
 	}
@@ -1937,7 +1965,8 @@ func (hpr *hostPathRules) buildServers() []VirtualServer {
 	}
 
 	// We sort the servers so the order is preserved after reconfiguration.
-	sort.Slice(servers, func(i, j int) bool {
+	// The sort is stable so that servers with the same hostname keep their insertion order.
+	sort.SliceStable(servers, func(i, j int) bool {
 		return servers[i].Hostname < servers[j].Hostname
 	})
 
