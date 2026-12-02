@@ -67,6 +67,11 @@ const (
 	InternalRLPAnnotationKey = "nginx.org/internal-annotation-http-context-only"
 	// InternalRLPAnnotationValue is the annotation value used to mark internally generated RateLimitPolicies.
 	InternalRLPAnnotationValue = "true"
+	// InternalPSPAnnotationKey marks an internally generated ProxySettingsPolicy that is used only
+	// to generate HTTP-context cache purge settings.
+	InternalPSPAnnotationKey = "nginx.org/internal-proxy-settings-http-context-only"
+	// InternalPSPAnnotationValue is the value used to mark internally generated ProxySettingsPolicies.
+	InternalPSPAnnotationValue = "true"
 )
 
 var (
@@ -2972,7 +2977,12 @@ func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.Rout
 				continue
 			}
 			seen[key] = struct{}{}
-			result = append(result, psp)
+			shadow := psp.DeepCopy()
+			if shadow.Annotations == nil {
+				shadow.Annotations = make(map[string]string)
+			}
+			shadow.Annotations[InternalPSPAnnotationKey] = InternalPSPAnnotationValue
+			result = append(result, shadow)
 		}
 	}
 

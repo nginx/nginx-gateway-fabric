@@ -13,6 +13,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/proxysettings"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
@@ -358,6 +359,85 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+func TestGenerateCachePurgeAllowDistinctNames(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	generator := proxysettings.NewGenerator(true)
+
+	first := cachePurgePolicy([]string{"10.0.0.0/8"})
+	first.Name = "foo-bar"
+	second := cachePurgePolicy([]string{"203.0.113.5"})
+	second.Name = "foo.bar"
+
+	files := generator.GenerateForHTTP([]policies.Policy{first, second})
+	var contents []string
+	for _, file := range files {
+		if strings.HasSuffix(file.Name, "_cache_purge_geo.conf") {
+			contents = append(contents, string(file.Content))
+		}
+	}
+
+	g.Expect(contents).To(HaveLen(2))
+	g.Expect(contents).To(ContainElement(ContainSubstring("geo $nginx_gateway_cache_purge_allow_test_Hns_foo_Hbar {")))
+	g.Expect(contents).To(ContainElement(ContainSubstring("geo $nginx_gateway_cache_purge_allow_test_Hns_foo_Dbar {")))
+	g.Expect(contents).To(ContainElement(
+		ContainSubstring("map $request_method $nginx_gateway_cache_purge_test_Hns_foo_Hbar {"),
+	))
+	g.Expect(contents).To(ContainElement(
+		ContainSubstring("map $request_method $nginx_gateway_cache_purge_test_Hns_foo_Dbar {"),
+	))
+}
+
+func TestGenerateForHTTPShadowOnlyGeneratesCachePurgeGeoBlock(t *testing.T) {
+	t.Parallel()
+
+	policy := cachePurgePolicy([]string{"10.0.0.0/8"})
+	policy.Annotations = map[string]string{
+		dataplane.InternalPSPAnnotationKey: dataplane.InternalPSPAnnotationValue,
+	}
+	policy.Spec.Buffering = &ngfAPIv1alpha1.ProxyBuffering{
+		Disable: helpers.GetPointer(true),
+	}
+
+	files := proxysettings.NewGenerator(true).GenerateForHTTP([]policies.Policy{policy})
+
+	g := NewWithT(t)
+	g.Expect(files).To(HaveLen(1))
+	g.Expect(files[0].Name).To(HaveSuffix("_cache_purge_geo.conf"))
+	g.Expect(string(files[0].Content)).To(ContainSubstring("geo "))
+	g.Expect(string(files[0].Content)).NotTo(ContainSubstring("proxy_buffering"))
+}
+
+func TestGenerateCacheKeyWithEnableAndExplicitKeyPolicies(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	generator := proxysettings.NewGenerator(false)
+
+	enablePolicy := &ngfAPIv1alpha1.ProxySettingsPolicy{
+		Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+			Caching: &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)},
+		},
+	}
+	explicitKeyPolicy := &ngfAPIv1alpha1.ProxySettingsPolicy{
+		Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+			Caching: &ngfAPIv1alpha1.ProxyCache{
+				Key: helpers.GetPointer("$scheme$proxy_host$request_uri"),
+			},
+		},
+	}
+
+	files := generator.GenerateForLocation([]policies.Policy{enablePolicy, explicitKeyPolicy}, http.Location{})
+	var content strings.Builder
+	for _, file := range files {
+		content.Write(file.Content)
+	}
+
+	result := content.String()
+	g.Expect(strings.Count(result, "proxy_cache_key")).To(Equal(1))
+	g.Expect(result).To(ContainSubstring(`proxy_cache_key "$scheme$proxy_host$request_uri";`))
+	g.Expect(result).NotTo(ContainSubstring(`proxy_cache_key "$scheme$host$request_uri";`))
+}
+
 func TestGenerateNoPolicies(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -413,14 +493,14 @@ func TestGenerateCachePurgeAllow(t *testing.T) {
 			plus:  true,
 			allow: []string{"10.0.0.0/8", "203.0.113.5"},
 			expGeoStrings: []string{
-				"geo $nginx_gateway_cache_purge_allow_test_ns_test_psp {",
+				"geo $nginx_gateway_cache_purge_allow_test_Hns_test_Hpsp {",
 				"default 0;",
 				"10.0.0.0/8 1;",
 				"203.0.113.5 1;",
-				"map $request_method $nginx_gateway_cache_purge_test_ns_test_psp {",
-				"PURGE   $nginx_gateway_cache_purge_allow_test_ns_test_psp;",
+				"map $request_method $nginx_gateway_cache_purge_test_Hns_test_Hpsp {",
+				"PURGE   $nginx_gateway_cache_purge_allow_test_Hns_test_Hpsp;",
 			},
-			expLocationStrings: []string{"proxy_cache_purge $nginx_gateway_cache_purge_test_ns_test_psp;"},
+			expLocationStrings: []string{"proxy_cache_purge $nginx_gateway_cache_purge_test_Hns_test_Hpsp;"},
 			notLocationStrings: []string{"10.0.0.0/8"},
 		},
 		{

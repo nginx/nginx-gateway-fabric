@@ -2,12 +2,14 @@ package proxysettings
 
 import (
 	"fmt"
+	"strings"
 	"text/template"
 
 	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
@@ -141,7 +143,7 @@ const (
 	internalContext
 )
 
-func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool) proxySettings {
+func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus, cacheKeyConfigured bool) proxySettings {
 	spec := psp.Spec
 	settings := proxySettings{Plus: plus}
 
@@ -154,7 +156,7 @@ func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool) proxySettings 
 	}
 
 	if spec.Caching != nil {
-		settings = getCachingSettings(psp, spec.Caching, settings)
+		settings = getCachingSettings(psp, spec.Caching, cacheKeyConfigured, settings)
 	}
 
 	return settings
@@ -203,6 +205,7 @@ func getTimeoutSettings(timeout *ngfAPI.ProxyTimeout, settings proxySettings) pr
 func getCachingSettings(
 	psp *ngfAPI.ProxySettingsPolicy,
 	caching *ngfAPI.ProxyCache,
+	cacheKeyConfigured bool,
 	settings proxySettings,
 ) proxySettings {
 	settings.ProxyCache = &http.ProxyCache{}
@@ -216,7 +219,7 @@ func getCachingSettings(
 		settings = getCacheValidSettings(caching.Valid, settings)
 	}
 
-	settings.ProxyCache.Key = setCacheKey(caching)
+	settings.ProxyCache.Key = setCacheKey(caching, cacheKeyConfigured)
 
 	if caching.UseStale != nil {
 		settings.ProxyCache.UseStale = make([]string, 0, len(caching.UseStale))
@@ -285,11 +288,11 @@ func getCacheValidSettings(valid *ngfAPI.ProxyCacheValid, settings proxySettings
 	return settings
 }
 
-func setCacheKey(caching *ngfAPI.ProxyCache) *string {
+func setCacheKey(caching *ngfAPI.ProxyCache, cacheKeyConfigured bool) *string {
 	switch {
 	case caching.Key != nil:
 		return caching.Key
-	case caching.Enable != nil && *caching.Enable:
+	case caching.Enable != nil && *caching.Enable && !cacheKeyConfigured:
 		// Need to set a default different from the NGINX default to prevent cross-hostname cache collision
 		return helpers.GetPointer(defaultCacheKey)
 	}
@@ -337,9 +340,21 @@ func (g Generator) GenerateForHTTP(pols []policies.Policy) policies.GenerateResu
 		}
 	}
 
-	files = append(files, generate(pols, g.plus, externalContext)...)
+	var normalPolicies []policies.Policy
+	for _, pol := range pols {
+		psp, ok := pol.(*ngfAPI.ProxySettingsPolicy)
+		if !ok || !isHTTPContextOnly(psp) {
+			normalPolicies = append(normalPolicies, pol)
+		}
+	}
+	files = append(files, generate(normalPolicies, g.plus, externalContext)...)
 
 	return files
+}
+
+func isHTTPContextOnly(psp *ngfAPI.ProxySettingsPolicy) bool {
+	value, exists := psp.Annotations[dataplane.InternalPSPAnnotationKey]
+	return exists && value == dataplane.InternalPSPAnnotationValue
 }
 
 // GenerateForLocation generates policy configuration for a normal location block.
@@ -354,6 +369,7 @@ func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.
 
 func generate(pols []policies.Policy, plus bool, context generationContext) policies.GenerateResultFiles {
 	files := make(policies.GenerateResultFiles, 0, len(pols))
+	cacheKeyConfigured := hasCacheKey(pols)
 
 	for _, pol := range pols {
 		psp, ok := pol.(*ngfAPI.ProxySettingsPolicy)
@@ -361,7 +377,7 @@ func generate(pols []policies.Policy, plus bool, context generationContext) poli
 			continue
 		}
 
-		settings := getProxySettings(psp, plus)
+		settings := getProxySettings(psp, plus, cacheKeyConfigured)
 		filename := fmt.Sprintf("ProxySettingsPolicy_%s_%s.conf", psp.Namespace, psp.Name)
 		if context == internalContext {
 			filename = fmt.Sprintf("ProxySettingsPolicy_%s_%s_internal.conf", psp.Namespace, psp.Name)
@@ -374,6 +390,17 @@ func generate(pols []policies.Policy, plus bool, context generationContext) poli
 	}
 
 	return files
+}
+
+func hasCacheKey(pols []policies.Policy) bool {
+	for _, pol := range pols {
+		psp, ok := pol.(*ngfAPI.ProxySettingsPolicy)
+		if ok && psp.Spec.Caching != nil && psp.Spec.Caching.Key != nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 // geoBlockFile builds the include file with the geo block that maps the client's address to the
@@ -396,8 +423,8 @@ func geoBlockFile(psp *ngfAPI.ProxySettingsPolicy) policies.File {
 // set when the request method is PURGE and the client is in the allowlist.
 func cachePurgeVarName(psp *ngfAPI.ProxySettingsPolicy) string {
 	return fmt.Sprintf("$nginx_gateway_cache_purge_%s_%s",
-		helpers.SanitizeNginxVar(psp.Namespace),
-		helpers.SanitizeNginxVar(psp.Name),
+		cachePurgeVarSegment(psp.Namespace),
+		cachePurgeVarSegment(psp.Name),
 	)
 }
 
@@ -405,7 +432,11 @@ func cachePurgeVarName(psp *ngfAPI.ProxySettingsPolicy) string {
 // policy's cache purge allowlist.
 func cachePurgeAllowVarName(psp *ngfAPI.ProxySettingsPolicy) string {
 	return fmt.Sprintf("$nginx_gateway_cache_purge_allow_%s_%s",
-		helpers.SanitizeNginxVar(psp.Namespace),
-		helpers.SanitizeNginxVar(psp.Name),
+		cachePurgeVarSegment(psp.Namespace),
+		cachePurgeVarSegment(psp.Name),
 	)
+}
+
+func cachePurgeVarSegment(s string) string {
+	return helpers.SanitizeNginxVar(strings.NewReplacer("-", "_H", ".", "_D").Replace(s))
 }
