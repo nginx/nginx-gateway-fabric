@@ -191,6 +191,13 @@ func (h *eventHandler) handleDeleteEvent(ctx context.Context, e *events.DeleteEv
 			if err := h.deprovisionSecretsForAllGateways(ctx, e.NamespacedName.Name); err != nil {
 				return fmt.Errorf("error removing secrets: %w", err)
 			}
+			// Re-render mgmt-bootstrap without credentials so replacement Pods do not
+			// bootstrap with the deleted proxy password still baked in.
+			if h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name) {
+				if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
+					return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
+				}
+			}
 		} else {
 			if err := h.reprovisionResources(ctx, e); err != nil {
 				return fmt.Errorf("error re-provisioning nginx resources: %w", err)
@@ -298,11 +305,21 @@ func (h *eventHandler) provisionResource(
 			}
 		}
 
-		if objectToProvision == nil && h.provisioner.isProxyCredentialsSecret(obj.GetName()) {
+		// When proxy credentials change, always reprovision the mgmt-bootstrap Secret so it
+		// reflects the new credentials even when the same Secret is also used as the JWT source
+		// and was already selected as objectToProvision above (shared-Secret case).
+		if h.provisioner.isProxyCredentialsSecret(obj.GetName()) {
 			for _, object := range objects {
 				if _, ok := object.(*corev1.Secret); ok &&
 					strings.HasSuffix(object.GetName(), nginxMgmtBootstrapSecretNameSuffix) {
-					objectToProvision = object
+					if err := h.provisioner.provisionNginx(
+						ctx,
+						resourceName,
+						resources.Gateway.Source,
+						[]client.Object{object},
+					); err != nil {
+						return fmt.Errorf("error updating mgmt-bootstrap Secret: %w", err)
+					}
 					break
 				}
 			}
@@ -375,6 +392,43 @@ func (h *eventHandler) provisionResourceForAllGateways(
 		}
 	}
 
+	return errors.Join(allErrs...)
+}
+
+// reprovisionMgmtBootstrapForAllGateways rebuilds and applies the mgmt-bootstrap Secret for every
+// Gateway, rendering it without proxy credentials. Called after the proxy credentials Secret is
+// deleted so that replacement Pods do not start with a stale password baked into the bootstrap config.
+func (h *eventHandler) reprovisionMgmtBootstrapForAllGateways(ctx context.Context) error {
+	logger := h.provisioner.cfg.logger()
+	var allErrs []error
+	for gateway := range h.store.getGateways() {
+		resources := h.store.getNginxResourcesForGateway(gateway)
+		if resources == nil || resources.Gateway == nil || !resources.Gateway.Valid {
+			continue
+		}
+		resourceName := controller.CreateNginxResourceName(gateway.Name, h.gcName)
+		objects, err := h.provisioner.buildNginxResourceObjects(
+			resourceName,
+			resources.Gateway.Source,
+			resources.Gateway.EffectiveNginxProxy,
+			resources.Gateway.Listeners,
+			extractExternalLoadBalancer(resources.Gateway),
+		)
+		if err != nil {
+			logger.Error(err, "Error building nginx resources for mgmt-bootstrap redaction")
+		}
+		for _, object := range objects {
+			if _, ok := object.(*corev1.Secret); ok &&
+				strings.HasSuffix(object.GetName(), nginxMgmtBootstrapSecretNameSuffix) {
+				if err := h.provisioner.provisionNginx(
+					ctx, resourceName, resources.Gateway.Source, []client.Object{object},
+				); err != nil {
+					allErrs = append(allErrs, err)
+				}
+				break
+			}
+		}
+	}
 	return errors.Join(allErrs...)
 }
 

@@ -179,7 +179,7 @@ func (g GeneratorImpl) generateMgmtFiles(
 		Meta: &pb.FileMeta{
 			Name:        mgmtIncludesFile,
 			Hash:        filesHelper.GenerateHash(mgmtContents),
-			Permissions: file.RegularFileMode,
+			Permissions: file.SecretFileMode,
 			Size:        int64(len(mgmtContents)),
 		},
 		Contents: mgmtContents,
