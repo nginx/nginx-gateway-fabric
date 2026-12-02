@@ -275,7 +275,7 @@ func scanKeyValue(line, prefix string) (string, bool) {
 	return trimLogValue(rest), true
 }
 
-// trimLogValue extracts the first whitespace- or comma-delimited token from s and trims
+// trimLogValue extracts the first whitespace- or comma-delimited token from the string input and trims
 // any surrounding quotes.
 func trimLogValue(s string) string {
 	if s == "" {
