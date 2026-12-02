@@ -182,7 +182,7 @@ server {
     location {{ $l.Path }} {
         {{ if contains $l.Type "internal" -}}
         internal;
-        {{- if eq $l.Type "internal-auxiliary" }}
+        {{- if and (eq $l.Type "internal-auxiliary") (not $l.CacheAuthRequests) }}
         proxy_cache off;
         {{- end }}
         {{ end }}

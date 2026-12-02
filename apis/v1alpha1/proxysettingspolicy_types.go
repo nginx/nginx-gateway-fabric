@@ -188,6 +188,14 @@ type ProxyCache struct {
 	// +optional
 	MinUses *int32 `json:"minUses,omitempty"`
 
+	// CacheAuthRequests allows caching of external authentication (auth_request) subrequest responses.
+	// By default this is disabled for security reasons. Only enable this if your external auth server
+	// returns cacheable, non-sensitive responses with appropriate cache-control semantics and you understand
+	// the security implications.
+	//
+	// +optional
+	CacheAuthRequests *bool `json:"cacheAuthRequests,omitempty"`
+
 	// Methods defines which HTTP methods should be cached. GET and HEAD are always
 	// added by NGINX, even when they are not specified.
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_methods

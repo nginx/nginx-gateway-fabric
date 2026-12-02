@@ -109,6 +109,13 @@ spec:
                     - "on"
                     - "off"
                     type: string
+                  cacheAuthRequests:
+                    description: |-
+                      CacheAuthRequests allows caching of external authentication (auth_request) subrequest responses.
+                      By default this is disabled for security reasons. Only enable this if your external auth server
+                      returns cacheable, non-sensitive responses with appropriate cache-control semantics and you understand
+                      the security implications.
+                    type: boolean
                   cachePurgeAllow:
                     description: |-
                       CachePurgeAllow defines an allowlist of client IP addresses and CIDR ranges that are permitted to
