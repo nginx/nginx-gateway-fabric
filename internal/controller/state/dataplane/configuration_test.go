@@ -12396,6 +12396,96 @@ func TestBuildCacheConfig(t *testing.T) {
 	}
 }
 
+func TestDefaultCacheConfig(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	g.Expect(defaultCacheConfig()).To(Equal(&CacheConfig{
+		ZoneName: shared.ProxyCacheZoneName,
+		ZoneSize: "10m",
+	}))
+}
+
+func TestCachingEnabledInPolicies(t *testing.T) {
+	t.Parallel()
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+		},
+	}
+
+	cachingPolicy := func(name string, enable *bool) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+					Caching: &ngfAPIv1alpha1.ProxyCache{Enable: enable},
+				},
+			},
+		}
+	}
+
+	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "test", Name: "route"}}: {
+				Policies: pols,
+			},
+		}
+	}
+
+	tests := []struct {
+		gateway  *graph.Gateway
+		routes   map[graph.RouteKey]*graph.L7Route
+		name     string
+		expected bool
+	}{
+		{
+			name:     "no policies",
+			gateway:  gateway,
+			routes:   nil,
+			expected: false,
+		},
+		{
+			name: "gateway policy enables caching",
+			gateway: &graph.Gateway{
+				Source:   gateway.Source,
+				Policies: []*graph.Policy{cachingPolicy("gw", helpers.GetPointer(true))},
+			},
+			routes:   nil,
+			expected: true,
+		},
+		{
+			name:     "route policy enables caching",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", helpers.GetPointer(true))),
+			expected: true,
+		},
+		{
+			name:     "route policy caching explicitly disabled",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", helpers.GetPointer(false))),
+			expected: false,
+		},
+		{
+			name:     "route policy caching enable unset",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", nil)),
+			expected: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(cachingEnabledInPolicies(test.gateway, test.routes)).To(Equal(test.expected))
+		})
+	}
+}
+
 func TestBuildCompressionConfig(t *testing.T) {
 	t.Parallel()
 

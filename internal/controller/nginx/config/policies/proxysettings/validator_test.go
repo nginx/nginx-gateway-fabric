@@ -535,41 +535,37 @@ func TestValidator_ValidateGlobalSettings(t *testing.T) {
 		{
 			name:           "caching enabled with cache configured",
 			policy:         cachingPolicy(helpers.GetPointer(true)),
-			globalSettings: &policies.GlobalSettings{CacheConfigured: true},
+			globalSettings: &policies.GlobalSettings{},
 			expConditions:  nil,
 		},
 		{
-			name:           "caching enabled without cache configured",
+			name:           "caching enabled without cache configured is accepted",
 			policy:         cachingPolicy(helpers.GetPointer(true)),
-			globalSettings: &policies.GlobalSettings{CacheConfigured: false},
-			expConditions: []conditions.Condition{
-				conditions.NewPolicyNotAcceptedNginxProxyNotSet(conditions.PolicyMessageCacheNotConfigured),
-			},
+			globalSettings: &policies.GlobalSettings{},
+			expConditions:  nil,
 		},
 		{
-			name:           "caching enabled with nil global settings",
+			name:           "caching enabled with nil global settings is accepted",
 			policy:         cachingPolicy(helpers.GetPointer(true)),
 			globalSettings: nil,
-			expConditions: []conditions.Condition{
-				conditions.NewPolicyNotAcceptedNginxProxyNotSet(conditions.PolicyMessageCacheNotConfigured),
-			},
+			expConditions:  nil,
 		},
 		{
-			name:           "caching explicitly disabled without cache configured",
+			name:           "caching explicitly disabled",
 			policy:         cachingPolicy(helpers.GetPointer(false)),
-			globalSettings: &policies.GlobalSettings{CacheConfigured: false},
+			globalSettings: &policies.GlobalSettings{},
 			expConditions:  nil,
 		},
 		{
-			name:           "caching enable unset without cache configured",
+			name:           "caching enable unset",
 			policy:         cachingPolicy(nil),
-			globalSettings: &policies.GlobalSettings{CacheConfigured: false},
+			globalSettings: &policies.GlobalSettings{},
 			expConditions:  nil,
 		},
 		{
-			name:           "no caching spec without cache configured",
+			name:           "no caching spec",
 			policy:         &ngfAPI.ProxySettingsPolicy{},
-			globalSettings: &policies.GlobalSettings{CacheConfigured: false},
+			globalSettings: &policies.GlobalSettings{},
 			expConditions:  nil,
 		},
 	}

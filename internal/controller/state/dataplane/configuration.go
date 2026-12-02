@@ -126,6 +126,12 @@ func BuildConfiguration(
 	baseHTTPConfig := buildBaseHTTPConfig(gateway, gatewaySnippetsFilters, gatewayRateLimitPolicies, clusterIPFamily)
 	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway, g.Routes)...)
 	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildCachePurgeShadowPolicies(gateway, g.Routes)...)
+
+	// When no cache is configured in the NginxProxy resource but a ProxySettingsPolicy enables caching,
+	// generate a minimal default cache zone so the policy's proxy_cache directive references a valid zone.
+	if baseHTTPConfig.Cache == nil && cachingEnabledInPolicies(gateway, g.Routes) {
+		baseHTTPConfig.Cache = defaultCacheConfig()
+	}
 	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(g.AuthenticationFilters)
 	baseStreamConfig := buildBaseStreamConfig(gateway)
 
@@ -2991,6 +2997,45 @@ func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.Rout
 	})
 
 	return result
+}
+
+// cachingEnabledInPolicies reports whether any effective ProxySettingsPolicy attached to the Gateway
+// or its routes enables caching.
+func cachingEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) bool {
+	cachingEnabled := func(graphPolicies []*graph.Policy) bool {
+		for _, p := range buildPolicies(gateway, graphPolicies) {
+			psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+			if !ok || psp.Spec.Caching == nil || psp.Spec.Caching.Enable == nil {
+				continue
+			}
+			if *psp.Spec.Caching.Enable {
+				return true
+			}
+		}
+		return false
+	}
+
+	if cachingEnabled(gateway.Policies) {
+		return true
+	}
+
+	for _, route := range routes {
+		if cachingEnabled(route.Policies) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// defaultCacheConfig returns a minimal cache zone used when caching is enabled by a policy but no cache
+// is configured in the NginxProxy resource. It only sets the directives required for a valid
+// proxy_cache_path (the shared zone name and size).
+func defaultCacheConfig() *CacheConfig {
+	return &CacheConfig{
+		ZoneName: shared.ProxyCacheZoneName,
+		ZoneSize: "10m",
+	}
 }
 
 // injectGatewayAccessPolicies builds the merged policy list for a route.

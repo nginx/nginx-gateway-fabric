@@ -1763,6 +1763,29 @@ func TestExecuteBaseHttp_Cache(t *testing.T) {
 				"manager_threshold=",
 			},
 		},
+		{
+			name: "minimal default cache zone",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					Cache: &dataplane.CacheConfig{
+						ZoneName: shared.ProxyCacheZoneName,
+						ZoneSize: "10m",
+					},
+				},
+			},
+			expSubStrings: []string{
+				"proxy_cache_path /var/cache/nginx use_temp_path=off keys_zone=nginx_gateway_cache:10m;",
+			},
+			expAbsent: []string{
+				"levels=",
+				"inactive=",
+				"max_size=",
+				"min_free=",
+				"manager_files=",
+				"manager_sleep=",
+				"manager_threshold=",
+			},
+		},
 	}
 
 	for _, test := range tests {
