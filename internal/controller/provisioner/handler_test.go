@@ -453,6 +453,97 @@ func TestHandleEventBatch_ProxyCredentialsSecretDeletion(t *testing.T) {
 	g.Expect(string(updated.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("proxy_password"))
 }
 
+func TestHandleEventBatch_ProxyCredentialsDeletion_NoJWTCollision(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	// "jwt-secret" is a suffix of the JWT copy name "gw-nginx-my-jwt-secret".
+	// The old code used HasSuffix in deprovisionMatchingSecrets, so deleting
+	// "jwt-secret" would have matched and deleted the JWT copy. The new code
+	// bypasses that path entirely for proxy credentials.
+	const (
+		jwtSourceName  = "my-jwt-secret"
+		proxyCredsName = "jwt-secret"
+	)
+
+	jwtSource := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: jwtSourceName, Namespace: ngfNamespace},
+		Data:       map[string][]byte{"license.jwt": []byte("jwt")},
+	}
+	proxyCredsSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: proxyCredsName, Namespace: ngfNamespace},
+		Data:       map[string][]byte{"username": []byte("u"), "password": []byte("p")},
+	}
+
+	provisioner, fakeClient, _ := defaultNginxProvisioner(jwtSource, proxyCredsSecret)
+	provisioner.cfg.PlusUsageConfig.SecretName = jwtSourceName
+	provisioner.cfg.PlusUsageConfig.ProxyCredentialsSecretName = proxyCredsName
+	provisioner.cfg.StatusQueue = status.NewQueue()
+
+	ctx := t.Context()
+	logger := logr.Discard()
+
+	gateway := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
+	}
+
+	testStore := newStore(nil, "", jwtSourceName, "", "", proxyCredsName, "nginx")
+	testStore.updateGateway(gateway)
+	testStore.registerResourceInGatewayConfig(
+		client.ObjectKeyFromObject(gateway),
+		&graph.Gateway{
+			Source: gateway, Valid: true,
+			Listeners: []*graph.Listener{{Name: "l", Source: gatewayv1.Listener{Port: 80}}},
+		},
+	)
+
+	labelSelector := metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}
+	handler, err := newEventHandler(testStore, provisioner, fakeClient, labelSelector, "nginx")
+	g.Expect(err).ToNot(HaveOccurred())
+
+	// Create the JWT copy in the Gateway namespace so we can verify it survives.
+	jwtCopyName := controller.CreateNginxResourceName("gw-nginx", jwtSourceName)
+	jwtCopy := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      jwtCopyName,
+			Namespace: "default",
+			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+		},
+		Data: map[string][]byte{"license.jwt": []byte("jwt")},
+	}
+	g.Expect(fakeClient.Create(ctx, jwtCopy)).To(Succeed())
+	testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), jwtCopy)
+
+	mgmtSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      controller.CreateNginxResourceName("gw-nginx", nginxMgmtBootstrapSecretNameSuffix),
+			Namespace: "default",
+			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+		},
+		Data: map[string][]byte{
+			configmaps.MgmtConfKey: []byte(`mgmt { proxy_username "u"; proxy_password "p"; }`),
+		},
+	}
+	g.Expect(fakeClient.Create(ctx, mgmtSecret)).To(Succeed())
+	testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtSecret)
+
+	g.Expect(fakeClient.Delete(ctx, proxyCredsSecret)).To(Succeed())
+	handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.DeleteEvent{
+		Type:           proxyCredsSecret,
+		NamespacedName: client.ObjectKeyFromObject(proxyCredsSecret),
+	}})
+
+	// JWT copy must still exist — the suffix collision must not have deleted it.
+	g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(jwtCopy), &corev1.Secret{})).To(Succeed())
+
+	// mgmt-bootstrap must have credentials stripped.
+	updated := &corev1.Secret{}
+	g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(mgmtSecret), updated)).To(Succeed())
+	g.Expect(string(updated.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("proxy_username"))
+	g.Expect(string(updated.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("proxy_password"))
+}
+
 func TestHandleEventBatch_MgmtBootstrapSecretEdit(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

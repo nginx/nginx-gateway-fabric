@@ -187,18 +187,21 @@ func (h *eventHandler) handleDeleteEvent(ctx context.Context, e *events.DeleteEv
 			return fmt.Errorf("error re-provisioning nginx resources: %w", err)
 		}
 	case *corev1.Secret:
-		if h.provisioner.isUserSecret(e.NamespacedName.Name) {
+		switch {
+		case h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name):
+			// Proxy credentials are never copied into Gateway namespaces — they are
+			// rendered inline into mgmt-bootstrap. Re-render it without credentials
+			// so replacement Pods do not bootstrap with the deleted password.
+			// deprovisionSecretsForAllGateways is intentionally skipped: running it
+			// risks a suffix collision that could delete the JWT copy.
+			if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
+				return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
+			}
+		case h.provisioner.isUserSecret(e.NamespacedName.Name):
 			if err := h.deprovisionSecretsForAllGateways(ctx, e.NamespacedName.Name); err != nil {
 				return fmt.Errorf("error removing secrets: %w", err)
 			}
-			// Re-render mgmt-bootstrap without credentials so replacement Pods do not
-			// bootstrap with the deleted proxy password still baked in.
-			if h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name) {
-				if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
-					return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
-				}
-			}
-		} else {
+		default:
 			if err := h.reprovisionResources(ctx, e); err != nil {
 				return fmt.Errorf("error re-provisioning nginx resources: %w", err)
 			}
