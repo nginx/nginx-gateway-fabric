@@ -13,8 +13,6 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
-const defaultCacheKey = "$scheme://$host$request_uri"
-
 var tmpl = template.Must(template.New("proxy settings policy").Parse(proxySettingsTemplate))
 
 const proxySettingsTemplate = `
@@ -143,7 +141,7 @@ const (
 	internalContext
 )
 
-func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus, cacheKeyConfigured bool) proxySettings {
+func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool) proxySettings {
 	spec := psp.Spec
 	settings := proxySettings{Plus: plus}
 
@@ -156,7 +154,7 @@ func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus, cacheKeyConfigured 
 	}
 
 	if spec.Caching != nil {
-		settings = getCachingSettings(psp, spec.Caching, cacheKeyConfigured, settings)
+		settings = getCachingSettings(psp, spec.Caching, settings)
 	}
 
 	return settings
@@ -205,7 +203,6 @@ func getTimeoutSettings(timeout *ngfAPI.ProxyTimeout, settings proxySettings) pr
 func getCachingSettings(
 	psp *ngfAPI.ProxySettingsPolicy,
 	caching *ngfAPI.ProxyCache,
-	cacheKeyConfigured bool,
 	settings proxySettings,
 ) proxySettings {
 	settings.ProxyCache = &http.ProxyCache{}
@@ -219,7 +216,11 @@ func getCachingSettings(
 		settings = getCacheValidSettings(caching.Valid, settings)
 	}
 
-	settings.ProxyCache.Key = setCacheKey(caching, cacheKeyConfigured)
+	// The hostname-safe default key is set once in the http context, so only an explicit key is emitted here.
+	// This keeps each policy's include file identical across every location that includes it.
+	if caching.Key != nil {
+		settings.ProxyCache.Key = caching.Key
+	}
 
 	if caching.UseStale != nil {
 		settings.ProxyCache.UseStale = make([]string, 0, len(caching.UseStale))
@@ -286,17 +287,6 @@ func getCacheValidSettings(valid *ngfAPI.ProxyCacheValid, settings proxySettings
 	}
 
 	return settings
-}
-
-func setCacheKey(caching *ngfAPI.ProxyCache, cacheKeyConfigured bool) *string {
-	switch {
-	case caching.Key != nil:
-		return caching.Key
-	case caching.Enable != nil && *caching.Enable && !cacheKeyConfigured:
-		// Need to set a default different from the NGINX default to prevent cross-hostname cache collision
-		return helpers.GetPointer(defaultCacheKey)
-	}
-	return nil
 }
 
 func getCacheLockSettings(lock *ngfAPI.ProxyCacheLock, settings proxySettings) proxySettings {
@@ -369,7 +359,6 @@ func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.
 
 func generate(pols []policies.Policy, plus bool, context generationContext) policies.GenerateResultFiles {
 	files := make(policies.GenerateResultFiles, 0, len(pols))
-	cacheKeyConfigured := hasCacheKey(pols)
 
 	for _, pol := range pols {
 		psp, ok := pol.(*ngfAPI.ProxySettingsPolicy)
@@ -377,7 +366,7 @@ func generate(pols []policies.Policy, plus bool, context generationContext) poli
 			continue
 		}
 
-		settings := getProxySettings(psp, plus, cacheKeyConfigured)
+		settings := getProxySettings(psp, plus)
 		filename := fmt.Sprintf("ProxySettingsPolicy_%s_%s.conf", psp.Namespace, psp.Name)
 		if context == internalContext {
 			filename = fmt.Sprintf("ProxySettingsPolicy_%s_%s_internal.conf", psp.Namespace, psp.Name)
@@ -390,17 +379,6 @@ func generate(pols []policies.Policy, plus bool, context generationContext) poli
 	}
 
 	return files
-}
-
-func hasCacheKey(pols []policies.Policy) bool {
-	for _, pol := range pols {
-		psp, ok := pol.(*ngfAPI.ProxySettingsPolicy)
-		if ok && psp.Spec.Caching != nil && psp.Spec.Caching.Key != nil {
-			return true
-		}
-	}
-
-	return false
 }
 
 // geoBlockFile builds the include file with the geo block that maps the client's address to the

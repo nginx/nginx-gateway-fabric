@@ -74,6 +74,9 @@ const (
 	InternalPSPAnnotationKey = "nginx.org/internal-proxy-settings-http-context-only"
 	// InternalPSPAnnotationValue is the value used to mark internally generated ProxySettingsPolicies.
 	InternalPSPAnnotationValue = "true"
+	// DefaultProxyCacheKey is the proxy_cache_key used when caching is enabled but no Gateway-level
+	// ProxySettingsPolicy sets a key.
+	DefaultProxyCacheKey = "$scheme://$host$request_uri"
 )
 
 var (
@@ -134,6 +137,7 @@ func BuildConfiguration(
 	if baseHTTPConfig.Cache == nil && cachingEnabledInPolicies(gateway, g.Routes) {
 		baseHTTPConfig.Cache = defaultCacheConfig()
 	}
+	baseHTTPConfig.DefaultCacheKey = buildDefaultCacheKey(gateway, g.Routes)
 	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(g.AuthenticationFilters)
 	baseStreamConfig := buildBaseStreamConfig(gateway)
 
@@ -3032,6 +3036,22 @@ func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.Rout
 	})
 
 	return result
+}
+
+// buildDefaultCacheKey returns the hostname-safe proxy_cache_key to set once in the http context.
+func buildDefaultCacheKey(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) string {
+	if !cachingEnabledInPolicies(gateway, routes) {
+		return ""
+	}
+
+	for _, p := range buildPolicies(gateway, gateway.Policies) {
+		psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+		if ok && psp.Spec.Caching != nil && psp.Spec.Caching.Key != nil {
+			return ""
+		}
+	}
+
+	return DefaultProxyCacheKey
 }
 
 // cachingEnabledInPolicies reports whether any effective ProxySettingsPolicy attached to the Gateway

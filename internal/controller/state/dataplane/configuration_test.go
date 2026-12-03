@@ -12816,6 +12816,93 @@ func TestCachingEnabledInPolicies(t *testing.T) {
 	}
 }
 
+func TestBuildDefaultCacheKey(t *testing.T) {
+	t.Parallel()
+
+	gwSource := &v1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+	}
+
+	cachingPolicy := func(name string, caching *ngfAPIv1alpha1.ProxyCache) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec:       ngfAPIv1alpha1.ProxySettingsPolicySpec{Caching: caching},
+			},
+		}
+	}
+
+	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "test", Name: "route"}}: {
+				Valid: true,
+				ParentRefs: []graph.ParentRef{
+					{
+						GatewayNsName: client.ObjectKeyFromObject(gwSource),
+						Attachment:    &graph.ParentRefAttachmentStatus{Attached: true},
+					},
+				},
+				Policies: pols,
+			},
+		}
+	}
+
+	enable := &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)}
+	key := &ngfAPIv1alpha1.ProxyCache{Key: helpers.GetPointer("$host$uri")}
+
+	tests := []struct {
+		gateway  *graph.Gateway
+		routes   map[graph.RouteKey]*graph.L7Route
+		name     string
+		expected string
+	}{
+		{
+			name:     "caching not enabled",
+			gateway:  &graph.Gateway{Source: gwSource},
+			expected: "",
+		},
+		{
+			name:     "route policy enables caching",
+			gateway:  &graph.Gateway{Source: gwSource},
+			routes:   routeWithPolicies(cachingPolicy("route", enable)),
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name:     "route policy sets a key",
+			gateway:  &graph.Gateway{Source: gwSource},
+			routes:   routeWithPolicies(cachingPolicy("route-enable", enable), cachingPolicy("route-key", key)),
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name: "gateway policy enables caching",
+			gateway: &graph.Gateway{
+				Source:   gwSource,
+				Policies: []*graph.Policy{cachingPolicy("gw", enable)},
+			},
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name: "gateway policy sets a key",
+			gateway: &graph.Gateway{
+				Source:   gwSource,
+				Policies: []*graph.Policy{cachingPolicy("gw-key", key)},
+			},
+			routes:   routeWithPolicies(cachingPolicy("route", enable)),
+			expected: "",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(buildDefaultCacheKey(test.gateway, test.routes)).To(Equal(test.expected))
+		})
+	}
+}
+
 func TestBuildCachePurgeShadowPolicies(t *testing.T) {
 	t.Parallel()
 

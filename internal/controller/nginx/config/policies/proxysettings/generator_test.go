@@ -256,7 +256,7 @@ func TestGenerate(t *testing.T) {
 			},
 		},
 		{
-			name: "enabling caching without a key supplies the hostname-safe default",
+			name: "enabling caching without a key does not emit a cache key",
 			policy: &ngfAPIv1alpha1.ProxySettingsPolicy{
 				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 					Caching: &ngfAPIv1alpha1.ProxyCache{
@@ -266,7 +266,9 @@ func TestGenerate(t *testing.T) {
 			},
 			expStrings: []string{
 				"proxy_cache nginx_gateway_cache;",
-				"proxy_cache_key \"$scheme://$host$request_uri\";",
+			},
+			notStrings: []string{
+				"proxy_cache_key",
 			},
 		},
 		{
@@ -408,17 +410,19 @@ func TestGenerateForHTTPShadowOnlyGeneratesCachePurgeGeoBlock(t *testing.T) {
 	g.Expect(string(files[0].Content)).NotTo(ContainSubstring("proxy_buffering"))
 }
 
-func TestGenerateCacheKeyWithEnableAndExplicitKeyPolicies(t *testing.T) {
+func TestGeneratePolicyFileIsIndependentOfOtherPolicies(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 	generator := proxysettings.NewGenerator(false)
 
 	enablePolicy := &ngfAPIv1alpha1.ProxySettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "enable", Namespace: "test"},
 		Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 			Caching: &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)},
 		},
 	}
-	explicitKeyPolicy := &ngfAPIv1alpha1.ProxySettingsPolicy{
+	keyPolicy := &ngfAPIv1alpha1.ProxySettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "key", Namespace: "test"},
 		Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 			Caching: &ngfAPIv1alpha1.ProxyCache{
 				Key: helpers.GetPointer("$scheme$proxy_host$request_uri"),
@@ -426,16 +430,19 @@ func TestGenerateCacheKeyWithEnableAndExplicitKeyPolicies(t *testing.T) {
 		},
 	}
 
-	files := generator.GenerateForLocation([]policies.Policy{enablePolicy, explicitKeyPolicy}, http.Location{})
-	var content strings.Builder
-	for _, file := range files {
-		content.Write(file.Content)
-	}
+	// The enable-only policy targets two routes; only one of them also has the key policy.
+	// Include files are deduplicated by name, so the enable-only file must be identical for both.
+	withKey := generator.GenerateForLocation([]policies.Policy{enablePolicy, keyPolicy}, http.Location{})
+	withoutKey := generator.GenerateForLocation([]policies.Policy{enablePolicy}, http.Location{})
+	g.Expect(withKey).To(HaveLen(2))
+	g.Expect(withoutKey).To(HaveLen(1))
+	g.Expect(withKey[0]).To(Equal(withoutKey[0]))
+	g.Expect(string(withoutKey[0].Content)).NotTo(ContainSubstring("proxy_cache_key"))
+	g.Expect(string(withKey[1].Content)).To(ContainSubstring(`proxy_cache_key "$scheme$proxy_host$request_uri";`))
 
-	result := content.String()
-	g.Expect(strings.Count(result, "proxy_cache_key")).To(Equal(1))
-	g.Expect(result).To(ContainSubstring(`proxy_cache_key "$scheme$proxy_host$request_uri";`))
-	g.Expect(result).NotTo(ContainSubstring(`proxy_cache_key "$scheme://$host$request_uri";`))
+	internalWithKey := generator.GenerateForInternalLocation([]policies.Policy{enablePolicy, keyPolicy})
+	internalWithoutKey := generator.GenerateForInternalLocation([]policies.Policy{enablePolicy})
+	g.Expect(internalWithKey[0]).To(Equal(internalWithoutKey[0]))
 }
 
 func TestGenerateNoPolicies(t *testing.T) {

@@ -56,6 +56,7 @@ type httpConfig struct {
 	AccessLog               *AccessLog
 	Compression             *dataplane.CompressionSettings
 	Cache                   *dataplane.CacheConfig
+	DefaultCacheKey         string
 	GatewaySecretID         dataplane.SSLKeyPairID
 	APIKeySafeLogFormatName string
 	NginxReadinessProbePath string
@@ -101,6 +102,7 @@ func executeBaseHTTPConfig(conf dataplane.Configuration, generator policies.Gene
 		OIDCProviders:           buildOIDCProviders(conf.OIDCProviders),
 		Compression:             conf.BaseHTTPConfig.Compression,
 		Cache:                   conf.BaseHTTPConfig.Cache,
+		DefaultCacheKey:         conf.BaseHTTPConfig.DefaultCacheKey,
 		WAF:                     conf.WAF.Enabled,
 		WAFCookieSeed:           conf.WAF.CookieSeed,
 		ClaimSets:               claimSets,

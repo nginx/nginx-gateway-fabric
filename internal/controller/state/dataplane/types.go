@@ -828,6 +828,9 @@ type BaseHTTPConfig struct {
 	NginxReadinessProbePath string
 	// ServerTokens specifies the value for the server_tokens directive in NGINX configuration.
 	ServerTokens string
+	// DefaultCacheKey is the proxy_cache_key set in the http context when caching is enabled and
+	// no Gateway-level key is configured. Empty when no default key should be set.
+	DefaultCacheKey string
 	// Policies holds the policies attached to the Gateway for the http context.
 	Policies []policies.Policy
 	// Snippets contain the snippets that apply to the http context.

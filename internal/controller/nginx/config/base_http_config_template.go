@@ -104,6 +104,9 @@ proxy_cache_path /var/cache/nginx use_temp_path=off
     {{- if .Sleep }} manager_sleep={{ .Sleep }}{{ end }}
     {{- if .Threshold }} manager_threshold={{ .Threshold }}{{ end }}
     {{- end }};
+{{- if $.DefaultCacheKey }}
+proxy_cache_key "{{ $.DefaultCacheKey }}";
+{{- end }}
 {{- end }}
 
 {{- range .ClaimSets }}

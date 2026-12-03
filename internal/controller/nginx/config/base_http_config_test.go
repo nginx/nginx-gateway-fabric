@@ -1784,7 +1784,29 @@ func TestExecuteBaseHttp_Cache(t *testing.T) {
 				"manager_files=",
 				"manager_sleep=",
 				"manager_threshold=",
+				"proxy_cache_key",
 			},
+		},
+		{
+			name: "cache with default key",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					Cache:           &dataplane.CacheConfig{ZoneName: shared.ProxyCacheZoneName, ZoneSize: "10m"},
+					DefaultCacheKey: dataplane.DefaultProxyCacheKey,
+				},
+			},
+			expSubStrings: []string{
+				`proxy_cache_key "$scheme://$host$request_uri";`,
+			},
+		},
+		{
+			name: "default key without cache is not emitted",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					DefaultCacheKey: dataplane.DefaultProxyCacheKey,
+				},
+			},
+			expAbsent: []string{"proxy_cache_path", "proxy_cache_key"},
 		},
 	}
 
