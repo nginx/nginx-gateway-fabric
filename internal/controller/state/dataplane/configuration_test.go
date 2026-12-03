@@ -12688,6 +12688,8 @@ func TestDefaultCacheConfig(t *testing.T) {
 
 	g.Expect(defaultCacheConfig()).To(Equal(&CacheConfig{
 		ZoneName: shared.ProxyCacheZoneName,
+		MaxSize:  "256m",
+		Inactive: "10m",
 		ZoneSize: "10m",
 	}))
 }
@@ -12713,12 +12715,30 @@ func TestCachingEnabledInPolicies(t *testing.T) {
 		}
 	}
 
-	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGwNsName := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+
+	routeForGateway := func(
+		gw types.NamespacedName,
+		valid, attached bool,
+		pols ...*graph.Policy,
+	) map[graph.RouteKey]*graph.L7Route {
 		return map[graph.RouteKey]*graph.L7Route{
 			{NamespacedName: types.NamespacedName{Namespace: "test", Name: "route"}}: {
+				Valid: valid,
+				ParentRefs: []graph.ParentRef{
+					{
+						GatewayNsName: gw,
+						Attachment:    &graph.ParentRefAttachmentStatus{Attached: attached},
+					},
+				},
 				Policies: pols,
 			},
 		}
+	}
+
+	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+		return routeForGateway(gwNsName, true, true, pols...)
 	}
 
 	tests := []struct {
@@ -12760,6 +12780,30 @@ func TestCachingEnabledInPolicies(t *testing.T) {
 			routes:   routeWithPolicies(cachingPolicy("route", nil)),
 			expected: false,
 		},
+		{
+			name:    "route on another gateway enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				otherGwNsName, true, true, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+		{
+			name:    "invalid route enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				gwNsName, false, true, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+		{
+			name:    "unattached route enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				gwNsName, true, false, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
 	}
 
 	for _, test := range tests {
@@ -12770,6 +12814,66 @@ func TestCachingEnabledInPolicies(t *testing.T) {
 			g.Expect(cachingEnabledInPolicies(test.gateway, test.routes)).To(Equal(test.expected))
 		})
 	}
+}
+
+func TestBuildCachePurgeShadowPolicies(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGwNsName := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: gwNsName.Namespace, Name: gwNsName.Name},
+		},
+	}
+
+	purgePolicy := func(name string) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+					Caching: &ngfAPIv1alpha1.ProxyCache{CachePurgeAllow: []string{"10.0.0.0/8"}},
+				},
+			},
+		}
+	}
+
+	route := func(gw types.NamespacedName, valid, attached bool, pol *graph.Policy) *graph.L7Route {
+		return &graph.L7Route{
+			Valid: valid,
+			ParentRefs: []graph.ParentRef{
+				{
+					GatewayNsName: gw,
+					Attachment:    &graph.ParentRefAttachmentStatus{Attached: attached},
+				},
+			},
+			Policies: []*graph.Policy{pol},
+		}
+	}
+
+	routes := map[graph.RouteKey]*graph.L7Route{
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "attached"}}: route(
+			gwNsName, true, true, purgePolicy("attached"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "other-gw"}}: route(
+			otherGwNsName, true, true, purgePolicy("other-gw"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "invalid"}}: route(
+			gwNsName, false, true, purgePolicy("invalid"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "unattached"}}: route(
+			gwNsName, true, false, purgePolicy("unattached"),
+		),
+	}
+
+	g := NewWithT(t)
+
+	result := buildCachePurgeShadowPolicies(gateway, routes)
+	g.Expect(result).To(HaveLen(1))
+	g.Expect(result[0].GetName()).To(Equal("attached"))
+	g.Expect(result[0].GetAnnotations()).To(HaveKeyWithValue(InternalPSPAnnotationKey, InternalPSPAnnotationValue))
 }
 
 func TestBuildCompressionConfig(t *testing.T) {

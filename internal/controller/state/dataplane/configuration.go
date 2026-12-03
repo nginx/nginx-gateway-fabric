@@ -3000,8 +3000,14 @@ func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.Rout
 		}
 	}
 
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
 	var result []policies.Policy
 	for _, route := range routes {
+		if !routeAttachedToGateway(route, gwNsName) {
+			continue
+		}
+
 		for _, p := range buildPolicies(gateway, route.Policies) {
 			psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
 			if !ok || psp.Spec.Caching == nil || len(psp.Spec.Caching.CachePurgeAllow) == 0 {
@@ -3048,8 +3054,29 @@ func cachingEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]
 		return true
 	}
 
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
 	for _, route := range routes {
-		if cachingEnabled(route.Policies) {
+		if routeAttachedToGateway(route, gwNsName) && cachingEnabled(route.Policies) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// routeAttachedToGateway reports whether the route is valid and attached to the given Gateway,
+// either directly or through a ListenerSet belonging to that Gateway.
+func routeAttachedToGateway(route *graph.L7Route, gwNsName types.NamespacedName) bool {
+	if route == nil || !route.Valid {
+		return false
+	}
+
+	for _, parentRef := range route.ParentRefs {
+		if parentRef.GatewayNsName != gwNsName {
+			continue
+		}
+		if parentRef.Attachment != nil && parentRef.Attachment.Attached {
 			return true
 		}
 	}
@@ -3058,13 +3085,9 @@ func cachingEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]
 }
 
 // defaultCacheConfig returns a minimal cache zone used when caching is enabled by a policy but no cache
-// is configured in the NginxProxy resource. It only sets the directives required for a valid
-// proxy_cache_path (the shared zone name and size).
+// is configured in the NginxProxy resource.
 func defaultCacheConfig() *CacheConfig {
-	return &CacheConfig{
-		ZoneName: shared.ProxyCacheZoneName,
-		ZoneSize: "10m",
-	}
+	return buildCacheConfig(&ngfAPIv1alpha2.Cache{})
 }
 
 // injectGatewayAccessPolicies builds the merged policy list for a route.
