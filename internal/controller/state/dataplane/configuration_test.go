@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/gomega"
+	certificatesv1 "k8s.io/api/certificates/v1"
 	apiv1 "k8s.io/api/core/v1"
 	discoveryV1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +29,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/clustertrustbundles"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/configmaps"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
@@ -3404,6 +3406,190 @@ func TestUpsertRoute_PathRuleHasInferenceBackend(t *testing.T) {
 		}
 	}
 	g.Expect(found).To(BeTrue(), "PathRule for '/infer' not found")
+}
+
+func TestBuildServers_WildcardListenerWithWildcardRoute(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	listenerName := "listener-443"
+	gwName := types.NamespacedName{Namespace: "test", Name: "gw"}
+
+	createRoute := func(name string, acceptedHostname string) *graph.L7Route {
+		return &graph.L7Route{
+			RouteType: graph.RouteTypeHTTP,
+			Source: &v1.HTTPRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: "test",
+				},
+			},
+			Spec: graph.L7RouteSpec{
+				Rules: []graph.RouteRule{
+					{
+						ValidMatches: true,
+						Filters:      graph.RouteRuleFilters{Valid: true},
+						Matches: []v1.HTTPRouteMatch{
+							{
+								Path: &v1.HTTPPathMatch{
+									Type:  helpers.GetPointer(v1.PathMatchPathPrefix),
+									Value: helpers.GetPointer("/"),
+								},
+							},
+						},
+					},
+				},
+			},
+			ParentRefs: []graph.ParentRef{
+				{
+					Attachment: &graph.ParentRefAttachmentStatus{
+						Listeners: []graph.ListenerAttachmentStatus{{
+							Key:               graph.CreateParentRefListenerKey(gwName, listenerName),
+							AcceptedHostnames: []string{acceptedHostname},
+						}},
+					},
+				},
+			},
+			Valid: true,
+		}
+	}
+
+	// A route without hostnames, plus enough routes with hostnames to put more than 12 servers on the port,
+	// past the point where sort.Slice stops using a stable insertion sort.
+	routes := make(map[graph.RouteKey]*graph.L7Route)
+
+	wildcardRoute := createRoute("hr-wildcard", wildcardHostname)
+	routes[graph.CreateRouteKey(wildcardRoute.Source)] = wildcardRoute
+
+	for i := range 12 {
+		route := createRoute(fmt.Sprintf("hr-%d", i), fmt.Sprintf("host-%d.example.com", i))
+		routes[graph.CreateRouteKey(route.Source)] = route
+	}
+
+	listener := &graph.Listener{
+		Name:        listenerName,
+		GatewayName: gwName,
+		Source: v1.Listener{
+			Name:     v1.SectionName(listenerName),
+			Protocol: v1.HTTPSProtocolType,
+			Port:     443,
+		},
+		Valid:           true,
+		Routes:          routes,
+		ResolvedSecrets: []types.NamespacedName{{Namespace: "test", Name: "secret"}},
+	}
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "gw",
+				Namespace: "test",
+			},
+		},
+		Listeners: []*graph.Listener{listener},
+	}
+
+	hpr := newHostPathRules()
+	hpr.upsertListener(listener, gateway, nil, nil, nil)
+	servers := hpr.buildServers()
+
+	// The wildcard route's server must be the only one with the wildcard hostname, since NGINX only uses the first
+	// of two servers with the same regex server_name.
+	var wildcardServers []VirtualServer
+	var defaultServer *VirtualServer
+	for i := range servers {
+		if servers[i].Hostname == wildcardHostname {
+			wildcardServers = append(wildcardServers, servers[i])
+		}
+		if servers[i].IsDefault {
+			defaultServer = &servers[i]
+		}
+	}
+
+	g.Expect(wildcardServers).To(HaveLen(1))
+	g.Expect(wildcardServers[0].PathRules).ToNot(BeEmpty())
+	g.Expect(wildcardServers[0].SSL).ToNot(BeNil())
+
+	// The default server still terminates TLS with the wildcard listener's certificate for requests without SNI
+	g.Expect(defaultServer).ToNot(BeNil())
+	g.Expect(defaultServer.SSL).ToNot(BeNil())
+	g.Expect(defaultServer.SSL.KeyPairIDs).To(Equal([]SSLKeyPairID{"ssl_keypair_test_secret"}))
+}
+
+func TestBuildServers_RouteHostnameMatchesListenerWithoutRoutes(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	// A route for foo.example.com attached only to the wildcard listener, plus a listener for foo.example.com with
+	// no routes, which generates a 404 server for the same hostname
+	_, _, route := createTestResources(
+		"hr-foo",
+		"foo.example.com",
+		"listener-443-wildcard",
+		pathAndType{path: "/", pathType: prefix},
+	)
+
+	wildcardListener := &graph.Listener{
+		Name:        "listener-443-wildcard",
+		GatewayName: gatewayNsName,
+		Source: v1.Listener{
+			Name:     "listener-443-wildcard",
+			Protocol: v1.HTTPSProtocolType,
+			Port:     443,
+		},
+		Valid: true,
+		Routes: map[graph.RouteKey]*graph.L7Route{
+			graph.CreateRouteKey(route.Source): route,
+		},
+		ResolvedSecrets: []types.NamespacedName{secret1NsName},
+	}
+
+	fooListener := &graph.Listener{
+		Name:        "listener-443-foo",
+		GatewayName: gatewayNsName,
+		Source: v1.Listener{
+			Name:     "listener-443-foo",
+			Hostname: helpers.GetPointer[v1.Hostname]("foo.example.com"),
+			Protocol: v1.HTTPSProtocolType,
+			Port:     443,
+		},
+		Valid:           true,
+		Routes:          map[graph.RouteKey]*graph.L7Route{},
+		ResolvedSecrets: []types.NamespacedName{secret2NsName},
+	}
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      gatewayNsName.Name,
+				Namespace: gatewayNsName.Namespace,
+			},
+		},
+		Listeners: []*graph.Listener{wildcardListener, fooListener},
+	}
+
+	hpr := newHostPathRules()
+	hpr.upsertListener(wildcardListener, gateway, nil, nil, nil)
+	hpr.upsertListener(fooListener, gateway, nil, nil, nil)
+	servers := hpr.buildServers()
+
+	serversPerHostname := make(map[string][]VirtualServer)
+	for _, server := range servers {
+		serversPerHostname[server.Hostname] = append(serversPerHostname[server.Hostname], server)
+	}
+
+	// The route's server must be the only one for its hostname, since NGINX only uses the first of two servers with
+	// the same server_name, and it keeps the certificate of the listener the route attached to
+	fooServers := serversPerHostname["foo.example.com"]
+	g.Expect(fooServers).To(HaveLen(1))
+	g.Expect(fooServers[0].PathRules).ToNot(BeEmpty())
+	g.Expect(fooServers[0].SSL).ToNot(BeNil())
+	g.Expect(fooServers[0].SSL.KeyPairIDs).To(Equal([]SSLKeyPairID{"ssl_keypair_test_secret-1"}))
+
+	// The wildcard listener's 404 server is kept, since no route generated a server for the wildcard hostname
+	wildcardServers := serversPerHostname[wildcardHostname]
+	g.Expect(wildcardServers).To(HaveLen(1))
+	g.Expect(wildcardServers[0].PathRules).To(BeEmpty())
 }
 
 func TestNewBackendGroup_Mirror(t *testing.T) {
@@ -12295,6 +12481,7 @@ func TestBuildFrontendTLSCertBundles(t *testing.T) {
 			bundles := buildFrontendTLSCertBundles(
 				test.gateway,
 				test.sslServers,
+				nil,
 				refCertBundles,
 			)
 
@@ -12389,7 +12576,7 @@ func TestBuildFrontendTLSCertBundlesValidationModes(t *testing.T) {
 	}
 
 	refCertBundles := buildFrontendTLSRefCertBundles(secretsMap, nil)
-	bundles := buildFrontendTLSCertBundles(gateway, sslServers, refCertBundles)
+	bundles := buildFrontendTLSCertBundles(gateway, sslServers, nil, refCertBundles)
 
 	insecureID := generateCertBundleID(types.NamespacedName{
 		Namespace: gatewayNs,
@@ -12469,6 +12656,284 @@ func TestBuildClientConfigForSSLServersFrontendValidationModes(t *testing.T) {
 			g.Expect(servers[0].SSL.RequireVerifiedCert).To(Equal(test.expectedRequireVerified))
 		})
 	}
+}
+
+func TestBuildFrontendTLSCertBundlesForTLSListeners(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+	gatewayNs := "gateway-ns"
+	gatewayName := "test-gateway"
+	caRefFormat := "%s_%d"
+	caRefName := "frontend-ca"
+
+	gateway := buildFrontendTLSGateway([]*graph.Listener{
+		{
+			Name:           "tls-terminate",
+			Valid:          true,
+			ValidationMode: v1.AllowValidOnly,
+			CACertificateRefs: []v1.ObjectReference{
+				{
+					Name:      v1.ObjectName(caRefName),
+					Kind:      v1.Kind(kinds.Secret),
+					Namespace: helpers.GetPointer(v1.Namespace(gatewayNs)),
+				},
+			},
+			Source: v1.Listener{
+				Protocol: v1.TLSProtocolType,
+				Port:     8443,
+				TLS: &v1.ListenerTLSConfig{
+					Mode: helpers.GetPointer(v1.TLSModeTerminate),
+				},
+			},
+		},
+	})
+
+	tlsServers := []Layer4VirtualServer{
+		{Port: 8443, SSL: &SSL{}},
+	}
+
+	secretsMap := map[types.NamespacedName]*secrets.Secret{
+		{Namespace: gatewayNs, Name: caRefName}: {
+			Source: &apiv1.Secret{Data: map[string][]byte{secrets.CAKey: []byte("tls-ca-data")}},
+		},
+	}
+
+	refCertBundles := buildFrontendTLSRefCertBundles(secretsMap, nil)
+	bundles := buildFrontendTLSCertBundles(gateway, nil, tlsServers, refCertBundles)
+
+	expectedID := generateCertBundleID(types.NamespacedName{
+		Namespace: gatewayNs,
+		Name:      fmt.Sprintf(caRefFormat, gatewayName, 8443),
+	})
+
+	g.Expect(bundles).To(HaveKey(expectedID))
+	g.Expect(bundles[expectedID]).To(Equal(CertBundle([]byte("tls-ca-data"))))
+	g.Expect(tlsServers[0].SSL.ClientCertBundleID).To(Equal(expectedID))
+	g.Expect(tlsServers[0].SSL.VerifyClient).To(Equal(SSLVerifyClientOn))
+	g.Expect(tlsServers[0].SSL.RequireVerifiedCert).To(BeTrue())
+}
+
+func TestBuildFrontendTLSCertBundlesSkipsPassthroughTLSListeners(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+	gatewayNs := "gateway-ns"
+	caRefName := "frontend-ca"
+
+	gateway := buildFrontendTLSGateway([]*graph.Listener{
+		{
+			Name:           "tls-passthrough",
+			Valid:          true,
+			ValidationMode: v1.AllowValidOnly,
+			CACertificateRefs: []v1.ObjectReference{
+				{
+					Name:      v1.ObjectName(caRefName),
+					Kind:      v1.Kind(kinds.Secret),
+					Namespace: helpers.GetPointer(v1.Namespace(gatewayNs)),
+				},
+			},
+			Source: v1.Listener{
+				Protocol: v1.TLSProtocolType,
+				Port:     8443,
+				TLS: &v1.ListenerTLSConfig{
+					Mode: helpers.GetPointer(v1.TLSModePassthrough),
+				},
+			},
+		},
+	})
+
+	tlsServers := []Layer4VirtualServer{
+		{Port: 8443}, // No SSL — passthrough mode
+	}
+
+	secretsMap := map[types.NamespacedName]*secrets.Secret{
+		{Namespace: gatewayNs, Name: caRefName}: {
+			Source: &apiv1.Secret{Data: map[string][]byte{secrets.CAKey: []byte("tls-ca-data")}},
+		},
+	}
+
+	refCertBundles := buildFrontendTLSRefCertBundles(secretsMap, nil)
+	bundles := buildFrontendTLSCertBundles(gateway, nil, tlsServers, refCertBundles)
+
+	g.Expect(bundles).To(BeEmpty())
+}
+
+func TestBuildFrontendTLSCertBundlesForTLSListenersClusterTrustBundle(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+	gatewayNs := "gateway-ns"
+	gatewayName := "test-gateway"
+	caRefFormat := "%s_%d"
+	ctbName := "frontend-ctb"
+
+	gateway := buildFrontendTLSGateway([]*graph.Listener{
+		{
+			Name:           "tls-terminate",
+			Valid:          true,
+			ValidationMode: v1.AllowValidOnly,
+			CACertificateRefs: []v1.ObjectReference{
+				{
+					Name:  v1.ObjectName(ctbName),
+					Kind:  v1.Kind(kinds.ClusterTrustBundle),
+					Group: v1.Group(certificatesv1.GroupName),
+				},
+			},
+			Source: v1.Listener{
+				Protocol: v1.TLSProtocolType,
+				Port:     8443,
+				TLS: &v1.ListenerTLSConfig{
+					Mode: helpers.GetPointer(v1.TLSModeTerminate),
+				},
+			},
+		},
+	})
+
+	tlsServers := []Layer4VirtualServer{
+		{Port: 8443, SSL: &SSL{}},
+	}
+
+	refCertBundles := buildRefCertificateBundles(
+		nil,
+		nil,
+		map[types.NamespacedName]*clustertrustbundles.CaCertClusterTrustBundle{
+			{Name: ctbName}: newTestCTB(ctbName, "tls-ctb-ca-data"),
+		},
+	)
+	bundles := buildFrontendTLSCertBundles(gateway, nil, tlsServers, refCertBundles)
+
+	expectedID := generateCertBundleID(types.NamespacedName{
+		Namespace: gatewayNs,
+		Name:      fmt.Sprintf(caRefFormat, gatewayName, 8443),
+	})
+
+	g.Expect(bundles).To(HaveKey(expectedID))
+	g.Expect(bundles[expectedID]).To(Equal(CertBundle([]byte("tls-ctb-ca-data"))))
+	g.Expect(tlsServers[0].SSL.ClientCertBundleID).To(Equal(expectedID))
+	g.Expect(tlsServers[0].SSL.VerifyClient).To(Equal(SSLVerifyClientOn))
+	g.Expect(tlsServers[0].SSL.RequireVerifiedCert).To(BeTrue())
+}
+
+func TestBuildFrontendTLSCertBundlesSkipsPassthroughTLSListenersClusterTrustBundle(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+	ctbName := "frontend-ctb"
+
+	gateway := buildFrontendTLSGateway([]*graph.Listener{
+		{
+			Name:           "tls-passthrough",
+			Valid:          true,
+			ValidationMode: v1.AllowValidOnly,
+			CACertificateRefs: []v1.ObjectReference{
+				{
+					Name:  v1.ObjectName(ctbName),
+					Kind:  v1.Kind(kinds.ClusterTrustBundle),
+					Group: v1.Group(certificatesv1.GroupName),
+				},
+			},
+			Source: v1.Listener{
+				Protocol: v1.TLSProtocolType,
+				Port:     8443,
+				TLS: &v1.ListenerTLSConfig{
+					Mode: helpers.GetPointer(v1.TLSModePassthrough),
+				},
+			},
+		},
+	})
+
+	tlsServers := []Layer4VirtualServer{
+		{Port: 8443},
+	}
+
+	refCertBundles := buildRefCertificateBundles(
+		nil,
+		nil,
+		map[types.NamespacedName]*clustertrustbundles.CaCertClusterTrustBundle{
+			{Name: ctbName}: newTestCTB(ctbName, "tls-ctb-ca-data"),
+		},
+	)
+	bundles := buildFrontendTLSCertBundles(gateway, nil, tlsServers, refCertBundles)
+
+	g.Expect(bundles).To(BeEmpty())
+}
+
+func TestAddClientSettingsToTLSServers(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		mode                    v1.FrontendValidationModeType
+		expectedBundle          CertBundleID
+		expectedVerifyClient    SSLVerifyClientMode
+		name                    string
+		expectedRequireVerified bool
+	}{
+		{
+			name:                    "empty mode defaults to AllowValidOnly",
+			mode:                    "",
+			expectedBundle:          CertBundleID("cert_bundle_test_listener"),
+			expectedVerifyClient:    SSLVerifyClientOn,
+			expectedRequireVerified: true,
+		},
+		{
+			name:                    "AllowValidOnly requires verified cert",
+			mode:                    v1.AllowValidOnly,
+			expectedBundle:          CertBundleID("cert_bundle_test_listener"),
+			expectedVerifyClient:    SSLVerifyClientOn,
+			expectedRequireVerified: true,
+		},
+		{
+			name:                    "AllowInsecureFallback allows any cert",
+			mode:                    v1.AllowInsecureFallback,
+			expectedBundle:          "",
+			expectedVerifyClient:    SSLVerifyClientOptionalNoCA,
+			expectedRequireVerified: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			servers := []Layer4VirtualServer{{
+				Port: 8443,
+				SSL:  &SSL{},
+			}}
+
+			clientSettingsMap := map[int32]listenerClientSettings{
+				8443: {
+					CertBundleID:   CertBundleID("cert_bundle_test_listener"),
+					validationMode: test.mode,
+				},
+			}
+			addClientSettingsToTLSServers(servers, clientSettingsMap)
+
+			g.Expect(servers[0].SSL.ClientCertBundleID).To(Equal(test.expectedBundle))
+			g.Expect(servers[0].SSL.VerifyClient).To(Equal(test.expectedVerifyClient))
+			g.Expect(servers[0].SSL.RequireVerifiedCert).To(Equal(test.expectedRequireVerified))
+		})
+	}
+}
+
+func TestAddClientSettingsToTLSServersSkipsNilSSL(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	servers := []Layer4VirtualServer{
+		{Port: 8443}, // SSL is nil — passthrough server
+	}
+
+	clientSettingsMap := map[int32]listenerClientSettings{
+		8443: {
+			CertBundleID:   CertBundleID("cert_bundle_test"),
+			validationMode: v1.AllowValidOnly,
+		},
+	}
+	addClientSettingsToTLSServers(servers, clientSettingsMap)
+
+	g.Expect(servers[0].SSL).To(BeNil())
 }
 
 func TestBuildCompressionConfig(t *testing.T) {

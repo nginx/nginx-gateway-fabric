@@ -120,7 +120,7 @@ jobs:
           env-names: "NGINX_CRT,NGINX_KEY"
 
       - name: Setup Golang Environment
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
 
@@ -169,7 +169,7 @@ jobs:
         if: ${{ inputs.image-source == 'build' }}
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: v2.20.2 # renovate: datasource=github-tags depName=goreleaser/goreleaser
+          version: v2.20.3 # renovate: datasource=github-tags depName=goreleaser/goreleaser
           args: build --single-target --snapshot --clean
         env:
           TELEMETRY_ENDPOINT: otel-collector-opentelemetry-collector.collector.svc.cluster.local:4317
@@ -313,7 +313,17 @@ jobs:
 
       - name: Deploy Kubernetes
         id: k8s
-        run: kind create cluster --name ${{ github.run_id }} --image=kindest/node:${{ inputs.k8s-version }}
+        run: |
+          cat <<EOF | kind create cluster --name ${{ github.run_id }} --image=kindest/node:${{ inputs.k8s-version }} --config=-
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          nodes:
+          - role: control-plane
+            kubeadmConfigPatches:
+            - |
+              kind: KubeletConfiguration
+              maxPods: 250
+          EOF
 
       # Only images built here exist on the node; a registry source is pulled
       # by the kubelet instead.
