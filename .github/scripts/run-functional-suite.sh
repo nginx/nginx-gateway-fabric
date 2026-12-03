@@ -62,10 +62,11 @@ follow() {
     done
 }
 
-# Skipped specs are the ones the label filter left out; they are not news.
-finished='fromjson? | select(.msg == "finished test" and .status != "skipped" and .status != "pending")'
+# Skipped specs are mostly the ones the label filter left out, so they are counted, not
+# printed. The ones that skipped themselves while running are listed from the report.
+finished='fromjson? | select(.msg == "finished test")'
 echo "== ${name}: full output in ${log}"
-follow | jq --unbuffered -Rr "${finished} | \"\\(.status | ascii_upcase)  \\(.test)\""
+follow | jq --unbuffered -Rr "${finished} | select(.status != \"skipped\" and .status != \"pending\") | \"\\(.status | ascii_upcase)  \\(.test)\""
 
 wait "${pid}"
 rc=$?
@@ -104,6 +105,10 @@ def group($title; $body): if $body == "" then empty else "::group::\($title)", s
 counts="$(cat "${out}"/proc-*/test.log 2>/dev/null |
     jq -Rrn "[inputs | ${finished}] | group_by(.status) | map(\"\\(length) \\(.[0].status)\") | join(\", \")")"
 echo "== ${name}: ${counts:-no specs ran}"
+# NumAttempts is 0 for a spec the filter left out, and 1 or more for one that ran and called Skip().
+skipped="$(jq -r '[.[].SpecReports[] | select(.LeafNodeType == "It" and .State == "skipped" and .NumAttempts > 0)]
+    | if length == 0 then empty else "== skipped while running:", (.[] | "SKIPPED  \(((.ContainerHierarchyTexts // []) + [.LeafNodeText]) | join(" "))" + (if (.Failure.Message // "") != "" then " (\(.Failure.Message | gsub("\n"; " ")))" else "" end)) end' "${out}/report.json" 2>/dev/null)"
+[ -z "${skipped}" ] || echo "${skipped}"
 if [ "${rc}" -ne 0 ]; then
     shown="$(jq -r --arg token "${token}" "${failures}" "${out}/report.json" 2>/dev/null)"
     if [ -n "${shown}" ]; then

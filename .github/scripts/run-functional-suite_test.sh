@@ -52,7 +52,7 @@ rc=$?
 has "prints a passed spec" "${out}" "PASSED  a ok"
 has "prints a failed spec" "${out}" "FAILED  b broke"
 lacks "hides skipped specs" "${out}" "filtered out"
-has "counts by status" "${out}" "1 failed, 1 passed"
+has "counts by status, skipped included" "${out}" "1 failed, 1 passed, 1 skipped"
 lacks "keeps detail off the console when it passes" "${out}" "detail only for the log"
 grep -q "detail only for the log" "${RESULTS_DIR}/good/output.log" && ok "full output goes to the log" || no "full output goes to the log"
 
@@ -81,7 +81,9 @@ cat >"${TMP}/report.json" <<'JSON'
   "Failure":{"Message":"Timed out after 5s.\nget failed: context deadline exceeded","Location":{"FileName":"/w/routes_test.go","LineNumber":42}},
   "ReportEntries":[{"Name":"Nginx Logs","Value":{"Representation":"nginx says hi"}},{"Name":"Test Events","Value":{"Representation":"an event"}}]},
  {"LeafNodeType":"It","ContainerHierarchyTexts":["Routes"],"LeafNodeText":"works","State":"passed","ParallelProcess":3,
-  "StartTime":"2026-01-01T10:00:00Z","EndTime":"2026-01-01T10:00:05Z","CapturedGinkgoWriterOutput":"passing output"}
+  "StartTime":"2026-01-01T10:00:00Z","EndTime":"2026-01-01T10:00:05Z","CapturedGinkgoWriterOutput":"passing output"},
+ {"LeafNodeType":"It","ContainerHierarchyTexts":["NFR"],"LeafNodeText":"needs GKE","State":"skipped","NumAttempts":1,"Failure":{"Message":"NFR tests can only run in GKE"}},
+ {"LeafNodeType":"It","ContainerHierarchyTexts":["Other"],"LeafNodeText":"not selected","State":"skipped","NumAttempts":0}
 ]}]
 JSON
 cat >"${TMP}/stub-report" <<'STUB'
@@ -110,6 +112,8 @@ lacks "leaves out the NGF log of other processes" "${out}" "other process"
 has "shows the nginx logs" "${out}" "  nginx says hi"
 has "shows the events" "${out}" "  an event"
 lacks "leaves out passing specs" "${out}" "passing output"
+has "lists a spec that skipped itself, with the reason" "${out}" "SKIPPED  NFR needs GKE (NFR tests can only run in GKE)"
+lacks "leaves out specs the filter skipped" "${out}" "not selected"
 lacks "does not tail the log when it has the failures" "${out}" "make: Error 1"
 
 # A report with nothing failed still leaves the log as the only explanation.
