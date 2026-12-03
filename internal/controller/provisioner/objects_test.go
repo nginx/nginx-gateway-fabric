@@ -43,6 +43,11 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
 
+// testGatewayUID is the fixed Gateway UID used across tests that need an mgmt-bootstrap Secret.
+// The mgmt-bootstrap Secret name is derived from the Gateway UID to avoid collisions with
+// user-provided source Secret names.
+const testGatewayUID = "11111111-2222-3333-4444-555555555555"
+
 // graphListenersFromGateway converts raw Gateway spec listeners to graph Listeners for testing.
 func graphListenersFromGateway(gw *gatewayv1.Gateway) []*graph.Listener {
 	listeners := make([]*graph.Listener, 0, len(gw.Spec.Listeners))
@@ -1314,6 +1319,7 @@ func TestBuildNginxResourceObjects_Plus(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "gw",
 			Namespace: "default",
+			UID:       testGatewayUID,
 		},
 		Spec: gatewayv1.GatewaySpec{
 			Infrastructure: &gatewayv1.GatewayInfrastructure{
@@ -2685,7 +2691,7 @@ func TestBuildNginxConfigMaps_WorkerSettings(t *testing.T) {
 			gateway := &gatewayv1.Gateway{
 				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
 			}
-			names := provisioner.buildResourceNames("gw-nginx")
+			names := provisioner.buildResourceNames("gw-nginx", testGatewayUID)
 
 			configMaps, errs := provisioner.buildNginxConfigMaps(objectMeta, test.nProxyCfg, names, gateway)
 			g.Expect(errs).To(BeNil())
@@ -2873,7 +2879,7 @@ func TestBuildNginxConfigMaps_ModuleLoading(t *testing.T) {
 			gateway := &gatewayv1.Gateway{
 				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
 			}
-			names := provisioner.buildResourceNames("gw-nginx")
+			names := provisioner.buildResourceNames("gw-nginx", testGatewayUID)
 
 			configMaps, errs := provisioner.buildNginxConfigMaps(objectMeta, test.nProxyCfg, names, gateway)
 			g.Expect(errs).To(BeNil())
@@ -2935,7 +2941,7 @@ func TestBuildNginxConfigMaps_AgentFields(t *testing.T) {
 	}
 
 	resourceName := "gw-nginx"
-	names := provisioner.buildResourceNames(resourceName)
+	names := provisioner.buildResourceNames(resourceName, testGatewayUID)
 	configMaps, errs := provisioner.buildNginxConfigMaps(
 		objectMeta,
 		nProxyCfgEmpty,
@@ -2997,7 +3003,7 @@ func TestBuildNginxConfigMaps_AgentConfigUsesCustomServerTLSDomain(t *testing.T)
 		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
 	}
 
-	names := provisioner.buildResourceNames("gw-nginx")
+	names := provisioner.buildResourceNames("gw-nginx", testGatewayUID)
 	configMaps, errs := provisioner.buildNginxConfigMaps(objectMeta, &graph.EffectiveNginxProxy{}, names, gateway)
 	g.Expect(errs).To(BeNil())
 
@@ -3098,9 +3104,9 @@ func TestBuildMgmtBootstrapSecret_ProxyConfig(t *testing.T) {
 
 			objectMeta := metav1.ObjectMeta{Name: "test", Namespace: "default"}
 			gateway := &gatewayv1.Gateway{
-				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
 			}
-			names := provisioner.buildResourceNames("gw-nginx")
+			names := provisioner.buildResourceNames("gw-nginx", testGatewayUID)
 
 			mgmtSecret, errs := provisioner.buildMgmtBootstrapSecret(objectMeta, names, gateway)
 

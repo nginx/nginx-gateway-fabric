@@ -316,9 +316,9 @@ func (h *eventHandler) provisionResource(
 		// reflects the new credentials even when the same Secret is also used as the JWT source
 		// and was already selected as objectToProvision above (shared-Secret case).
 		if h.provisioner.isProxyCredentialsSecret(obj.GetName()) {
+			mgmtBootstrapName := resources.MgmtBootstrapSecret.Name
 			for _, object := range objects {
-				if _, ok := object.(*corev1.Secret); ok &&
-					strings.HasSuffix(object.GetName(), nginxMgmtBootstrapSecretNameSuffix) {
+				if _, ok := object.(*corev1.Secret); ok && object.GetName() == mgmtBootstrapName {
 					if err := h.provisioner.provisionNginx(
 						ctx,
 						resourceName,
@@ -424,9 +424,9 @@ func (h *eventHandler) reprovisionMgmtBootstrapForAllGateways(ctx context.Contex
 		if err != nil {
 			logger.Error(err, "Error building nginx resources for mgmt-bootstrap redaction")
 		}
+		mgmtBootstrapName := resources.MgmtBootstrapSecret.Name
 		for _, object := range objects {
-			if _, ok := object.(*corev1.Secret); ok &&
-				strings.HasSuffix(object.GetName(), nginxMgmtBootstrapSecretNameSuffix) {
+			if _, ok := object.(*corev1.Secret); ok && object.GetName() == mgmtBootstrapName {
 				if err := h.provisioner.provisionNginx(
 					ctx, resourceName, resources.Gateway.Source, []client.Object{object},
 				); err != nil {

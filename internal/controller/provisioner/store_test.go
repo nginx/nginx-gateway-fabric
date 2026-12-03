@@ -401,9 +401,19 @@ func TestRegisterResourceInGatewayConfig(t *testing.T) {
 	// clear out resources before next test
 	store.deleteResourcesForGateway(nsName)
 
-	// Mgmt Bootstrap Secret
+	// Mgmt Bootstrap Secret — name is derived from the Gateway UID, not a fixed suffix.
+	// Register the Gateway with Source+UID first so assignNamedSecret can derive the expected name.
+	const testUID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	gwWithUID := &graph.Gateway{
+		Source: &gatewayv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Name: nsName.Name, Namespace: nsName.Namespace, UID: testUID},
+		},
+	}
+	store.registerResourceInGatewayConfig(nsName, gwWithUID)
+
+	resourceName := controller.CreateNginxResourceName(nsName.Name, "nginx")
 	mgmtBootstrapSecretMeta := metav1.ObjectMeta{
-		Name:      controller.CreateNginxResourceName(defaultMeta.Name, nginxMgmtBootstrapSecretNameSuffix),
+		Name:      controller.CreateNginxResourceName(resourceName, testUID),
 		Namespace: defaultMeta.Namespace,
 	}
 	mgmtBootstrapSecret := &corev1.Secret{ObjectMeta: mgmtBootstrapSecretMeta}
