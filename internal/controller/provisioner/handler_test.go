@@ -289,7 +289,7 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 			logger := logr.Discard()
 
 			gateway := &gatewayv1.Gateway{
-				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
 				Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
 			}
 			testStore := newStore(nil, "", test.jwtSourceName, "", "", test.proxyCredsName, "nginx")
@@ -309,7 +309,7 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 
 			mgmtBootstrapSecret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      controller.CreateNginxResourceName("gw-nginx", nginxMgmtBootstrapSecretNameSuffix),
+					Name:      controller.CreateNginxResourceName("gw-nginx", testGatewayUID),
 					Namespace: "default",
 					Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
 				},
@@ -320,6 +320,7 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 				},
 			}
 			g.Expect(fakeClient.Create(ctx, mgmtBootstrapSecret)).To(Succeed())
+			testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtBootstrapSecret)
 
 			// Rotate the proxy credentials.
 			proxyCreds := &corev1.Secret{}
@@ -402,7 +403,7 @@ func TestHandleEventBatch_ProxyCredentialsDeletion(t *testing.T) {
 			logger := logr.Discard()
 
 			gateway := &gatewayv1.Gateway{
-				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
 				Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
 			}
 			testStore := newStore(nil, "", test.jwtSourceName, "", "", test.proxyCredsName, "nginx")
@@ -435,7 +436,7 @@ func TestHandleEventBatch_ProxyCredentialsDeletion(t *testing.T) {
 
 			mgmtSecret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      controller.CreateNginxResourceName("gw-nginx", nginxMgmtBootstrapSecretNameSuffix),
+					Name:      controller.CreateNginxResourceName("gw-nginx", testGatewayUID),
 					Namespace: "default",
 					Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
 				},
@@ -498,6 +499,7 @@ func TestHandleEventBatch_MgmtBootstrapSecretEdit(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "gw",
 			Namespace: "default",
+			UID:       testGatewayUID,
 			Labels:    map[string]string{"app": "nginx"},
 		},
 		Spec: gatewayv1.GatewaySpec{
@@ -521,7 +523,7 @@ func TestHandleEventBatch_MgmtBootstrapSecretEdit(t *testing.T) {
 	// Register the gateway in the gateways map so updateOrDeleteResources can find it.
 	handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: gateway}})
 
-	mgmtBootstrapKey := types.NamespacedName{Name: "gw-nginx-" + nginxMgmtBootstrapSecretNameSuffix, Namespace: "default"}
+	mgmtBootstrapKey := types.NamespacedName{Name: "gw-nginx-" + testGatewayUID, Namespace: "default"}
 
 	// Create the mgmt-bootstrap Secret with known content and register it in the store,
 	// so the store holds its initial ResourceVersion.
@@ -583,6 +585,7 @@ func TestHandleEventBatch_Delete(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "gw",
 			Namespace: "default",
+			UID:       testGatewayUID,
 			Labels:    map[string]string{"app": "nginx"},
 		},
 		Spec: gatewayv1.GatewaySpec{
@@ -690,7 +693,7 @@ func TestHandleEventBatch_Delete(t *testing.T) {
 	// if the mgmt-bootstrap Secret is deleted, it should be re-created
 	mgmtBootstrapSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "gw-nginx-" + nginxMgmtBootstrapSecretNameSuffix,
+			Name:      "gw-nginx-" + testGatewayUID,
 			Namespace: "default",
 			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
 		},
@@ -1110,7 +1113,7 @@ func TestHandleEventBatch_MetricsServiceUpsert(t *testing.T) {
 
 	ctx := t.Context()
 	gateway := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
 		Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
 	}
 	handler.HandleEventBatch(ctx, logr.Discard(), events.EventBatch{&events.UpsertEvent{Resource: gateway}})

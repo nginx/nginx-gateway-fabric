@@ -256,7 +256,11 @@ func (s *store) assignNamedSecret(cfg *NginxResources, obj *corev1.Secret) bool 
 		cfg.PlusClientSSLSecret = obj.ObjectMeta
 	case hasSuffix(name, s.dataplaneKeySecretName):
 		cfg.DataplaneKeySecret = obj.ObjectMeta
-	case strings.HasSuffix(name, nginxMgmtBootstrapSecretNameSuffix):
+	case cfg.Gateway != nil && cfg.Gateway.Source != nil &&
+		name == controller.CreateNginxResourceName(
+			controller.CreateNginxResourceName(cfg.Gateway.Source.GetName(), s.gcName),
+			string(cfg.Gateway.Source.GetUID()),
+		):
 		cfg.MgmtBootstrapSecret = obj.ObjectMeta
 	default:
 		return false
