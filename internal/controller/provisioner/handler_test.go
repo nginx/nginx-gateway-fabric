@@ -239,6 +239,10 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 		proxyCredsName string
 		// shared means the same Secret is used for both JWT and proxy credentials
 		shared bool
+		// restartSimulated skips explicit store registration of the mgmt-bootstrap Secret,
+		// simulating a control-plane restart where the store is empty and the first event
+		// for the existing Secret is a no-op. The no-op path must still register the Secret.
+		restartSimulated bool
 	}{
 		{
 			name:           "dedicated proxy credentials Secret",
@@ -250,6 +254,12 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 			jwtSourceName:  jwtTestSecretName,
 			proxyCredsName: jwtTestSecretName,
 			shared:         true,
+		},
+		{
+			name:             "rotation works after control-plane restart with empty store",
+			jwtSourceName:    jwtTestSecretName,
+			proxyCredsName:   "proxy-creds",
+			restartSimulated: true,
 		},
 	}
 
@@ -320,7 +330,14 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 				},
 			}
 			g.Expect(fakeClient.Create(ctx, mgmtBootstrapSecret)).To(Succeed())
-			testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtBootstrapSecret)
+			if test.restartSimulated {
+				// Simulate a control-plane restart: the store is empty and the informer fires
+				// a no-op upsert for the existing Secret. The no-op path must still register
+				// the Secret so that the subsequent rotation can find it.
+				handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: mgmtBootstrapSecret}})
+			} else {
+				testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtBootstrapSecret)
+			}
 
 			// Rotate the proxy credentials.
 			proxyCreds := &corev1.Secret{}

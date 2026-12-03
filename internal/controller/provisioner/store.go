@@ -246,6 +246,12 @@ func hasSuffix(str, suffix string) bool {
 // Callers must hold s.lock.
 func (s *store) assignNamedSecret(cfg *NginxResources, obj *corev1.Secret) bool {
 	switch name := obj.GetName(); {
+	case cfg.Gateway != nil && cfg.Gateway.Source != nil &&
+		name == controller.CreateNginxResourceName(
+			controller.CreateNginxResourceName(cfg.Gateway.Source.GetName(), s.gcName),
+			string(cfg.Gateway.Source.GetUID()),
+		):
+		cfg.MgmtBootstrapSecret = obj.ObjectMeta
 	case hasSuffix(name, s.agentTLSSecretName):
 		cfg.AgentTLSSecret = obj.ObjectMeta
 	case hasSuffix(name, s.jwtSecretName):
@@ -256,12 +262,6 @@ func (s *store) assignNamedSecret(cfg *NginxResources, obj *corev1.Secret) bool 
 		cfg.PlusClientSSLSecret = obj.ObjectMeta
 	case hasSuffix(name, s.dataplaneKeySecretName):
 		cfg.DataplaneKeySecret = obj.ObjectMeta
-	case cfg.Gateway != nil && cfg.Gateway.Source != nil &&
-		name == controller.CreateNginxResourceName(
-			controller.CreateNginxResourceName(cfg.Gateway.Source.GetName(), s.gcName),
-			string(cfg.Gateway.Source.GetUID()),
-		):
-		cfg.MgmtBootstrapSecret = obj.ObjectMeta
 	default:
 		return false
 	}
