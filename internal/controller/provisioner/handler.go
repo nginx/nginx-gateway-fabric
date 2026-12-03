@@ -188,19 +188,19 @@ func (h *eventHandler) handleDeleteEvent(ctx context.Context, e *events.DeleteEv
 		}
 	case *corev1.Secret:
 		if h.provisioner.isUserSecret(e.NamespacedName.Name) {
-			switch {
-			case h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name):
-				// Proxy credentials are rendered inline into mgmt-bootstrap, never copied.
-				// Re-render it without credentials so replacement Pods don't bootstrap
-				// with the deleted password. Use exact-match deletion for any other role
-				// (JWT, CA, SSL) that shares this same source Secret.
-				if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
-					return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
-				}
+			if h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name) {
+				// use exact match to avoid suffix collision for secret with
+				// multiple keys
 				if err := h.deprovisionExactMatchCopiesForAllGateways(ctx, e.NamespacedName.Name); err != nil {
 					return fmt.Errorf("error removing shared Secret copies: %w", err)
 				}
-			default:
+				// Proxy credentials are never copied into Gateway namespaces they are rendered
+				// inline into mgmt-bootstrap. Re-render it without credentials so replacement
+				// Pods don't bootstrap with the deleted password.
+				if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
+					return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
+				}
+			} else {
 				if err := h.deprovisionSecretsForAllGateways(ctx, e.NamespacedName.Name); err != nil {
 					return fmt.Errorf("error removing secrets: %w", err)
 				}
@@ -239,7 +239,17 @@ func (h *eventHandler) updateOrDeleteResources(
 		return nil
 	}
 
+	// Record whether the store already has an entry before the version comparison.
+	// After a control-plane restart the store is empty, so the first event for each
+	// existing resource is a no-op. Without registration on that
+	// no-op, MgmtBootstrapSecret.Name stays empty and subsequent credential
+	// rotations/deletions cannot find the bootstrap Secret to update.
+	storeHasEntry := h.store.getResourceVersionForObject(gatewayNSName, obj) != ""
+
 	if !h.hasResourceVersionChanged(ctx, logger, gatewayNSName, obj) {
+		if !storeHasEntry {
+			h.store.registerResourceInGatewayConfig(gatewayNSName, obj)
+		}
 		return nil
 	}
 
@@ -440,9 +450,7 @@ func (h *eventHandler) reprovisionMgmtBootstrapForAllGateways(ctx context.Contex
 }
 
 // deprovisionExactMatchCopiesForAllGateways deletes generated Secret copies in every Gateway
-// namespace whose configured source name exactly equals sourceName. Called when a proxy credentials
-// Secret is deleted and that same Secret may also be used for other roles (JWT, CA, SSL).
-// Unlike deprovisionSecretsForAllGateways this uses exact source-name comparison to avoid suffix collisions.
+// namespace whose configured source name exactly equals sourceName.
 func (h *eventHandler) deprovisionExactMatchCopiesForAllGateways(ctx context.Context, sourceName string) error {
 	var allErrs []error
 	for gateway := range h.store.getGateways() {

@@ -881,8 +881,9 @@ func (p *NginxProvisioner) deleteObject(ctx context.Context, obj client.Object) 
 }
 
 // exactMatchCopies returns the ObjectMetas of generated Secret copies in a Gateway namespace whose
-// configured source name exactly equals sourceName. Used for safe exact-match cleanup when a shared
-// Secret is deleted, without the HasSuffix collision risk of deprovisionMatchingSecrets.
+// configured source name exactly equals sourceName. Used for safe cleanup when a proxy credentials
+// Secret is deleted and may also serve other roles (JWT, CA, SSL), without the HasSuffix collision
+// risk of deprovisionMatchingSecrets.
 func (p *NginxProvisioner) exactMatchCopies(resources *NginxResources, sourceName string) []metav1.ObjectMeta {
 	var copies []metav1.ObjectMeta
 	if p.cfg.AgentTLSSecretName == sourceName {

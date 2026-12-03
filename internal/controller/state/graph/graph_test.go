@@ -3312,6 +3312,28 @@ func TestIsNGFPolicyRelevantPanics(t *testing.T) {
 	g.Expect(isRelevant).To(Panic())
 }
 
+func TestSetPlusSecretContent_ClearsStaleProxyCredentialsOnDeletion(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	proxySecretName := types.NamespacedName{Namespace: "ngf", Name: "proxy-creds"}
+
+	plusSecrets := map[types.NamespacedName][]PlusSecretFile{
+		proxySecretName: {
+			{FieldName: "username", Type: PlusReportProxyUsername, Content: []byte("olduser")},
+			{FieldName: "password", Type: PlusReportProxyPassword, Content: []byte("oldpass")},
+		},
+	}
+
+	// Secret no longer in cluster (deleted).
+	setPlusSecretContent(map[types.NamespacedName]*v1.Secret{}, plusSecrets)
+
+	for _, file := range plusSecrets[proxySecretName] {
+		g.Expect(file.Content).To(BeNil(),
+			"stale proxy credential content must be cleared when the source Secret is deleted")
+	}
+}
+
 func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 	t.Parallel()
 

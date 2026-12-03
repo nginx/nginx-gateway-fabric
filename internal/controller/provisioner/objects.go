@@ -884,7 +884,6 @@ func (p *NginxProvisioner) buildNginxConfigMaps(
 }
 
 // buildMgmtBootstrapSecret renders the mgmt {} block directly into a Secret.
-// Credentials never touch the bootstrap ConfigMap.
 func (p *NginxProvisioner) buildMgmtBootstrapSecret(
 	objectMeta metav1.ObjectMeta,
 	names resourceNames,

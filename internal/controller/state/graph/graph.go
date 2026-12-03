@@ -781,6 +781,15 @@ func setPlusSecretContent(
 				file.Content = content
 				plusSecrets[name][idx] = file
 			}
+		} else {
+			// Secret deleted — clear any cached proxy credentials so they are not
+			// forwarded through buildAuxiliarySecrets on subsequent graph rebuilds.
+			for idx, file := range plusSecretFiles {
+				if file.Type == PlusReportProxyUsername || file.Type == PlusReportProxyPassword {
+					file.Content = nil
+					plusSecrets[name][idx] = file
+				}
+			}
 		}
 	}
 }

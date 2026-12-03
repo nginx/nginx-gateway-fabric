@@ -9362,26 +9362,18 @@ func TestBuildAuxiliarySecrets(t *testing.T) {
 
 	secretsMap := map[types.NamespacedName][]graph.PlusSecretFile{
 		{Name: "license", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportJWTToken,
-				Content: []byte("license"),
-			},
+			{Type: graph.PlusReportJWTToken, Content: []byte("license")},
 		},
 		{Name: "ca", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportCACertificate,
-				Content: []byte("ca"),
-			},
+			{Type: graph.PlusReportCACertificate, Content: []byte("ca")},
 		},
 		{Name: "client", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportClientSSLCertificate,
-				Content: []byte("cert"),
-			},
-			{
-				Type:    graph.PlusReportClientSSLKey,
-				Content: []byte("key"),
-			},
+			{Type: graph.PlusReportClientSSLCertificate, Content: []byte("cert")},
+			{Type: graph.PlusReportClientSSLKey, Content: []byte("key")},
+		},
+		{Name: "proxy-creds", Namespace: "ngf"}: {
+			{Type: graph.PlusReportProxyUsername, Content: []byte("myuser")},
+			{Type: graph.PlusReportProxyPassword, Content: []byte("mypass")},
 		},
 	}
 	expSecrets := map[graph.SecretFileType][]byte{
@@ -9389,10 +9381,11 @@ func TestBuildAuxiliarySecrets(t *testing.T) {
 		graph.PlusReportCACertificate:        []byte("ca"),
 		graph.PlusReportClientSSLCertificate: []byte("cert"),
 		graph.PlusReportClientSSLKey:         []byte("key"),
+		graph.PlusReportProxyUsername:        []byte("myuser"),
+		graph.PlusReportProxyPassword:        []byte("mypass"),
 	}
 
 	g := NewWithT(t)
-
 	g.Expect(buildAuxiliarySecrets(secretsMap)).To(Equal(expSecrets))
 }
 
