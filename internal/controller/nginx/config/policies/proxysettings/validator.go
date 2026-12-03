@@ -112,6 +112,7 @@ func cachingConflicts(a, b *ngfAPI.ProxyCache) bool {
 		bothSet(a.Revalidate, b.Revalidate) ||
 		bothSet(a.BackgroundUpdate, b.BackgroundUpdate) ||
 		bothSet(a.MinUses, b.MinUses) ||
+		bothSet(a.CacheAuthRequests, b.CacheAuthRequests) ||
 		bothSliceSet(a.Methods, b.Methods) ||
 		cacheLockConflicts(a.Lock, b.Lock) ||
 		cacheConditionsConflicts(a.Conditions, b.Conditions) ||

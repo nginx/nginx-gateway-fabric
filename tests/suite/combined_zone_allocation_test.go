@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
@@ -114,10 +115,36 @@ var _ = Describe("CombinedZoneAllocation", Ordered, Label("functional", "combine
 			)).To(Succeed())
 		})
 
-		Specify("NGINX reloads successfully and the pod stays ready with both zones allocated", func() {
-			// Acceptance of a policy does not by itself prove NGINX reloaded: the control plane can
-			// report Accepted while NGINX is still applying the config. Re-polling for a ready NGINX
-			// pod confirms NGINX actually reserved both large zones and reloaded without failing.
+		Specify("NGINX reloads successfully with both zones allocated", func() {
+			gatewayNsName := types.NamespacedName{Name: "gateway", Namespace: namespace}
+			checkProgrammed := func() error {
+				return checkGatewayCondition(
+					gatewayNsName,
+					string(v1.GatewayConditionProgrammed),
+					metav1.ConditionTrue,
+					string(v1.GatewayReasonProgrammed),
+				)
+			}
+
+			Eventually(checkProgrammed).
+				WithTimeout(timeoutConfig.GetStatusTimeout).
+				WithPolling(500 * time.Millisecond).
+				Should(Succeed())
+
+			Consistently(checkProgrammed).
+				WithTimeout(timeoutConfig.GetTimeout).
+				WithPolling(500*time.Millisecond).
+				Should(Succeed(), "Gateway lost Programmed=True; NGINX likely failed to reload with both zones")
+
+			// NGINX logs [emerg] when it cannot apply a config, including shared memory allocation failures.
+			nginxLogs, err := resourceManager.GetPodLogs(
+				namespace,
+				nginxPodName,
+				&core.PodLogOptions{Container: nginxContainerName},
+			)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(nginxLogs).ToNot(ContainSubstring(framework.EmergNGINXLog))
+
 			nginxPodNames, err := resourceManager.GetReadyNginxPodNames(namespace, timeoutConfig.GetStatusTimeout)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(nginxPodNames).To(ContainElement(nginxPodName))

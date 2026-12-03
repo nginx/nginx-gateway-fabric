@@ -266,7 +266,7 @@ func TestGenerate(t *testing.T) {
 			},
 			expStrings: []string{
 				"proxy_cache nginx_gateway_cache;",
-				"proxy_cache_key \"$scheme$host$request_uri\";",
+				"proxy_cache_key \"$scheme://$host$request_uri\";",
 			},
 		},
 		{
@@ -435,7 +435,7 @@ func TestGenerateCacheKeyWithEnableAndExplicitKeyPolicies(t *testing.T) {
 	result := content.String()
 	g.Expect(strings.Count(result, "proxy_cache_key")).To(Equal(1))
 	g.Expect(result).To(ContainSubstring(`proxy_cache_key "$scheme$proxy_host$request_uri";`))
-	g.Expect(result).NotTo(ContainSubstring(`proxy_cache_key "$scheme$host$request_uri";`))
+	g.Expect(result).NotTo(ContainSubstring(`proxy_cache_key "$scheme://$host$request_uri";`))
 }
 
 func TestGenerateNoPolicies(t *testing.T) {

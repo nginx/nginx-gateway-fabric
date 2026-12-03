@@ -13,7 +13,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
-const defaultCacheKey = "$scheme$host$request_uri"
+const defaultCacheKey = "$scheme://$host$request_uri"
 
 var tmpl = template.Must(template.New("proxy settings policy").Parse(proxySettingsTemplate))
 
