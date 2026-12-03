@@ -106,26 +106,17 @@ func cachingConflicts(a, b *ngfAPI.ProxyCache) bool {
 	}
 
 	return bothSet(a.Enable, b.Enable) ||
-		validConflicts(a.Valid, b.Valid) ||
+		bothSliceSet(a.Valid, b.Valid) ||
 		bothSet(a.Key, b.Key) ||
 		bothSliceSet(a.UseStale, b.UseStale) ||
 		bothSet(a.Revalidate, b.Revalidate) ||
 		bothSet(a.BackgroundUpdate, b.BackgroundUpdate) ||
 		bothSet(a.MinUses, b.MinUses) ||
-		bothSet(a.CacheAuthRequests, b.CacheAuthRequests) ||
 		bothSliceSet(a.Methods, b.Methods) ||
 		cacheLockConflicts(a.Lock, b.Lock) ||
 		cacheConditionsConflicts(a.Conditions, b.Conditions) ||
 		bothSliceSet(a.IgnoreHeaders, b.IgnoreHeaders) ||
 		bothSliceSet(a.CachePurgeAllow, b.CachePurgeAllow)
-}
-
-func validConflicts(a, b *ngfAPI.ProxyCacheValid) bool {
-	if a == nil || b == nil {
-		return false
-	}
-
-	return bothSliceSet(a.Codes, b.Codes) || bothSet(a.Time, b.Time)
 }
 
 func cacheLockConflicts(a, b *ngfAPI.ProxyCacheLock) bool {
@@ -259,28 +250,31 @@ func (v *Validator) validateCachePurgeAllow(entries []string, fieldPath *field.P
 	return allErrs
 }
 
-func (v *Validator) validateCacheValid(valid *ngfAPI.ProxyCacheValid, fieldPath *field.Path) field.ErrorList {
+func (v *Validator) validateCacheValid(valid []ngfAPI.ProxyCacheValid, fieldPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
-	if valid.Codes != nil {
-		codesPath := fieldPath.Child("valid").Child("codes")
-		if err := validateCacheCodes(valid.Codes); err != nil {
-			allErrs = append(allErrs, field.Invalid(codesPath, valid.Codes, err.Error()))
+	for i, entry := range valid {
+		validPath := fieldPath.Child("valid").Index(i)
+		if entry.Codes != nil {
+			codesPath := validPath.Child("codes")
+			if err := validateCacheCodes(entry.Codes); err != nil {
+				allErrs = append(allErrs, field.Invalid(codesPath, entry.Codes, err.Error()))
+			}
 		}
-	}
 
-	if valid.Time != nil {
-		duration := string(*valid.Time)
-		timePath := fieldPath.Child("valid").Child("time")
+		if entry.Time != nil {
+			duration := string(*entry.Time)
+			timePath := validPath.Child("time")
 
-		if strings.HasSuffix(duration, "ms") {
-			allErrs = append(allErrs, field.Invalid(
-				timePath,
-				valid.Time,
-				"millisecond durations are not supported for proxy_cache_valid",
-			))
-		} else if err := v.genericValidator.ValidateNginxDuration(string(*valid.Time)); err != nil {
-			allErrs = append(allErrs, field.Invalid(timePath, valid.Time, err.Error()))
+			if strings.HasSuffix(duration, "ms") {
+				allErrs = append(allErrs, field.Invalid(
+					timePath,
+					entry.Time,
+					"millisecond durations are not supported for proxy_cache_valid",
+				))
+			} else if err := v.genericValidator.ValidateNginxDuration(duration); err != nil {
+				allErrs = append(allErrs, field.Invalid(timePath, entry.Time, err.Error()))
+			}
 		}
 	}
 

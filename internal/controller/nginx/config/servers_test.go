@@ -9074,32 +9074,14 @@ func TestUpdateLocationExternalAuthFilter(t *testing.T) {
 	}
 
 	tests := []struct {
-		filter            *dataplane.HTTPExternalAuthFilter
-		name              string
-		expected          http.Location
-		cacheAuthRequests bool
+		filter   *dataplane.HTTPExternalAuthFilter
+		name     string
+		expected http.Location
 	}{
 		{
 			name:     "nil external auth filter returns location unchanged",
 			filter:   nil,
 			expected: baseLocation,
-		},
-		{
-			name: "cacheAuthRequests enabled sets CacheAuthRequests on auth request",
-			filter: &dataplane.HTTPExternalAuthFilter{
-				UpstreamName: "default_ext-auth_80",
-				InternalPath: "/_ngf-internal-ext-auth-default_route_rule0",
-			},
-			cacheAuthRequests: true,
-			expected: http.Location{
-				Path: "/coffee",
-				Type: http.ExternalLocationType,
-				AuthExternalRequest: &http.AuthExternalRequest{
-					InternalPath:      "/_ngf-internal-ext-auth-default_route_rule0",
-					UpstreamName:      "default_ext-auth_80",
-					CacheAuthRequests: true,
-				},
-			},
 		},
 		{
 			name: "basic external auth filter without forwardBody",
@@ -9171,77 +9153,8 @@ func TestUpdateLocationExternalAuthFilter(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			result := updateLocationExternalAuthFilter(baseLocation, test.filter, test.cacheAuthRequests)
+			result := updateLocationExternalAuthFilter(baseLocation, test.filter)
 			g.Expect(result).To(Equal(test.expected))
-		})
-	}
-}
-
-func TestCacheAuthRequestsEnabled(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		policies []policies.Policy
-		expected bool
-	}{
-		{
-			name:     "no policies",
-			policies: nil,
-			expected: false,
-		},
-		{
-			name: "proxy settings policy without caching",
-			policies: []policies.Policy{
-				&ngfAPIv1alpha1.ProxySettingsPolicy{},
-			},
-			expected: false,
-		},
-		{
-			name: "caching configured but cacheAuthRequests unset",
-			policies: []policies.Policy{
-				&ngfAPIv1alpha1.ProxySettingsPolicy{
-					Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
-						Caching: &ngfAPIv1alpha1.ProxyCache{},
-					},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "cacheAuthRequests explicitly false",
-			policies: []policies.Policy{
-				&ngfAPIv1alpha1.ProxySettingsPolicy{
-					Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
-						Caching: &ngfAPIv1alpha1.ProxyCache{
-							CacheAuthRequests: helpers.GetPointer(false),
-						},
-					},
-				},
-			},
-			expected: false,
-		},
-		{
-			name: "cacheAuthRequests enabled",
-			policies: []policies.Policy{
-				&ngfAPIv1alpha1.ProxySettingsPolicy{
-					Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
-						Caching: &ngfAPIv1alpha1.ProxyCache{
-							CacheAuthRequests: helpers.GetPointer(true),
-						},
-					},
-				},
-			},
-			expected: true,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			g.Expect(cacheAuthRequestsEnabled(test.policies)).To(Equal(test.expected))
 		})
 	}
 }
@@ -10093,51 +10006,6 @@ func TestExecuteServers_InternalLocationCaching(t *testing.T) {
 	auxLoc := locationBlock(rendered, "/_ngf-internal-ext-auth-default_route_rule0")
 	g.Expect(auxLoc).To(ContainSubstring("internal;"))
 	g.Expect(auxLoc).To(ContainSubstring("proxy_cache off;"))
-}
-
-func TestExecuteServers_AuxiliaryLocationCacheAuthRequests(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	serverConfig := http.ServerConfig{
-		Servers: []http.Server{
-			{
-				ServerName: "example.com",
-				Listen:     "80",
-				Locations: []http.Location{
-					{ //nolint:gosec // path is an NGINX location, not a credential
-						Path:              "/_ngf-internal-ext-auth-cached_route_rule0",
-						Type:              http.AuxiliaryInternalLocationType,
-						ProxyPass:         "http://ext-auth",
-						CacheAuthRequests: true,
-					},
-					{ //nolint:gosec // path is an NGINX location, not a credential
-						Path:      "/_ngf-internal-ext-auth-default_route_rule0",
-						Type:      http.AuxiliaryInternalLocationType,
-						ProxyPass: "http://ext-auth",
-					},
-					{ //nolint:gosec // path is an NGINX location, not a credential
-						Path:      "/_ngf-internal-jwks-default_route_rule0",
-						Type:      http.AuxiliaryInternalLocationType,
-						ProxyPass: "http://jwks",
-					},
-				},
-			},
-		},
-	}
-
-	rendered := string(helpers.MustExecuteTemplate(serversTemplate, serverConfig))
-
-	cachedAuthLoc := locationBlock(rendered, "/_ngf-internal-ext-auth-cached_route_rule0")
-	g.Expect(cachedAuthLoc).To(ContainSubstring("internal;"))
-	g.Expect(cachedAuthLoc).NotTo(ContainSubstring("proxy_cache off;"))
-
-	defaultAuthLoc := locationBlock(rendered, "/_ngf-internal-ext-auth-default_route_rule0")
-	g.Expect(defaultAuthLoc).To(ContainSubstring("proxy_cache off;"))
-
-	// Non-auth auxiliary locations (e.g. JWKS) must always disable caching, regardless of the toggle.
-	jwksLoc := locationBlock(rendered, "/_ngf-internal-jwks-default_route_rule0")
-	g.Expect(jwksLoc).To(ContainSubstring("proxy_cache off;"))
 }
 
 // locationBlock returns the rendered text of the location block for the given path, up to the next

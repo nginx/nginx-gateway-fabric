@@ -144,12 +144,6 @@ type ProxyCache struct {
 	// +optional
 	Enable *bool `json:"enable,omitempty"`
 
-	// Valid sets the caching time for different response codes.
-	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_valid
-	//
-	// +optional
-	Valid *ProxyCacheValid `json:"valid,omitempty"`
-
 	// Key defines a key used to identify cached responses. If not specified, NGINX uses a value close
 	// to "$scheme$proxy_host$uri$is_args$args".
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_key
@@ -188,14 +182,6 @@ type ProxyCache struct {
 	// +optional
 	MinUses *int32 `json:"minUses,omitempty"`
 
-	// CacheAuthRequests allows caching of external authentication (auth_request) subrequest responses.
-	// By default this is disabled for security reasons. Only enable this if your external auth server
-	// returns cacheable, non-sensitive responses with appropriate cache-control semantics and you understand
-	// the security implications.
-	//
-	// +optional
-	CacheAuthRequests *bool `json:"cacheAuthRequests,omitempty"`
-
 	// Methods defines which HTTP methods should be cached. GET and HEAD are always
 	// added by NGINX, even when they are not specified.
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_methods
@@ -213,6 +199,13 @@ type ProxyCache struct {
 	//
 	// +optional
 	Conditions *ProxyCacheConditions `json:"conditions,omitempty"`
+
+	// Valid sets the caching time for different response codes.
+	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_valid
+	//
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	Valid []ProxyCacheValid `json:"valid,omitempty"`
 
 	// IgnoreHeaders disables processing of specific response headers from the
 	// proxied server. Supported values include "X-Accel-Expires", "Expires",
@@ -280,7 +273,10 @@ const (
 //
 //nolint:lll
 type ProxyCacheValid struct {
-	Time  *Duration            `json:"time,omitempty"`
+	// Time sets the caching time for the specified response codes. The time is specified as an NGINX duration.
+	Time *Duration `json:"time,omitempty"`
+
+	// Codes defines the response codes for which the caching time is set.
 	Codes []intstr.IntOrString `json:"codes,omitempty"`
 }
 

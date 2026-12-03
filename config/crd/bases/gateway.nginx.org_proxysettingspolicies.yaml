@@ -109,13 +109,6 @@ spec:
                     - "on"
                     - "off"
                     type: string
-                  cacheAuthRequests:
-                    description: |-
-                      CacheAuthRequests allows caching of external authentication (auth_request) subrequest responses.
-                      By default this is disabled for security reasons. Only enable this if your external auth server
-                      returns cacheable, non-sensitive responses with appropriate cache-control semantics and you understand
-                      the security implications.
-                    type: boolean
                   cachePurgeAllow:
                     description: |-
                       CachePurgeAllow defines an allowlist of client IP addresses and CIDR ranges that are permitted to
@@ -258,26 +251,30 @@ spec:
                     description: |-
                       Valid sets the caching time for different response codes.
                       Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_valid
-                    properties:
-                      codes:
-                        items:
-                          anyOf:
-                          - type: integer
-                          - type: string
-                          x-kubernetes-int-or-string: true
-                        type: array
-                      time:
-                        description: |-
-                          Duration is a string value representing a duration in time.
-                          Duration can be specified in milliseconds (ms), seconds (s), minutes (m), hours (h).
-                          A value without a suffix is seconds.
-                          Examples: 120s, 50ms, 5m, 1h.
-                        pattern: ^[0-9]{1,4}(ms|s|m|h)?$
-                        type: string
-                    type: object
-                    x-kubernetes-validations:
-                    - message: time is required when codes is specified
-                      rule: '!has(self.codes) || (has(self.codes) && has(self.time))'
+                    items:
+                      description: ProxyCacheValid sets the caching time for different
+                        response codes.
+                      properties:
+                        codes:
+                          description: Codes defines the response codes for which
+                            the caching time is set.
+                          items:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            x-kubernetes-int-or-string: true
+                          type: array
+                        time:
+                          description: Time sets the caching time for the specified
+                            response codes. The time is specified as an NGINX duration.
+                          pattern: ^[0-9]{1,4}(ms|s|m|h)?$
+                          type: string
+                      type: object
+                      x-kubernetes-validations:
+                      - message: time is required when codes is specified
+                        rule: '!has(self.codes) || (has(self.codes) && has(self.time))'
+                    maxItems: 16
+                    type: array
                 type: object
                 x-kubernetes-validations:
                 - message: useStale cannot contain 'off' with other values

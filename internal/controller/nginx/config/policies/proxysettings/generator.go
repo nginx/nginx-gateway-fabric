@@ -41,7 +41,7 @@ proxy_send_timeout {{ .ProxySendTimeout }};
 {{- if .Enable }}
 proxy_cache {{ .Enable }};
 {{- end }}
-{{- with .Valid }}
+{{- range .Valid }}
 {{- if .Time }}
 proxy_cache_valid{{ range .Codes }} {{ . }}{{ end }} {{ .Time }};
 {{- end }}
@@ -277,13 +277,17 @@ func cacheEnableDirective(enable bool, zoneName string) string {
 	return "off"
 }
 
-func getCacheValidSettings(valid *ngfAPI.ProxyCacheValid, settings proxySettings) proxySettings {
-	settings.ProxyCache.Valid = &http.ProxyCacheValid{}
-	if valid.Codes != nil {
-		settings.ProxyCache.Valid.Codes = valid.Codes
-	}
-	if valid.Time != nil {
-		settings.ProxyCache.Valid.Time = (*string)(valid.Time)
+func getCacheValidSettings(valid []ngfAPI.ProxyCacheValid, settings proxySettings) proxySettings {
+	settings.ProxyCache.Valid = make([]http.ProxyCacheValid, 0, len(valid))
+	for _, entry := range valid {
+		cacheValid := http.ProxyCacheValid{}
+		if entry.Codes != nil {
+			cacheValid.Codes = entry.Codes
+		}
+		if entry.Time != nil {
+			cacheValid.Time = (*string)(entry.Time)
+		}
+		settings.ProxyCache.Valid = append(settings.ProxyCache.Valid, cacheValid)
 	}
 
 	return settings

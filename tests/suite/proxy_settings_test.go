@@ -768,6 +768,11 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 							File:      fmt.Sprintf("%s_caching-proxy-settings.conf", filePrefix),
 						},
 						{
+							Directive: "proxy_cache_valid",
+							Value:     "404 20m",
+							File:      fmt.Sprintf("%s_caching-proxy-settings.conf", filePrefix),
+						},
+						{
 							Directive: "proxy_cache_key",
 							Value:     "$scheme$host$request_uri$request_method",
 							File:      fmt.Sprintf("%s_caching-proxy-settings.conf", filePrefix),

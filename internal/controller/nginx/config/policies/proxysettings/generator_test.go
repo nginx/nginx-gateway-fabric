@@ -179,10 +179,10 @@ func TestGenerate(t *testing.T) {
 				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 					Caching: &ngfAPIv1alpha1.ProxyCache{
 						Enable: helpers.GetPointer(true),
-						Valid: &ngfAPIv1alpha1.ProxyCacheValid{
+						Valid: []ngfAPIv1alpha1.ProxyCacheValid{{
 							Codes: []intstr.IntOrString{intstr.FromInt(200), intstr.FromString("any")},
 							Time:  helpers.GetPointer[ngfAPIv1alpha1.Duration]("10s"),
-						},
+						}},
 						Key:              helpers.GetPointer("$scheme$proxy_host$request_uri"),
 						UseStale:         []ngfAPIv1alpha1.UseStale{ngfAPIv1alpha1.UseStaleError, ngfAPIv1alpha1.UseStaleTimeout},
 						Revalidate:       helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheRevalidateOn),

@@ -10,7 +10,7 @@ spec:
   caching:
     enable: true
     valid:
-      codes: ["any"]
+    - codes: ["any"]
       time: "10m"
 ---
 apiVersion: gateway.nginx.org/v1alpha1

@@ -232,10 +232,10 @@ func TestValidator_Validate(t *testing.T) {
 			policy: createModifiedPolicy(func(p *ngfAPI.ProxySettingsPolicy) *ngfAPI.ProxySettingsPolicy {
 				p.Spec.Caching = &ngfAPI.ProxyCache{
 					Enable: helpers.GetPointer(true),
-					Valid: &ngfAPI.ProxyCacheValid{
+					Valid: []ngfAPI.ProxyCacheValid{{
 						Codes: []intstr.IntOrString{intstr.FromInt(200), intstr.FromString("any")},
 						Time:  helpers.GetPointer[ngfAPI.Duration]("10s"),
-					},
+					}},
 					Key:              helpers.GetPointer("$scheme$proxy_host$request_uri"),
 					UseStale:         []ngfAPI.UseStale{ngfAPI.UseStaleError, ngfAPI.UseStaleTimeout},
 					Revalidate:       helpers.GetPointer(ngfAPI.ProxyCacheRevalidateOn),
@@ -264,17 +264,36 @@ func TestValidator_Validate(t *testing.T) {
 			name: "invalid caching response code",
 			policy: createModifiedPolicy(func(p *ngfAPI.ProxySettingsPolicy) *ngfAPI.ProxySettingsPolicy {
 				p.Spec.Caching = &ngfAPI.ProxyCache{
-					Valid: &ngfAPI.ProxyCacheValid{
+					Valid: []ngfAPI.ProxyCacheValid{{
 						Codes: []intstr.IntOrString{intstr.FromInt(99)},
-					},
+					}},
 				}
 				return p
 			}),
 			expConditions: []conditions.Condition{
-				conditions.NewPolicyInvalid("spec.caching.valid.codes: Invalid value: [99]: must be a 3-digit HTTP " +
+				conditions.NewPolicyInvalid("spec.caching.valid[0].codes: Invalid value: [99]: must be a 3-digit HTTP " +
 					"status code between 100 and 599 or \"any\" (e.g. '200',  or '404',  or '503',  or 'any', regex " +
 					"used for validation is '^(?:[1-5][0-9]{2}|any)$')"),
 			},
+		},
+		{
+			name: "multiple valid caching entries",
+			policy: createModifiedPolicy(func(p *ngfAPI.ProxySettingsPolicy) *ngfAPI.ProxySettingsPolicy {
+				p.Spec.Caching = &ngfAPI.ProxyCache{
+					Valid: []ngfAPI.ProxyCacheValid{
+						{
+							Codes: []intstr.IntOrString{intstr.FromInt(200)},
+							Time:  helpers.GetPointer[ngfAPI.Duration]("10s"),
+						},
+						{
+							Codes: []intstr.IntOrString{intstr.FromInt(404)},
+							Time:  helpers.GetPointer[ngfAPI.Duration]("30s"),
+						},
+					},
+				}
+				return p
+			}),
+			expConditions: nil,
 		},
 		{
 			name: "invalid caching key",
@@ -741,20 +760,20 @@ func TestValidator_Conflicts(t *testing.T) {
 		{
 			name: "caching valid codes conflicts",
 			polA: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Valid: &ngfAPI.ProxyCacheValid{Codes: []intstr.IntOrString{intstr.FromInt(200)}},
+				Valid: []ngfAPI.ProxyCacheValid{{Codes: []intstr.IntOrString{intstr.FromInt(200)}}},
 			}}},
 			polB: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Valid: &ngfAPI.ProxyCacheValid{Codes: []intstr.IntOrString{intstr.FromInt(404)}},
+				Valid: []ngfAPI.ProxyCacheValid{{Codes: []intstr.IntOrString{intstr.FromInt(404)}}},
 			}}},
 			conflicts: true,
 		},
 		{
 			name: "caching valid time conflicts",
 			polA: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Valid: &ngfAPI.ProxyCacheValid{Time: helpers.GetPointer[ngfAPI.Duration]("30s")},
+				Valid: []ngfAPI.ProxyCacheValid{{Time: helpers.GetPointer[ngfAPI.Duration]("30s")}},
 			}}},
 			polB: &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: &ngfAPI.ProxyCache{
-				Valid: &ngfAPI.ProxyCacheValid{Time: helpers.GetPointer[ngfAPI.Duration]("60s")},
+				Valid: []ngfAPI.ProxyCacheValid{{Time: helpers.GetPointer[ngfAPI.Duration]("60s")}},
 			}}},
 			conflicts: true,
 		},

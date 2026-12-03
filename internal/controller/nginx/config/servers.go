@@ -14,7 +14,6 @@ import (
 	"github.com/dlclark/regexp2/v2"
 	inference "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 
-	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	ngfConfig "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/config"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
@@ -1244,11 +1243,7 @@ func updateLocation(
 	location = updateLocationMirrorRoute(location, pathRule.Path, grpc)
 	location.Includes = append(location.Includes, createIncludesFromLocationSnippetsFilters(filters.SnippetsFilters)...)
 	location = updateLocationAuthenticationFilter(location, filters.AuthenticationFilter)
-	location = updateLocationExternalAuthFilter(
-		location,
-		filters.ExternalAuthFilter,
-		cacheAuthRequestsEnabled(pathRule.Policies),
-	)
+	location = updateLocationExternalAuthFilter(location, filters.ExternalAuthFilter)
 	location = updateLocationCORSFilter(location, filters.CORSFilter, serverID, pathRuleIndex, matchRuleIndex)
 	location = updateLocationGuardrails(location, matchRule.Guardrails)
 
@@ -1472,7 +1467,6 @@ func getAuthOIDCLocationConfig(oidcAuthFilter *dataplane.AuthOIDC) *http.AuthOID
 func updateLocationExternalAuthFilter(
 	location http.Location,
 	f *dataplane.HTTPExternalAuthFilter,
-	cacheAuthRequests bool,
 ) http.Location {
 	if f == nil {
 		return location
@@ -1485,28 +1479,11 @@ func updateLocationExternalAuthFilter(
 		AllowedResponseHeaders: f.AllowedResponseHeaders,
 		ForwardBody:            f.ForwardBody,
 		ProxySSLVerify:         createProxySSLVerify(f.VerifyTLS),
-		CacheAuthRequests:      cacheAuthRequests,
 	}
 	if f.MaxBodySize > 0 {
 		location.ClientMaxBodySize = f.MaxBodySize
 	}
 	return location
-}
-
-// cacheAuthRequestsEnabled reports whether any ProxySettingsPolicy attached to the rule opts in to
-// caching external auth (auth_request) subrequest responses via caching.cacheAuthRequests. It is
-// disabled by default; a policy must explicitly set the flag to true to enable it.
-func cacheAuthRequestsEnabled(pols []policies.Policy) bool {
-	for _, pol := range pols {
-		psp, ok := pol.(*ngfAPIv1alpha1.ProxySettingsPolicy)
-		if !ok || psp.Spec.Caching == nil {
-			continue
-		}
-		if psp.Spec.Caching.CacheAuthRequests != nil && *psp.Spec.Caching.CacheAuthRequests {
-			return true
-		}
-	}
-	return false
 }
 
 // extractExternalAuthInternalLocations extracts unique internal auth_request locations from a list of locations.
@@ -1552,7 +1529,6 @@ func extractExternalAuthInternalLocations(locations []http.Location) []http.Loca
 			ProxySSLVerify:          ar.ProxySSLVerify,
 			ProxyPassRequestBody:    proxyPassBody,
 			ProxyPassRequestHeaders: proxyPassRequestHeadersOff,
-			CacheAuthRequests:       ar.CacheAuthRequests,
 		}
 		result = append(result, authLoc)
 	}

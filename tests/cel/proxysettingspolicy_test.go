@@ -487,7 +487,7 @@ func TestProxySettingsPolicy_ContentCaching(t *testing.T) {
 			name: "codes is set, time is also set, no error expected",
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				Caching: &ngfAPIv1alpha1.ProxyCache{
-					Valid: &ngfAPIv1alpha1.ProxyCacheValid{
+					Valid: []ngfAPIv1alpha1.ProxyCacheValid{{
 						Codes: []intstr.IntOrString{
 							intstr.FromInt(400),
 							intstr.FromString("300"),
@@ -496,7 +496,7 @@ func TestProxySettingsPolicy_ContentCaching(t *testing.T) {
 							value := ngfAPIv1alpha1.Duration("30s")
 							return &value
 						}(),
-					},
+					}},
 				},
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -510,10 +510,12 @@ func TestProxySettingsPolicy_ContentCaching(t *testing.T) {
 			name: "codes is set, time is not set, error expected",
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				Caching: &ngfAPIv1alpha1.ProxyCache{
-					Valid: &ngfAPIv1alpha1.ProxyCacheValid{
-						Codes: []intstr.IntOrString{
-							intstr.FromInt(400),
-							intstr.FromString("300"),
+					Valid: []ngfAPIv1alpha1.ProxyCacheValid{
+						{
+							Codes: []intstr.IntOrString{
+								intstr.FromInt(400),
+								intstr.FromString("300"),
+							},
 						},
 					},
 				},

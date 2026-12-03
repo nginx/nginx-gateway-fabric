@@ -10,8 +10,10 @@ spec:
   caching:
     enable: true
     valid:
-      codes: ["any"]
+    - codes: ["any"]
       time: "10m"
+    - codes: [404]
+      time: "20m"
     key: "$scheme$host$request_uri$request_method"
     useStale: ["error", "timeout", "updating", "http_500"]
     revalidate: "on"

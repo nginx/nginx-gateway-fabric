@@ -128,10 +128,6 @@ type Location struct {
 	ClientMaxBodySize int32
 	// GRPC indicates if this location proxies gRPC traffic.
 	GRPC bool
-	// CacheAuthRequests, when true on an internal-auxiliary external-auth location, permits caching of
-	// auth_request subrequest responses. It is opt-in and off by default: auxiliary auth locations emit
-	// `proxy_cache off;` unless this is set, so authentication responses are not cached for security reasons.
-	CacheAuthRequests bool
 }
 
 // AuthOIDC holds the OIDC authentication configuration for a location.
@@ -159,9 +155,6 @@ type AuthExternalRequest struct {
 	AllowedResponseHeaders []string
 	// ForwardBody, if true, enables proxy_pass_request_body in the internal location.
 	ForwardBody bool
-	// CacheAuthRequests, if true, allows the auth subrequest internal location to be cached. It is opt-in
-	// via the ProxySettingsPolicy caching configuration; by default auth subrequests are not cached.
-	CacheAuthRequests bool
 }
 
 // Header defines an HTTP header to be passed to the proxied server.
@@ -293,7 +286,7 @@ type ProxyTimeout struct {
 // ProxyCache holds the caching settings for an upstream.
 type ProxyCache struct {
 	Lock             *ProxyCacheLock
-	Valid            *ProxyCacheValid
+	Valid            []ProxyCacheValid
 	Key              *string
 	MinUses          *int32
 	Conditions       *ProxyCacheConditions

@@ -1982,11 +1982,6 @@ func (in *ProxyCache) DeepCopyInto(out *ProxyCache) {
 		*out = new(bool)
 		**out = **in
 	}
-	if in.Valid != nil {
-		in, out := &in.Valid, &out.Valid
-		*out = new(ProxyCacheValid)
-		(*in).DeepCopyInto(*out)
-	}
 	if in.Key != nil {
 		in, out := &in.Key, &out.Key
 		*out = new(string)
@@ -2012,11 +2007,6 @@ func (in *ProxyCache) DeepCopyInto(out *ProxyCache) {
 		*out = new(int32)
 		**out = **in
 	}
-	if in.CacheAuthRequests != nil {
-		in, out := &in.CacheAuthRequests, &out.CacheAuthRequests
-		*out = new(bool)
-		**out = **in
-	}
 	if in.Methods != nil {
 		in, out := &in.Methods, &out.Methods
 		*out = make([]string, len(*in))
@@ -2031,6 +2021,13 @@ func (in *ProxyCache) DeepCopyInto(out *ProxyCache) {
 		in, out := &in.Conditions, &out.Conditions
 		*out = new(ProxyCacheConditions)
 		(*in).DeepCopyInto(*out)
+	}
+	if in.Valid != nil {
+		in, out := &in.Valid, &out.Valid
+		*out = make([]ProxyCacheValid, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
 	}
 	if in.IgnoreHeaders != nil {
 		in, out := &in.IgnoreHeaders, &out.IgnoreHeaders
