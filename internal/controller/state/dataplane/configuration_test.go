@@ -3491,7 +3491,7 @@ func TestBuildServers_WildcardListenerWithWildcardRoute(t *testing.T) {
 
 	hpr := newHostPathRules()
 	hpr.upsertListener(listener, gateway, nil, nil, nil)
-	servers := hpr.buildServers()
+	servers := hpr.buildServers(gateway)
 
 	// The wildcard route's server must be the only one with the wildcard hostname, since NGINX only uses the first
 	// of two servers with the same regex server_name.
@@ -3571,7 +3571,7 @@ func TestBuildServers_RouteHostnameMatchesListenerWithoutRoutes(t *testing.T) {
 	hpr := newHostPathRules()
 	hpr.upsertListener(wildcardListener, gateway, nil, nil, nil)
 	hpr.upsertListener(fooListener, gateway, nil, nil, nil)
-	servers := hpr.buildServers()
+	servers := hpr.buildServers(gateway)
 
 	serversPerHostname := make(map[string][]VirtualServer)
 	for _, server := range servers {
