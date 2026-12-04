@@ -73,7 +73,7 @@ repos:
         args: [--update-only, --title, "## Table of Contents"]
 
   - repo: https://github.com/norwoodj/helm-docs
-    rev: v1.14.2
+    rev: v1.15.1
     hooks:
       - id: helm-docs-built
         args:
