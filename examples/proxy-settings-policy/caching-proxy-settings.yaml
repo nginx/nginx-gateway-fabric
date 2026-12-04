@@ -17,7 +17,7 @@ spec:
     revalidate: "on"
     backgroundUpdate: "on"
     minUses: 3
-    methods: ["GET", "HEAD", "POST"]
+    methods: ["GET", "HEAD"]
     lock:
       enable: "on"
       timeout: "5s"

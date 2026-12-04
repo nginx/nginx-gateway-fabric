@@ -404,21 +404,19 @@ func geoBlockFile(psp *ngfAPI.ProxySettingsPolicy) policies.File {
 // cachePurgeVarName returns the NGINX variable name referenced by proxy_cache_purge, which is only
 // set when the request method is PURGE and the client is in the allowlist.
 func cachePurgeVarName(psp *ngfAPI.ProxySettingsPolicy) string {
-	return fmt.Sprintf("$nginx_gateway_cache_purge_%s_%s",
-		cachePurgeVarSegment(psp.Namespace),
-		cachePurgeVarSegment(psp.Name),
-	)
+	return strings.Join([]string{
+		"$nginx_gateway_cache_purge",
+		fmt.Sprintf("%x", psp.Namespace),
+		fmt.Sprintf("%x", psp.Name),
+	}, "_")
 }
 
 // cachePurgeAllowVarName returns the NGINX variable name set when the client's address is in the
 // policy's cache purge allowlist.
 func cachePurgeAllowVarName(psp *ngfAPI.ProxySettingsPolicy) string {
-	return fmt.Sprintf("$nginx_gateway_cache_purge_allow_%s_%s",
-		cachePurgeVarSegment(psp.Namespace),
-		cachePurgeVarSegment(psp.Name),
-	)
-}
-
-func cachePurgeVarSegment(s string) string {
-	return helpers.SanitizeNginxVar(strings.NewReplacer("-", "_H", ".", "_D").Replace(s))
+	return strings.Join([]string{
+		"$nginx_gateway_cache_allow",
+		fmt.Sprintf("%x", psp.Namespace),
+		fmt.Sprintf("%x", psp.Name),
+	}, "_")
 }

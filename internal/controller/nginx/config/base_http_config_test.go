@@ -1862,7 +1862,7 @@ func TestExecuteBaseHttp_Cache(t *testing.T) {
 				},
 			},
 			expSubStrings: []string{
-				`proxy_cache_key "$scheme://$host$request_uri";`,
+				`proxy_cache_key "$scheme://$host|$proxy_host|$request_uri";`,
 			},
 		},
 		{

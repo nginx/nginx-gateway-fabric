@@ -76,7 +76,7 @@ const (
 	InternalPSPAnnotationValue = "true"
 	// DefaultProxyCacheKey is the proxy_cache_key used when caching is enabled but no Gateway-level
 	// ProxySettingsPolicy sets a key.
-	DefaultProxyCacheKey = "$scheme://$host$request_uri"
+	DefaultProxyCacheKey = "$scheme://$host|$proxy_host|$request_uri"
 )
 
 var (

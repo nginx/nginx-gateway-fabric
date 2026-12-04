@@ -183,8 +183,10 @@ func TestGenerate(t *testing.T) {
 							Codes: []intstr.IntOrString{intstr.FromInt(200), intstr.FromString("any")},
 							Time:  helpers.GetPointer[ngfAPIv1alpha1.Duration]("10s"),
 						}},
-						Key:              helpers.GetPointer("$scheme$proxy_host$request_uri"),
-						UseStale:         []ngfAPIv1alpha1.UseStale{ngfAPIv1alpha1.UseStaleError, ngfAPIv1alpha1.UseStaleTimeout},
+						Key: helpers.GetPointer("$scheme$proxy_host$request_uri"),
+						UseStale: []ngfAPIv1alpha1.UseStale{
+							ngfAPIv1alpha1.UseStaleError, ngfAPIv1alpha1.UseStaleTimeout,
+						},
 						Revalidate:       helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheRevalidateOn),
 						BackgroundUpdate: helpers.GetPointer(ngfAPIv1alpha1.ProxyCacheBackgroundUpdateOn),
 						MinUses:          helpers.GetPointer(int32(2)),
@@ -380,14 +382,60 @@ func TestGenerateCachePurgeAllowDistinctNames(t *testing.T) {
 	}
 
 	g.Expect(contents).To(HaveLen(2))
-	g.Expect(contents).To(ContainElement(ContainSubstring("geo $nginx_gateway_cache_purge_allow_test_Hns_foo_Hbar {")))
-	g.Expect(contents).To(ContainElement(ContainSubstring("geo $nginx_gateway_cache_purge_allow_test_Hns_foo_Dbar {")))
+	g.Expect(contents).To(ContainElement(ContainSubstring(
+		"geo $nginx_gateway_cache_allow_746573742d6e73_666f6f2d626172 {",
+	)))
+	g.Expect(contents).To(ContainElement(ContainSubstring(
+		"geo $nginx_gateway_cache_allow_746573742d6e73_666f6f2e626172 {",
+	)))
 	g.Expect(contents).To(ContainElement(
-		ContainSubstring("map $request_method $nginx_gateway_cache_purge_test_Hns_foo_Hbar {"),
+		ContainSubstring("map $request_method $nginx_gateway_cache_purge_746573742d6e73_666f6f2d626172 {"),
 	))
 	g.Expect(contents).To(ContainElement(
-		ContainSubstring("map $request_method $nginx_gateway_cache_purge_test_Hns_foo_Dbar {"),
+		ContainSubstring("map $request_method $nginx_gateway_cache_purge_746573742d6e73_666f6f2e626172 {"),
 	))
+}
+
+func TestGenerateCachePurgeVariableNamesAvoidCollisions(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	policiesToGenerate := []*ngfAPIv1alpha1.ProxySettingsPolicy{}
+	for _, policyID := range []struct{ namespace, name string }{
+		{namespace: "a", name: "hb-hc"},
+		{namespace: "a-b", name: "hhc"},
+		{namespace: "allow-x", name: "policy"},
+		{namespace: "hx", name: "policy"},
+	} {
+		policy := cachePurgePolicy([]string{"10.0.0.0/8"})
+		policy.Namespace = policyID.namespace
+		policy.Name = policyID.name
+		policiesToGenerate = append(policiesToGenerate, policy)
+	}
+
+	files := proxysettings.NewGenerator(true).GenerateForHTTP([]policies.Policy{
+		policiesToGenerate[0], policiesToGenerate[1], policiesToGenerate[2], policiesToGenerate[3],
+	})
+	var contents []string
+	for _, file := range files {
+		if strings.HasSuffix(file.Name, "_cache_purge_geo.conf") {
+			contents = append(contents, string(file.Content))
+		}
+	}
+
+	generated := strings.Join(contents, "\n")
+	for _, variable := range []string{
+		"$nginx_gateway_cache_purge_61_68622d6863",
+		"$nginx_gateway_cache_purge_612d62_686863",
+		"$nginx_gateway_cache_allow_61_68622d6863",
+		"$nginx_gateway_cache_allow_612d62_686863",
+		"$nginx_gateway_cache_purge_616c6c6f772d78_706f6c696379",
+		"$nginx_gateway_cache_allow_616c6c6f772d78_706f6c696379",
+		"$nginx_gateway_cache_purge_6878_706f6c696379",
+		"$nginx_gateway_cache_allow_6878_706f6c696379",
+	} {
+		g.Expect(generated).To(ContainSubstring(variable))
+	}
 }
 
 func TestGenerateForHTTPShadowOnlyGeneratesCachePurgeGeoBlock(t *testing.T) {
@@ -500,14 +548,14 @@ func TestGenerateCachePurgeAllow(t *testing.T) {
 			plus:  true,
 			allow: []string{"10.0.0.0/8", "203.0.113.5"},
 			expGeoStrings: []string{
-				"geo $nginx_gateway_cache_purge_allow_test_Hns_test_Hpsp {",
+				"geo $nginx_gateway_cache_allow_746573742d6e73_746573742d707370 {",
 				"default 0;",
 				"10.0.0.0/8 1;",
 				"203.0.113.5 1;",
-				"map $request_method $nginx_gateway_cache_purge_test_Hns_test_Hpsp {",
-				"PURGE   $nginx_gateway_cache_purge_allow_test_Hns_test_Hpsp;",
+				"map $request_method $nginx_gateway_cache_purge_746573742d6e73_746573742d707370 {",
+				"PURGE   $nginx_gateway_cache_allow_746573742d6e73_746573742d707370;",
 			},
-			expLocationStrings: []string{"proxy_cache_purge $nginx_gateway_cache_purge_test_Hns_test_Hpsp;"},
+			expLocationStrings: []string{"proxy_cache_purge $nginx_gateway_cache_purge_746573742d6e73_746573742d707370;"},
 			notLocationStrings: []string{"10.0.0.0/8"},
 		},
 		{

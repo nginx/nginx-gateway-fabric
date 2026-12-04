@@ -182,7 +182,7 @@ server {
     location {{ $l.Path }} {
         {{ if contains $l.Type "internal" -}}
         internal;
-        {{- if eq $l.Type "internal-auxiliary" }}
+        {{- if or (eq $l.Type "internal-auxiliary") (isMirrorPath $l.Path) }}
         proxy_cache off;
         {{- end }}
         {{ end }}

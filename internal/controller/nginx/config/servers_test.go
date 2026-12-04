@@ -9991,6 +9991,11 @@ func TestExecuteServers_InternalLocationCaching(t *testing.T) {
 						Type:      http.AuxiliaryInternalLocationType,
 						ProxyPass: "http://ext-auth",
 					},
+					{ //nolint:gosec // path is an NGINX location, not a credential
+						Path:      "/_ngf-internal-mirror-route0",
+						Type:      http.InternalLocationType,
+						ProxyPass: "http://mirror",
+					},
 				},
 			},
 		},
@@ -10006,6 +10011,10 @@ func TestExecuteServers_InternalLocationCaching(t *testing.T) {
 	auxLoc := locationBlock(rendered, "/_ngf-internal-ext-auth-default_route_rule0")
 	g.Expect(auxLoc).To(ContainSubstring("internal;"))
 	g.Expect(auxLoc).To(ContainSubstring("proxy_cache off;"))
+
+	mirrorLoc := locationBlock(rendered, "/_ngf-internal-mirror-route0")
+	g.Expect(mirrorLoc).To(ContainSubstring("internal;"))
+	g.Expect(mirrorLoc).To(ContainSubstring("proxy_cache off;"))
 }
 
 // locationBlock returns the rendered text of the location block for the given path, up to the next
