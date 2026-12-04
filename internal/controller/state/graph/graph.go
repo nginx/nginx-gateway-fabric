@@ -412,6 +412,10 @@ func (g *Graph) gatewayAPIResourceExist(ref gatewayv1.LocalPolicyTargetReference
 		_, exists := g.Routes[routeKeyForKind(kind, refNsName)]
 		return exists
 
+	case kinds.ListenerSet:
+		_, found := listenerSetExistsOnAnyGateway(refNsName, g.Gateways)
+		return found
+
 	default:
 		return false
 	}
@@ -603,7 +607,7 @@ func BuildGraph(
 	addGatewaysForBackendTLSPolicies(processedBackendTLSPolicies, referencedServices, controllerName, gws, logger)
 
 	// add status conditions to each targetRef based on the policies that affect them.
-	addPolicyAffectedStatusToTargetRefs(processedPolicies, routes, gws)
+	addPolicyAffectedStatusToTargetRefs(processedPolicies, routes, gws, listenerSets)
 
 	setPlusSecretContent(state.Secrets, plusSecrets)
 
