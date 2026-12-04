@@ -1338,7 +1338,10 @@ func getRoutableAddresses(svc *v1.Service, specAddresses []gatewayv1.GatewaySpec
 	var addresses, hostnames []string
 
 	for _, addr := range specAddresses {
-		if addr.Type != nil && *addr.Type == gatewayv1.IPAddressType {
+		// Skip empty values: per the Gateway API spec, implementations SHOULD automatically
+		// assign an address matching the requested type (GatewayAddressEmpty feature).
+		// The service IP collection below will fill in the appropriate address.
+		if addr.Type != nil && *addr.Type == gatewayv1.IPAddressType && addr.Value != "" {
 			if _, ok := addrSeen[addr.Value]; !ok {
 				addrSeen[addr.Value] = struct{}{}
 				addresses = append(addresses, addr.Value)
