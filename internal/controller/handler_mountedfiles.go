@@ -172,7 +172,7 @@ func (h *eventHandlerImpl) resolveVolumeKeys(
 // A NotFound is expected when the backing object lives outside the control plane's watched
 // namespaces, so it is logged at a lower verbosity.
 func logFailedVolumeResolution(logger logr.Logger, err error, kind string, key types.NamespacedName) {
-	msg := "Unable to resolve mounted file names for volume; falling back to agent-reported files"
+	const msg = "Unable to resolve mounted file names for volume; falling back to agent-reported files"
 	if apierrors.IsNotFound(err) {
 		logger.V(1).Info(msg, "kind", kind, "object", key.String())
 		return
