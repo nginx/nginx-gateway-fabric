@@ -687,16 +687,16 @@ func buildGlobalSettings(gw *Gateway) *policies.GlobalSettings {
 
 // validateAndAttachToListeners validates global settings and, if valid, records the ancestor
 // and attaches the policy to each listener in the provided slice.
-// When overrides is true, any existing policy of the same GVK is removed from each listener before
-// attaching: this implements listener-specific precedence over a broader scoped policy of the same type,
-// consistent with how mergeGatewayAndListenerPolicies handles Gateway→Listener precedence.
+// When listenerSectionName is non-nil, the incoming policy is listener-specific: any existing
+// same-GVK policy that is ListenerSet-wide is removed before attaching, consistent with how
+// mergeGatewayAndListenerPolicies handles Gateway→Listener precedence.
 func validateAndAttachToListeners(
 	policy *Policy,
 	ancestor PolicyAncestor,
 	gw *Gateway,
 	validator validation.PolicyValidator,
 	listeners []*Listener,
-	overrides bool,
+	listenerSectionName *v1.SectionName,
 ) {
 	if conds := validator.ValidateGlobalSettings(policy.Source, buildGlobalSettings(gw)); len(conds) > 0 {
 		ancestor.Conditions = conds
@@ -706,11 +706,32 @@ func validateAndAttachToListeners(
 
 	policy.Ancestors = append(policy.Ancestors, ancestor)
 	for _, l := range listeners {
-		if overrides && len(l.Policies) > 0 {
+		if len(l.Policies) > 0 && policy.Valid {
 			gvk := policy.Source.GetObjectKind().GroupVersionKind()
-			l.Policies = slices.DeleteFunc(l.Policies, func(p *Policy) bool {
-				return p.Source.GetObjectKind().GroupVersionKind() == gvk
-			})
+			if listenerSectionName != nil {
+				// Incoming policy is listener-specific: displace any existing ListenerSet-wide
+				// policy of the same GVK so both do not render duplicate NGINX directives.
+				l.Policies = slices.DeleteFunc(l.Policies, func(p *Policy) bool {
+					return p.Source.GetObjectKind().GroupVersionKind() == gvk &&
+						slices.ContainsFunc(p.TargetRefs, func(ref PolicyTargetRef) bool {
+							return ref.Kind == kinds.ListenerSet
+						}) &&
+						!slices.ContainsFunc(p.TargetRefs, func(ref PolicyTargetRef) bool {
+							return ref.SectionName != nil
+						})
+				})
+			} else if slices.ContainsFunc(l.Policies, func(p *Policy) bool {
+				// Incoming policy is ListenerSet-wide: skip this listener if a valid
+				// listener-specific policy of the same GVK is already attached, the
+				// specific policy takes precedence regardless of attachment order.
+				return p.Valid &&
+					p.Source.GetObjectKind().GroupVersionKind() == gvk &&
+					slices.ContainsFunc(p.TargetRefs, func(ref PolicyTargetRef) bool {
+						return ref.SectionName != nil
+					})
+			}) {
+				continue
+			}
 		}
 		l.Policies = append(l.Policies, policy)
 	}
@@ -782,7 +803,7 @@ func attachPolicyToListener(
 		return
 	}
 
-	validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, false)
+	validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, nil)
 }
 
 // attachPolicyToListenerSet attaches a policy to a ListenerSet, optionally targeting a specific Listener
@@ -859,14 +880,14 @@ func attachPolicyToListenerSet(
 			return
 		}
 
-		// overrides=true: a listener-specific policy takes precedence over any existing
+		// Pass the SectionName so validateAndAttachToListeners can displace any existing
 		// ListenerSet-wide policy of the same GVK on this listener.
-		validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, true)
+		validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, ref.SectionName)
 		return
 	}
 
-	// No SectionName — attach to all listeners on the ListenerSet
-	validateAndAttachToListeners(policy, ancestor, gw, validator, ls.Listeners, false)
+	// No SectionName: attach to all listeners on the ListenerSet; no displacement.
+	validateAndAttachToListeners(policy, ancestor, gw, validator, ls.Listeners, nil)
 }
 
 func propagateSnippetsPolicyToRoutes(

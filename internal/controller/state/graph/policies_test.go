@@ -860,6 +860,7 @@ func TestAttachPolicyToListener(t *testing.T) {
 				},
 			},
 			InvalidForGateways: map[types.NamespacedName]struct{}{},
+			Valid:              true,
 		}
 	}
 
@@ -1222,6 +1223,7 @@ func TestAttachPolicyToListenerSet(t *testing.T) {
 				},
 			},
 			InvalidForGateways: map[types.NamespacedName]struct{}{},
+			Valid:              true,
 		}
 	}
 
@@ -1508,6 +1510,7 @@ func TestAttachPolicyToListenerSet_SameNameAsGatewayListener(t *testing.T) {
 			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &sharedName},
 		},
 		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
 	}
 
 	attachPolicyToListenerSet(
@@ -1548,13 +1551,17 @@ func TestAttachPolicyToListenerSet_ListenerSpecificOverridesWide(t *testing.T) {
 		}
 	}
 
-	// ListenerSet-wide policy already attached to the listener.
+	// ListenerSet-wide policy (SectionName nil) already attached to the listener.
 	lsWidePolicy := &Policy{
 		Source: &policiesfakes.PolicyMock{
 			GetObjectKindFunc:   makeObjKind,
 			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
 		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
 		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
 	}
 
 	listener := &Listener{
@@ -1580,7 +1587,7 @@ func TestAttachPolicyToListenerSet_ListenerSpecificOverridesWide(t *testing.T) {
 		},
 	}
 
-	// Listener-specific policy with same GVK — should displace the ListenerSet-wide one.
+	// Listener-specific policy with same GVK and Valid: true — should displace the wide one.
 	specificPolicy := &Policy{
 		Source: &policiesfakes.PolicyMock{
 			GetObjectKindFunc:   makeObjKind,
@@ -1590,6 +1597,7 @@ func TestAttachPolicyToListenerSet_ListenerSpecificOverridesWide(t *testing.T) {
 			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
 		},
 		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
 	}
 
 	attachPolicyToListenerSet(
@@ -1605,6 +1613,353 @@ func TestAttachPolicyToListenerSet_ListenerSpecificOverridesWide(t *testing.T) {
 		"ListenerSet-wide policy must be replaced by the listener-specific policy")
 	g.Expect(listener.Policies[0]).To(BeIdenticalTo(specificPolicy),
 		"the surviving policy must be the listener-specific one")
+}
+
+// TestAttachPolicyToListenerSet_ConflictedPolicyDoesNotDisplaceValid verifies that a conflicted
+// (Valid=false) listener-specific policy does not evict an already-attached valid ListenerSet-wide
+// policy.
+func TestAttachPolicyToListenerSet_ConflictedPolicyDoesNotDisplaceValid(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	// Valid ListenerSet-wide policy (SectionName nil) pre-attached to the listener.
+	validWidePolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listener := &Listener{
+		Name:     string(listenerName),
+		Valid:    true,
+		Policies: []*Policy{validWidePolicy},
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	// Conflicted listener-specific policy (Valid=false, marked by markConflictedPolicies).
+	conflictedPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              false, // marked invalid by conflict detection
+	}
+
+	attachPolicyToListenerSet(
+		conflictedPolicy,
+		conflictedPolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listener.Policies).To(HaveLen(1),
+		"conflicted (Valid=false) policy must not be appended to the listener — only the valid wide policy remains")
+	g.Expect(listener.Policies[0]).To(BeIdenticalTo(validWidePolicy),
+		"the valid wide policy must not have been displaced")
+}
+
+// TestAttachPolicyToListenerSet_DisjointListenerSpecificPoliciesCoexist verifies that two valid
+// listener-specific policies of the same GVK but with disjoint settings (e.g. body.maxSize and
+// keepAlive.requests) both survive on the listener. Displacement must only target ListenerSet-wide
+// policies, never other listener-specific ones.
+func TestAttachPolicyToListenerSet_DisjointListenerSpecificPoliciesCoexist(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	// First listener-specific policy already on the listener (e.g. sets body.maxSize).
+	firstSpecificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listener := &Listener{
+		Name:     string(listenerName),
+		Valid:    true,
+		Policies: []*Policy{firstSpecificPolicy},
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	// Second listener-specific policy, same GVK, same listener, disjoint settings (e.g. keepAlive.requests).
+	secondSpecificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		secondSpecificPolicy,
+		secondSpecificPolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listener.Policies).To(HaveLen(2),
+		"both listener-specific policies must coexist — displacement only targets ListenerSet-wide policies")
+	g.Expect(listener.Policies[0]).To(BeIdenticalTo(firstSpecificPolicy),
+		"first listener-specific policy must not have been displaced by the second")
+}
+
+// TestAttachPolicyToListenerSet_WideAfterSpecificIsSkipped verifies that when a ListenerSet-wide
+// policy attaches after a listener-specific policy of the same GVK is already on the listener,
+// the wide policy is skipped for that listener — making precedence independent of attachment order.
+// Without this, map iteration could attach the wide policy after the specific one, causing both
+// to render and NGINX to reject the duplicate directive.
+func TestAttachPolicyToListenerSet_WideAfterSpecificIsSkipped(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	// Listener-specific policy already attached to the listener.
+	specificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listener := &Listener{
+		Name:     string(listenerName),
+		Valid:    true,
+		Policies: []*Policy{specificPolicy},
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	// ListenerSet-wide policy (no SectionName) attaches after the specific one.
+	widePolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		widePolicy,
+		widePolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listener.Policies).To(HaveLen(1),
+		"wide policy must be skipped for listeners that already have a valid same-GVK listener-specific policy")
+	g.Expect(listener.Policies[0]).To(BeIdenticalTo(specificPolicy),
+		"the listener-specific policy must remain as the sole policy on this listener")
+}
+
+// TestAttachPolicyToListenerSet_WidePolicyPartialAttachMixedListeners covers a ListenerSet with
+// two listeners: one already has a valid listener-specific policy, the other is empty.
+// A ListenerSet-wide policy attaches — it must be skipped for the listener with a specific policy
+// but must attach to the empty listener.
+func TestAttachPolicyToListenerSet_WidePolicyPartialAttachMixedListeners(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerAName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	specificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerAName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listenerA := &Listener{Name: "listener-a", Valid: true, Policies: []*Policy{specificPolicy}}
+	listenerB := &Listener{Name: "listener-b", Valid: true}
+
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listenerA, listenerB},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	widePolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		widePolicy,
+		widePolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listenerA.Policies).To(HaveLen(1),
+		"listener-a already has a specific policy — wide policy must be skipped")
+	g.Expect(listenerA.Policies[0]).To(BeIdenticalTo(specificPolicy))
+
+	g.Expect(listenerB.Policies).To(HaveLen(1),
+		"listener-b has no specific policy — wide policy must be attached")
+	g.Expect(listenerB.Policies[0]).To(BeIdenticalTo(widePolicy))
 }
 
 func TestAttachPolicyToService(t *testing.T) {

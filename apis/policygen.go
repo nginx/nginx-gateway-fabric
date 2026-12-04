@@ -19,8 +19,8 @@ import (
 
 // Info relating to each policy.
 type PolicyData struct {
-	Name           string
-	SingleRef      bool // false if TargetRefs is used, else true as using TargetRef
+	Name            string
+	SingleRef       bool // false if TargetRefs is used, else true as using TargetRef
 	WithSectionName bool // true if TargetRef uses LocalPolicyTargetReferenceWithSectionName
 }
 
