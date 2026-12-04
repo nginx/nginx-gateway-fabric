@@ -1581,6 +1581,79 @@ var _ = Describe("getGatewayAddresses", func() {
 })
 
 var _ = Describe("getGatewayAddressesForStatus", func() {
+	It("empty spec IPAddress on a ClusterIP service uses the ClusterIP", func() {
+		// When spec.addresses contains an IPAddressType entry with no value,
+		// the implementation should automatically assign the service's ClusterIP
+		// (GatewayAddressEmpty feature).
+		specAddresses := []gatewayv1.GatewaySpecAddress{
+			{
+				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
+				Value: "", // empty — should be replaced by service IP
+			},
+		}
+
+		svc := &v1.Service{
+			Spec: v1.ServiceSpec{
+				Type:      v1.ServiceTypeClusterIP,
+				ClusterIP: "10.0.0.1",
+			},
+		}
+
+		addrs := getGatewayAddressesForStatus(svc, specAddresses)
+		Expect(addrs).To(HaveLen(1))
+		Expect(addrs[0].Value).To(Equal("10.0.0.1"))
+		Expect(*addrs[0].Type).To(Equal(gatewayv1.IPAddressType))
+	})
+
+	It("empty spec IPAddress on a LoadBalancer service uses the LoadBalancer IP", func() {
+		specAddresses := []gatewayv1.GatewaySpecAddress{
+			{
+				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
+				Value: "", // empty — should be replaced by LB IP
+			},
+		}
+
+		svc := &v1.Service{
+			Spec: v1.ServiceSpec{
+				Type: v1.ServiceTypeLoadBalancer,
+			},
+			Status: v1.ServiceStatus{
+				LoadBalancer: v1.LoadBalancerStatus{
+					Ingress: []v1.LoadBalancerIngress{
+						{IP: "34.35.36.37"},
+					},
+				},
+			},
+		}
+
+		addrs := getGatewayAddressesForStatus(svc, specAddresses)
+		Expect(addrs).To(HaveLen(1))
+		Expect(addrs[0].Value).To(Equal("34.35.36.37"))
+		Expect(*addrs[0].Type).To(Equal(gatewayv1.IPAddressType))
+	})
+
+	It("empty spec IPAddress on a LoadBalancer service with no IP yet returns no addresses", func() {
+		// Before the LB assigns an IP, the status should have no addresses rather than an empty one.
+		specAddresses := []gatewayv1.GatewaySpecAddress{
+			{
+				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
+				Value: "",
+			},
+		}
+
+		svc := &v1.Service{
+			Spec: v1.ServiceSpec{
+				Type: v1.ServiceTypeLoadBalancer,
+			},
+			Status: v1.ServiceStatus{
+				LoadBalancer: v1.LoadBalancerStatus{}, // no ingress yet
+			},
+		}
+
+		addrs := getGatewayAddressesForStatus(svc, specAddresses)
+		Expect(addrs).To(BeEmpty())
+	})
+
 	It("truncates addresses to 16 entries", func() {
 		// Build 15 spec addresses + 2 LB ingress IPs + 1 LB hostname = 18 total unique entries.
 		// The function should return only the first 16.
