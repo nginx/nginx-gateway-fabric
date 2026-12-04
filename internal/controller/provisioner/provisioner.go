@@ -880,6 +880,39 @@ func (p *NginxProvisioner) deleteObject(ctx context.Context, obj client.Object) 
 	return nil
 }
 
+// exactMatchCopies returns the ObjectMetas of generated Secret copies in a Gateway namespace whose
+// configured source name exactly equals sourceName. Used for safe cleanup when a proxy credentials
+// Secret is deleted and may also serve other roles (JWT, CA, SSL), without the HasSuffix collision
+// risk of deprovisionMatchingSecrets.
+func (p *NginxProvisioner) exactMatchCopies(resources *NginxResources, sourceName string) []metav1.ObjectMeta {
+	var copies []metav1.ObjectMeta
+	if p.cfg.AgentTLSSecretName == sourceName {
+		copies = append(copies, resources.AgentTLSSecret)
+	}
+	if p.cfg.NginxOneConsoleTelemetryConfig.DataplaneKeySecretName == sourceName {
+		copies = append(copies, resources.DataplaneKeySecret)
+	}
+	if p.cfg.PlusUsageConfig != nil {
+		if p.cfg.PlusUsageConfig.SecretName == sourceName {
+			copies = append(copies, resources.PlusJWTSecret)
+		}
+		if p.cfg.PlusUsageConfig.CASecretName == sourceName {
+			copies = append(copies, resources.PlusCASecret)
+		}
+		if p.cfg.PlusUsageConfig.ClientSSLSecretName == sourceName {
+			copies = append(copies, resources.PlusClientSSLSecret)
+		}
+	}
+	return copies
+}
+
+// isProxyCredentialsSecret returns true if the provided secret name is the proxy credentials secret.
+func (p *NginxProvisioner) isProxyCredentialsSecret(name string) bool {
+	return p.cfg.PlusUsageConfig != nil &&
+		p.cfg.PlusUsageConfig.ProxyCredentialsSecretName != "" &&
+		name == p.cfg.PlusUsageConfig.ProxyCredentialsSecretName
+}
+
 // isUserSecret determines if the provided secret name is a special user secret,
 // for example an NGINX docker registry secret or NGINX Plus secret.
 func (p *NginxProvisioner) isUserSecret(name string) bool {
@@ -898,7 +931,8 @@ func (p *NginxProvisioner) isUserSecret(name string) bool {
 	if p.cfg.PlusUsageConfig != nil {
 		return name == p.cfg.PlusUsageConfig.SecretName ||
 			name == p.cfg.PlusUsageConfig.CASecretName ||
-			name == p.cfg.PlusUsageConfig.ClientSSLSecretName
+			name == p.cfg.PlusUsageConfig.ClientSSLSecretName ||
+			name == p.cfg.PlusUsageConfig.ProxyCredentialsSecretName
 	}
 
 	return false

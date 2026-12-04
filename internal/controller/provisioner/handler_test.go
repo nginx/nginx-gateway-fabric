@@ -23,6 +23,7 @@ import (
 
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/configmaps"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/status"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/controller"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/events"
@@ -229,6 +230,346 @@ func TestHandleEventBatch_Upsert(t *testing.T) {
 	g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(deploymentNonLeader), &appsv1.Deployment{})).To(Succeed())
 }
 
+func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		jwtSourceName  string
+		proxyCredsName string
+		// shared means the same Secret is used for both JWT and proxy credentials
+		shared bool
+		// restartSimulated skips explicit store registration of the mgmt-bootstrap Secret,
+		// simulating a control-plane restart where the store is empty and the first event
+		// for the existing Secret is a no-op. The no-op path must still register the Secret.
+		restartSimulated bool
+	}{
+		{
+			name:           "dedicated proxy credentials Secret",
+			jwtSourceName:  jwtTestSecretName,
+			proxyCredsName: "proxy-creds",
+		},
+		{
+			name:           "shared Secret used for both JWT and proxy credentials",
+			jwtSourceName:  jwtTestSecretName,
+			proxyCredsName: jwtTestSecretName,
+			shared:         true,
+		},
+		{
+			name:             "rotation works after control-plane restart with empty store",
+			jwtSourceName:    jwtTestSecretName,
+			proxyCredsName:   "proxy-creds",
+			restartSimulated: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			var sourceSecrets []client.Object
+			if test.shared {
+				sourceSecrets = []client.Object{&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: test.jwtSourceName, Namespace: ngfNamespace},
+					Data: map[string][]byte{
+						"license.jwt": []byte("jwt"),
+						"username":    []byte("olduser"),
+						"password":    []byte("oldpass"),
+					},
+				}}
+			} else {
+				sourceSecrets = []client.Object{
+					&corev1.Secret{
+						ObjectMeta: metav1.ObjectMeta{Name: test.jwtSourceName, Namespace: ngfNamespace},
+						Data:       map[string][]byte{"license.jwt": []byte("jwt")},
+					},
+					&corev1.Secret{
+						ObjectMeta: metav1.ObjectMeta{Name: test.proxyCredsName, Namespace: ngfNamespace},
+						Data:       map[string][]byte{"username": []byte("olduser"), "password": []byte("oldpass")},
+					},
+				}
+			}
+
+			provisioner, fakeClient, _ := defaultNginxProvisioner(sourceSecrets...)
+			provisioner.cfg.PlusUsageConfig.ProxyCredentialsSecretName = test.proxyCredsName
+			provisioner.cfg.StatusQueue = status.NewQueue()
+
+			ctx := t.Context()
+			logger := logr.Discard()
+
+			gateway := &gatewayv1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
+				Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
+			}
+			testStore := newStore(nil, "", test.jwtSourceName, "", "", test.proxyCredsName, "nginx")
+			testStore.updateGateway(gateway)
+			testStore.registerResourceInGatewayConfig(
+				client.ObjectKeyFromObject(gateway),
+				&graph.Gateway{
+					Source:    gateway,
+					Valid:     true,
+					Listeners: []*graph.Listener{{Name: "l", Source: gatewayv1.Listener{Port: 80}}},
+				},
+			)
+
+			labelSelector := metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}
+			handler, err := newEventHandler(testStore, provisioner, fakeClient, labelSelector, "nginx")
+			g.Expect(err).ToNot(HaveOccurred())
+
+			mgmtBootstrapSecret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      controller.CreateNginxResourceName("gw-nginx", testGatewayUID),
+					Namespace: "default",
+					Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+				},
+				Data: map[string][]byte{
+					configmaps.MgmtConfKey: []byte(`mgmt {` + "\n" +
+						`    proxy_username "olduser";` + "\n" +
+						`    proxy_password "oldpass";` + "\n}"),
+				},
+			}
+			g.Expect(fakeClient.Create(ctx, mgmtBootstrapSecret)).To(Succeed())
+			if test.restartSimulated {
+				// Simulate a control-plane restart: the store is empty and the informer fires
+				// a no-op upsert for the existing Secret. The no-op path must still register
+				// the Secret so that the subsequent rotation can find it.
+				handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: mgmtBootstrapSecret}})
+			} else {
+				testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtBootstrapSecret)
+			}
+
+			// Rotate the proxy credentials.
+			proxyCreds := &corev1.Secret{}
+			proxyCredsKey := types.NamespacedName{Name: test.proxyCredsName, Namespace: ngfNamespace}
+			g.Expect(fakeClient.Get(ctx, proxyCredsKey, proxyCreds)).To(Succeed())
+			proxyCreds.Data["username"] = []byte("newuser")
+			proxyCreds.Data["password"] = []byte("newpass")
+			g.Expect(fakeClient.Update(ctx, proxyCreds)).To(Succeed())
+
+			handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: proxyCreds}})
+
+			updated := &corev1.Secret{}
+			g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(mgmtBootstrapSecret), updated)).To(Succeed())
+			g.Expect(string(updated.Data[configmaps.MgmtConfKey])).To(ContainSubstring(`proxy_username "newuser";`))
+			g.Expect(string(updated.Data[configmaps.MgmtConfKey])).To(ContainSubstring(`proxy_password "newpass";`))
+		})
+	}
+}
+
+func TestHandleEventBatch_ProxyCredentialsDeletion(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name             string
+		jwtSourceName    string
+		proxyCredsName   string
+		createJWTCopy    bool
+		expJWTCopyExists bool
+	}{
+		{
+			name:           "dedicated proxy credentials - mgmt-bootstrap cleared, JWT copy unaffected",
+			jwtSourceName:  jwtTestSecretName,
+			proxyCredsName: "proxy-creds",
+			createJWTCopy:  false,
+		},
+		{
+			// proxy creds name "jwt-secret" is a suffix of JWT copy "gw-nginx-my-jwt-secret";
+			// old HasSuffix code would have deleted the JWT copy — exact match must not.
+			name:             "suffix collision - JWT copy survives",
+			jwtSourceName:    "my-jwt-secret",
+			proxyCredsName:   "jwt-secret",
+			createJWTCopy:    true,
+			expJWTCopyExists: true,
+		},
+		{
+			// same Secret for both JWT and proxy credentials; deleting it must remove
+			// the JWT copy via exact-match and clear mgmt-bootstrap.
+			name:             "shared Secret - JWT copy deleted via exact match",
+			jwtSourceName:    jwtTestSecretName,
+			proxyCredsName:   jwtTestSecretName,
+			createJWTCopy:    true,
+			expJWTCopyExists: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			sourceSecrets := []client.Object{
+				&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: test.jwtSourceName, Namespace: ngfNamespace},
+					Data:       map[string][]byte{"license.jwt": []byte("jwt"), "username": []byte("u"), "password": []byte("p")},
+				},
+			}
+			if test.proxyCredsName != test.jwtSourceName {
+				sourceSecrets = append(sourceSecrets, &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: test.proxyCredsName, Namespace: ngfNamespace},
+					Data:       map[string][]byte{"username": []byte("u"), "password": []byte("p")},
+				})
+			}
+
+			provisioner, fakeClient, _ := defaultNginxProvisioner(sourceSecrets...)
+			provisioner.cfg.PlusUsageConfig.SecretName = test.jwtSourceName
+			provisioner.cfg.PlusUsageConfig.ProxyCredentialsSecretName = test.proxyCredsName
+			provisioner.cfg.StatusQueue = status.NewQueue()
+
+			ctx := t.Context()
+			logger := logr.Discard()
+
+			gateway := &gatewayv1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
+				Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
+			}
+			testStore := newStore(nil, "", test.jwtSourceName, "", "", test.proxyCredsName, "nginx")
+			testStore.updateGateway(gateway)
+			testStore.registerResourceInGatewayConfig(
+				client.ObjectKeyFromObject(gateway),
+				&graph.Gateway{
+					Source:    gateway,
+					Valid:     true,
+					Listeners: []*graph.Listener{{Name: "l", Source: gatewayv1.Listener{Port: 80}}},
+				},
+			)
+
+			labelSelector := metav1.LabelSelector{MatchLabels: map[string]string{"app": "nginx"}}
+			handler, err := newEventHandler(testStore, provisioner, fakeClient, labelSelector, "nginx")
+			g.Expect(err).ToNot(HaveOccurred())
+
+			if test.createJWTCopy {
+				jwtCopy := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      controller.CreateNginxResourceName("gw-nginx", test.jwtSourceName),
+						Namespace: "default",
+						Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+					},
+					Data: map[string][]byte{"license.jwt": []byte("jwt")},
+				}
+				g.Expect(fakeClient.Create(ctx, jwtCopy)).To(Succeed())
+				testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), jwtCopy)
+			}
+
+			mgmtSecret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      controller.CreateNginxResourceName("gw-nginx", testGatewayUID),
+					Namespace: "default",
+					Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+				},
+				Data: map[string][]byte{
+					configmaps.MgmtConfKey: []byte(`mgmt { proxy_username "u"; proxy_password "p"; }`),
+				},
+			}
+			g.Expect(fakeClient.Create(ctx, mgmtSecret)).To(Succeed())
+			testStore.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtSecret)
+
+			proxyCreds := &corev1.Secret{}
+			proxyCredsKey := types.NamespacedName{Name: test.proxyCredsName, Namespace: ngfNamespace}
+			g.Expect(fakeClient.Get(ctx, proxyCredsKey, proxyCreds)).To(Succeed())
+			g.Expect(fakeClient.Delete(ctx, proxyCreds)).To(Succeed())
+			handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.DeleteEvent{
+				Type:           proxyCreds,
+				NamespacedName: client.ObjectKeyFromObject(proxyCreds),
+			}})
+
+			// mgmt-bootstrap must have credentials stripped.
+			updated := &corev1.Secret{}
+			g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(mgmtSecret), updated)).To(Succeed())
+			g.Expect(string(updated.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("proxy_username"))
+			g.Expect(string(updated.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("proxy_password"))
+
+			if test.createJWTCopy {
+				jwtCopyKey := types.NamespacedName{
+					Name:      controller.CreateNginxResourceName("gw-nginx", test.jwtSourceName),
+					Namespace: "default",
+				}
+				if test.expJWTCopyExists {
+					g.Expect(fakeClient.Get(ctx, jwtCopyKey, &corev1.Secret{})).To(Succeed())
+				} else {
+					g.Expect(fakeClient.Get(ctx, jwtCopyKey, &corev1.Secret{})).NotTo(Succeed())
+				}
+			}
+		})
+	}
+}
+
+func TestHandleEventBatch_MgmtBootstrapSecretEdit(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	store := newStore([]string{dockerTestSecretName}, agentTLSTestSecretName, jwtTestSecretName, "", "", "", "nginx")
+	provisioner, fakeClient, _ := defaultNginxProvisioner()
+	provisioner.cfg.StatusQueue = status.NewQueue()
+
+	labelSelector := metav1.LabelSelector{
+		MatchLabels: map[string]string{"app": "nginx"},
+	}
+
+	handler, err := newEventHandler(store, provisioner, provisioner.k8sClient, labelSelector, "nginx")
+	g.Expect(err).ToNot(HaveOccurred())
+
+	ctx := t.Context()
+	logger := logr.Discard()
+
+	gateway := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "gw",
+			Namespace: "default",
+			UID:       testGatewayUID,
+			Labels:    map[string]string{"app": "nginx"},
+		},
+		Spec: gatewayv1.GatewaySpec{
+			Listeners: []gatewayv1.Listener{{Port: 80}},
+		},
+	}
+
+	userJwtSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: jwtTestSecretName, Namespace: ngfNamespace},
+	}
+	g.Expect(fakeClient.Create(ctx, userJwtSecret)).To(Succeed())
+
+	store.registerResourceInGatewayConfig(
+		client.ObjectKeyFromObject(gateway),
+		&graph.Gateway{
+			Source:    gateway,
+			Valid:     true,
+			Listeners: []*graph.Listener{{Name: "l", Source: gatewayv1.Listener{Port: 80}}},
+		},
+	)
+	// Register the gateway in the gateways map so updateOrDeleteResources can find it.
+	handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: gateway}})
+
+	mgmtBootstrapKey := types.NamespacedName{Name: "gw-nginx-" + testGatewayUID, Namespace: "default"}
+
+	// Create the mgmt-bootstrap Secret with known content and register it in the store,
+	// so the store holds its initial ResourceVersion.
+	original := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      mgmtBootstrapKey.Name,
+			Namespace: mgmtBootstrapKey.Namespace,
+			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+		},
+		Data: map[string][]byte{configmaps.MgmtConfKey: []byte("mgmt { original_content; }")},
+	}
+	g.Expect(fakeClient.Create(ctx, original)).To(Succeed())
+	store.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), original)
+
+	// Corrupt the content — this bumps the ResourceVersion, so the store's copy is now stale.
+	tampered := original.DeepCopy()
+	tampered.Data[configmaps.MgmtConfKey] = []byte("mgmt { corrupted; }")
+	g.Expect(fakeClient.Update(ctx, tampered)).To(Succeed())
+
+	// Send an upsert event for the tampered Secret — the new ResourceVersion differs from the
+	// stored one, so the handler reconciles it back to the provisioner's expected content.
+	handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: tampered}})
+
+	restored := &corev1.Secret{}
+	g.Expect(fakeClient.Get(ctx, mgmtBootstrapKey, restored)).To(Succeed())
+	g.Expect(string(restored.Data[configmaps.MgmtConfKey])).To(ContainSubstring("mgmt {"))
+	g.Expect(string(restored.Data[configmaps.MgmtConfKey])).NotTo(ContainSubstring("corrupted"))
+}
+
 func TestHandleEventBatch_Delete(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -261,6 +602,7 @@ func TestHandleEventBatch_Delete(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "gw",
 			Namespace: "default",
+			UID:       testGatewayUID,
 			Labels:    map[string]string{"app": "nginx"},
 		},
 		Spec: gatewayv1.GatewaySpec{
@@ -364,6 +706,22 @@ func TestHandleEventBatch_Delete(t *testing.T) {
 	handler.HandleEventBatch(ctx, logger, batch)
 
 	g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(jwtSecret), &corev1.Secret{})).To(Succeed())
+
+	// if the mgmt-bootstrap Secret is deleted, it should be re-created
+	mgmtBootstrapSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "gw-nginx-" + testGatewayUID,
+			Namespace: "default",
+			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
+		},
+	}
+	store.registerResourceInGatewayConfig(client.ObjectKeyFromObject(gateway), mgmtBootstrapSecret)
+	mgmtBootstrapKey := client.ObjectKeyFromObject(mgmtBootstrapSecret)
+	deleteEvent = &events.DeleteEvent{Type: mgmtBootstrapSecret, NamespacedName: mgmtBootstrapKey}
+	batch = events.EventBatch{deleteEvent}
+	handler.HandleEventBatch(ctx, logger, batch)
+
+	g.Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(mgmtBootstrapSecret), &corev1.Secret{})).To(Succeed())
 
 	// if user-provided secrets are deleted, then delete the duplicates of them
 	verifySecret := func(name string, userSecret *corev1.Secret) {
@@ -772,7 +1130,7 @@ func TestHandleEventBatch_MetricsServiceUpsert(t *testing.T) {
 
 	ctx := t.Context()
 	gateway := &gatewayv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
 		Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
 	}
 	handler.HandleEventBatch(ctx, logr.Discard(), events.EventBatch{&events.UpsertEvent{Resource: gateway}})

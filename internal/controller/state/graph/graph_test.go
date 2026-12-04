@@ -3312,6 +3312,124 @@ func TestIsNGFPolicyRelevantPanics(t *testing.T) {
 	g.Expect(isRelevant).To(Panic())
 }
 
+func TestSetPlusSecretContent_ClearsStaleProxyCredentialsOnDeletion(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	proxySecretName := types.NamespacedName{Namespace: "ngf", Name: "proxy-creds"}
+
+	plusSecrets := map[types.NamespacedName][]PlusSecretFile{
+		proxySecretName: {
+			{FieldName: "username", Type: PlusReportProxyUsername, Content: []byte("olduser")},
+			{FieldName: "password", Type: PlusReportProxyPassword, Content: []byte("oldpass")},
+		},
+	}
+
+	// Secret no longer in cluster (deleted).
+	setPlusSecretContent(map[types.NamespacedName]*v1.Secret{}, plusSecrets)
+
+	for _, file := range plusSecrets[proxySecretName] {
+		g.Expect(file.Content).To(BeNil(),
+			"stale proxy credential content must be cleared when the source Secret is deleted")
+	}
+}
+
+func TestSetProxyCredentialsMissingConditions(t *testing.T) {
+	t.Parallel()
+
+	proxyCredsSecretName := types.NamespacedName{Namespace: "nginx-gateway", Name: "proxy-creds"}
+
+	makeGateways := func() map[types.NamespacedName]*Gateway {
+		return map[types.NamespacedName]*Gateway{
+			{Namespace: "default", Name: "gw1"}: {Conditions: []conditions.Condition{}},
+			{Namespace: "default", Name: "gw2"}: {Conditions: []conditions.Condition{}},
+		}
+	}
+
+	validSecret := &v1.Secret{
+		Data: map[string][]byte{
+			"username": []byte("user"),
+			"password": []byte("pass"),
+		},
+	}
+
+	plusSecretsWithProxyCreds := map[types.NamespacedName][]PlusSecretFile{
+		proxyCredsSecretName: {
+			{FieldName: "username", Type: PlusReportProxyUsername},
+			{FieldName: "password", Type: PlusReportProxyPassword},
+		},
+	}
+
+	tests := []struct {
+		clusterSecrets  map[types.NamespacedName]*v1.Secret
+		plusSecrets     map[types.NamespacedName][]PlusSecretFile
+		name            string
+		expCondContains string
+		expCondAdded    bool
+	}{
+		{
+			name:           "proxy credentials Secret present - no condition added",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{proxyCredsSecretName: validSecret},
+			plusSecrets:    plusSecretsWithProxyCreds,
+			expCondAdded:   false,
+		},
+		{
+			name:            "proxy credentials Secret missing - condition added to all gateways",
+			clusterSecrets:  map[types.NamespacedName]*v1.Secret{},
+			plusSecrets:     plusSecretsWithProxyCreds,
+			expCondAdded:    true,
+			expCondContains: `proxy credentials Secret "nginx-gateway/proxy-creds" not found`,
+		},
+		{
+			// Secret exists but username is absent (e.g., after a bad rotation).
+			name: "proxy credentials Secret present but missing username field - condition added",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{
+				proxyCredsSecretName: {Data: map[string][]byte{"password": []byte("pass")}},
+			},
+			plusSecrets:     plusSecretsWithProxyCreds,
+			expCondAdded:    true,
+			expCondContains: `is missing required field "username"`,
+		},
+		{
+			name:           "no proxy credentials in plusSecrets - no condition added",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{},
+			plusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				{Namespace: "nginx-gateway", Name: "nplus-license"}: {
+					{Type: PlusReportJWTToken},
+				},
+			},
+			expCondAdded: false,
+		},
+		{
+			name:           "empty plusSecrets - no condition added",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{},
+			plusSecrets:    map[types.NamespacedName][]PlusSecretFile{},
+			expCondAdded:   false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			gws := makeGateways()
+			setProxyCredentialsMissingConditions(test.clusterSecrets, test.plusSecrets, gws)
+
+			for _, gw := range gws {
+				if test.expCondAdded {
+					g.Expect(gw.Conditions).NotTo(BeEmpty())
+					if test.expCondContains != "" {
+						g.Expect(gw.Conditions[0].Message).To(ContainSubstring(test.expCondContains))
+					}
+				} else {
+					g.Expect(gw.Conditions).To(BeEmpty())
+				}
+			}
+		})
+	}
+}
+
 func TestGatewayExists(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
