@@ -840,9 +840,23 @@ func (p *NginxProvisioner) getAndUpdateSecret(
 		return nil, fmt.Errorf("error getting secret: %w", err)
 	}
 
+	// The cache transform retains non-allow-listed keys with emptied values to support mounted-file
+	// resolution. Drop any empty-valued keys here so they are not propagated into the provisioned
+	// data plane Secret.
+	var data map[string][]byte
+	if secret.Data != nil {
+		data = make(map[string][]byte, len(secret.Data))
+		for k, v := range secret.Data {
+			if len(v) == 0 {
+				continue
+			}
+			data[k] = v
+		}
+	}
+
 	newSecret := &corev1.Secret{
 		ObjectMeta: newObjectMeta,
-		Data:       secret.Data,
+		Data:       data,
 		Type:       secretType,
 	}
 

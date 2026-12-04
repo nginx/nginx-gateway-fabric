@@ -341,8 +341,17 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 
 			h.setLatestConfiguration(gw, &cfg)
 
+			volumeMounts := effectiveVolumeMounts(gw.EffectiveNginxProxy)
+			mountedFileNames := h.resolveMountedFileNames(
+				ctx,
+				logger,
+				gw.DeploymentName.Namespace,
+				volumeMounts,
+				effectiveVolumes(gw.EffectiveNginxProxy),
+			)
+
 			deployment.FileLock.Lock()
-			configPushed := h.updateNginxConf(logger, deployment, cfg, effectiveVolumeMounts(gw.EffectiveNginxProxy))
+			configPushed := h.updateNginxConf(logger, deployment, cfg, volumeMounts, mountedFileNames)
 			deployment.FileLock.Unlock()
 
 			configErr := deployment.GetLatestConfigError()
@@ -1159,6 +1168,7 @@ func (h *eventHandlerImpl) updateNginxConf(
 	deployment *agent.Deployment,
 	conf dataplane.Configuration,
 	volumeMounts []v1.VolumeMount,
+	mountedFileNames []string,
 ) bool {
 	shrinkEligibleZoneSizes(logger, deployment, conf, h.cfg.plus)
 
@@ -1172,7 +1182,7 @@ func (h *eventHandlerImpl) updateNginxConf(
 		newZoneSizeRemediator(logger, deployment, conf, h.cfg.plus),
 	}
 
-	return h.applyConfigWithRetry(deployment, conf, volumeMounts, generate, remediators)
+	return h.applyConfigWithRetry(deployment, conf, volumeMounts, mountedFileNames, generate, remediators)
 }
 
 // updateControlPlaneAndSetStatus updates the control plane configuration and then sets the status
