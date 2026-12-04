@@ -706,9 +706,14 @@ func validateAndAttachToListeners(
 
 	policy.Ancestors = append(policy.Ancestors, ancestor)
 	for _, l := range listeners {
-		if len(l.Policies) > 0 && policy.Valid {
+		if len(l.Policies) > 0 {
 			gvk := policy.Source.GetObjectKind().GroupVersionKind()
 			if listenerSectionName != nil {
+				if !policy.Valid {
+					// An invalid listener-specific policy must not displace
+					// an existing wide policy and must not be appended.
+					continue
+				}
 				// Incoming policy is listener-specific: displace any existing ListenerSet-wide
 				// policy of the same GVK so both do not render duplicate NGINX directives.
 				l.Policies = slices.DeleteFunc(l.Policies, func(p *Policy) bool {
