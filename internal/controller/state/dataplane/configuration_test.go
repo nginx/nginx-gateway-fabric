@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -378,6 +379,7 @@ func createInternalRoute(
 				NamespacedName: gatewayNsName,
 				GatewayNsName:  gatewayNsName,
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gatewayNsName, listenerName),
 						AcceptedHostnames: hostnames,
@@ -829,6 +831,7 @@ func TestBuildConfiguration(t *testing.T) {
 				NamespacedName: gatewayNsName,
 				GatewayNsName:  gatewayNsName,
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gatewayNsName, "listener-443-2"),
 						AcceptedHostnames: []string{"app.example.com"},
@@ -841,6 +844,7 @@ func TestBuildConfiguration(t *testing.T) {
 				NamespacedName: gatewayNsName,
 				GatewayNsName:  gatewayNsName,
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gatewayNsName, "listener-444-3"),
 						AcceptedHostnames: []string{"app.example.com"},
@@ -2887,6 +2891,7 @@ func TestBuildConfiguration(t *testing.T) {
 						NamespacedName: listenerSetNsName,
 						GatewayNsName:  gatewayNsName,
 						Attachment: &graph.ParentRefAttachmentStatus{
+							Attached: true,
 							Listeners: []graph.ListenerAttachmentStatus{{
 								Key:               graph.CreateParentRefListenerKey(listenerSetNsName, "listener-80-1"),
 								AcceptedHostnames: []string{"foo.example.com"},
@@ -2992,6 +2997,7 @@ func TestBuildConfiguration(t *testing.T) {
 							NamespacedName: listenerSetNsName,
 							GatewayNsName:  gatewayNsName,
 							Attachment: &graph.ParentRefAttachmentStatus{
+								Attached: true,
 								Listeners: []graph.ListenerAttachmentStatus{{
 									// Key uses ListenerSet name instead of Gateway name
 									Key:               graph.CreateParentRefListenerKey(listenerSetNsName, "listener-443-tls"),
@@ -3360,6 +3366,7 @@ func TestUpsertRoute_PathRuleHasInferenceBackend(t *testing.T) {
 		ParentRefs: []graph.ParentRef{
 			{
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gwName, listenerName),
 						AcceptedHostnames: []string{"*"},
@@ -5223,6 +5230,74 @@ func TestInjectGatewayAccessPolicies(t *testing.T) {
 	}
 }
 
+// TestBuildGeoAccessPoliciesScopedToGateway checks that a Gateway only receives the AccessPolicies of the
+// Gateway itself and of the valid routes attached to its valid listeners, and not those of routes that
+// belong to other Gateways.
+func TestBuildGeoAccessPoliciesScopedToGateway(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gwNsName := types.NamespacedName{Namespace: "gw-ns", Name: "gateway"}
+
+	makePolicy := func(namespace, name string) *graph.Policy {
+		return &graph.Policy{
+			Source: &ngfAPIv1alpha1.AccessPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+				Spec:       ngfAPIv1alpha1.AccessPolicySpec{Action: ngfAPIv1alpha1.AccessPolicyActionDeny},
+			},
+			Valid:              true,
+			InvalidForGateways: map[types.NamespacedName]struct{}{},
+		}
+	}
+	makeRoute := func(namespace, name string, policy *graph.Policy) *graph.L7Route {
+		return &graph.L7Route{
+			RouteType: graph.RouteTypeHTTP,
+			Source:    &v1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}},
+			Valid:     true,
+			Policies:  []*graph.Policy{policy},
+		}
+	}
+	routeKey := func(route *graph.L7Route) graph.RouteKey {
+		return graph.RouteKey{NamespacedName: client.ObjectKeyFromObject(route.Source), RouteType: graph.RouteTypeHTTP}
+	}
+
+	gatewayPolicy := makePolicy("gw-ns", "gateway-policy")
+	attachedRoute := makeRoute("app-a", "attached", makePolicy("app-a", "attached-policy"))
+	invalidListenerRoute := makeRoute("app-c", "invalid-listener", makePolicy("app-c", "invalid-listener-policy"))
+	invalidRoute := makeRoute("app-a", "invalid", makePolicy("app-a", "invalid-route-policy"))
+	invalidRoute.Valid = false
+
+	gateway := &graph.Gateway{
+		Source:   &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: gwNsName.Namespace, Name: gwNsName.Name}},
+		Policies: []*graph.Policy{gatewayPolicy},
+		Listeners: []*graph.Listener{
+			{
+				Name:  "valid",
+				Valid: true,
+				Routes: map[graph.RouteKey]*graph.L7Route{
+					routeKey(attachedRoute): attachedRoute,
+					routeKey(invalidRoute):  invalidRoute,
+				},
+			},
+			{
+				Name:   "invalid",
+				Valid:  false,
+				Routes: map[graph.RouteKey]*graph.L7Route{routeKey(invalidListenerRoute): invalidListenerRoute},
+			},
+		},
+	}
+
+	// The policies come from this gateway's listeners, so routes attached only to other gateways are not
+	// an input.
+	result := buildGeoAccessPolicies(gateway)
+
+	names := make([]string, 0, len(result))
+	for _, p := range result {
+		names = append(names, p.GetNamespace()+"/"+p.GetName())
+	}
+	g.Expect(names).To(ConsistOf("gw-ns/gateway-policy", "app-a/attached-policy"))
+}
+
 func TestCreateRatioVarName(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -5295,6 +5370,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5436,6 +5512,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: listenerSetNsName,
 											GatewayNsName:  types.NamespacedName{Namespace: "test", Name: "gateway"},
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													// Key uses ListenerSet name instead of Gateway name
 													Key: graph.CreateParentRefListenerKey(
@@ -5522,6 +5599,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5646,6 +5724,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5706,6 +5785,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5803,6 +5883,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -7697,6 +7778,76 @@ func TestBuildAuthZConfigs_MultipleFiltersNoVariableCollision(t *testing.T) {
 			)
 		}
 	}
+}
+
+// TestBuildAuthFilterOutputsAreSorted verifies that the authz configs and OIDC providers built from a map of
+// AuthenticationFilters come out in a stable order. They are rendered in that order into the NGINX config,
+// so an unstable order changes the config, and reloads NGINX, when nothing has changed.
+func TestBuildAuthFilterOutputsAreSorted(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	requireAll := ngfAPIv1alpha1.RequireTypeAll
+	authorization := &ngfAPIv1alpha1.Authorization{
+		Require: &requireAll,
+		Rules: []ngfAPIv1alpha1.Rule{
+			{
+				Require: &requireAll,
+				Claims:  []ngfAPIv1alpha1.Claim{{Name: "sub", Values: []string{"alice"}}},
+			},
+		},
+	}
+
+	const filterCount = 20
+
+	authFilters := make(map[types.NamespacedName]*graph.AuthenticationFilter, filterCount)
+	referencedSecrets := make(map[types.NamespacedName]*secrets.Secret, filterCount)
+	expectedFilterNsNames := make([]string, 0, filterCount)
+	expectedProviderNames := make([]string, 0, filterCount)
+
+	for i := range filterCount {
+		nsName := types.NamespacedName{Namespace: fmt.Sprintf("team-%02d", i), Name: "auth"}
+		authFilters[nsName] = &graph.AuthenticationFilter{
+			Source: &ngfAPIv1alpha1.AuthenticationFilter{
+				ObjectMeta: metav1.ObjectMeta{Namespace: nsName.Namespace, Name: nsName.Name},
+				Spec: ngfAPIv1alpha1.AuthenticationFilterSpec{
+					Type: ngfAPIv1alpha1.AuthTypeOIDC,
+					OIDC: &ngfAPIv1alpha1.OIDCAuth{
+						Issuer:          "https://idp.example.com",
+						ClientID:        "my-client-id",
+						ClientSecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: "oidc-client-secret"},
+						Authorization:   authorization,
+					},
+				},
+			},
+			Valid:      true,
+			Referenced: true,
+		}
+
+		secretNsName := types.NamespacedName{Namespace: nsName.Namespace, Name: "oidc-client-secret"}
+		referencedSecrets[secretNsName] = &secrets.Secret{
+			Source: &apiv1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: secretNsName.Namespace, Name: secretNsName.Name},
+				Data:       map[string][]byte{secrets.ClientSecretKey: []byte("super-secret")},
+			},
+		}
+
+		expectedFilterNsNames = append(expectedFilterNsNames, nsName.Namespace+"_"+nsName.Name)
+	}
+
+	providers, _ := buildOIDCProviderFromAuthenticationFilters(authFilters, referencedSecrets)
+	g.Expect(providers).To(HaveLen(filterCount))
+	for _, p := range providers {
+		expectedProviderNames = append(expectedProviderNames, p.Name)
+	}
+	g.Expect(slices.IsSorted(expectedProviderNames)).To(BeTrue(), "OIDC providers are not sorted by name")
+
+	authZConfigs := buildAuthZConfigs(authFilters)
+	filterNsNames := make([]string, 0, len(authZConfigs))
+	for _, cfg := range authZConfigs {
+		filterNsNames = append(filterNsNames, cfg.FilterNsName)
+	}
+	g.Expect(filterNsNames).To(Equal(expectedFilterNsNames))
 }
 
 // TestBuildAuthZConfigs_OIDCFilter verifies that buildAuthZConfigs correctly processes
@@ -10736,6 +10887,12 @@ func TestBuildAuthSecrets(t *testing.T) {
 		},
 	}
 
+	invalidBasicAuthFilter := buildBasicAuthFilter(
+		opaqueBasicAuthSecretNsName,
+		opaqueBasicAuthSecretNsName.Namespace,
+	)
+	invalidBasicAuthFilter.Valid = false
+
 	tests := []struct {
 		secrets  map[types.NamespacedName]*secrets.Secret
 		filters  map[types.NamespacedName]*graph.AuthenticationFilter
@@ -10830,6 +10987,16 @@ func TestBuildAuthSecrets(t *testing.T) {
 			},
 		},
 		{
+			name: "invalid filter produces no auth files",
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				opaqueBasicAuthSecretNsName: opaqueAuthSecretBasicData,
+			},
+			filters: map[types.NamespacedName]*graph.AuthenticationFilter{
+				opaqueBasicAuthSecretNsName: invalidBasicAuthFilter,
+			},
+			expected: map[AuthFileID]AuthFileData{},
+		},
+		{
 			name: "mixed secrets",
 			secrets: map[types.NamespacedName]*secrets.Secret{
 				opaqueBasicAuthSecretNsName:  opaqueAuthSecretBasicData,
@@ -10871,6 +11038,304 @@ func TestBuildAuthSecrets(t *testing.T) {
 			g.Expect(result).To(Equal(test.expected))
 		})
 	}
+}
+
+// TestBuildConfigurationAuthenticationFiltersPerGateway verifies that the auth files, authorization configs,
+// OIDC providers and JWT remote CA bundles generated from an AuthenticationFilter are only part of the
+// configuration of the Gateways that have a route using it.
+func TestBuildConfigurationAuthenticationFiltersPerGateway(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	authorization := ngfAPIv1alpha1.Authorization{
+		Rules: []ngfAPIv1alpha1.Rule{
+			{
+				Claims: []ngfAPIv1alpha1.Claim{
+					{
+						Name:   "email",
+						Values: []string{"admin@example.com"},
+					},
+				},
+			},
+		},
+	}
+
+	makeFilter := func(
+		nsName types.NamespacedName,
+		spec ngfAPIv1alpha1.AuthenticationFilterSpec,
+	) *graph.AuthenticationFilter {
+		return &graph.AuthenticationFilter{
+			Source: &ngfAPIv1alpha1.AuthenticationFilter{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: nsName.Namespace,
+					Name:      nsName.Name,
+				},
+				Spec: spec,
+			},
+			// Valid and Referenced are decided by the graph; here they mark the filters as used by a route,
+			// leaving Gateway attachment as the only thing under test.
+			Valid:      true,
+			Referenced: true,
+		}
+	}
+
+	makeSecret := func(
+		nsName types.NamespacedName,
+		key string,
+		data []byte,
+	) *secrets.Secret {
+		return &secrets.Secret{
+			Source: &apiv1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      nsName.Name,
+					Namespace: nsName.Namespace,
+				},
+				Type: apiv1.SecretTypeOpaque,
+				Data: map[string][]byte{key: data},
+			},
+		}
+	}
+
+	// app is one application's resources plus the config artifacts its filters produce, so that assertions
+	// can be made per application without spelling out the ID formats twice.
+	type app struct {
+		route           *graph.L7Route
+		filters         map[types.NamespacedName]*graph.AuthenticationFilter
+		secrets         map[types.NamespacedName]*secrets.Secret
+		gatewayNsName   types.NamespacedName
+		basicFileID     AuthFileID
+		oidcName        string
+		clientSecret    string
+		jwtCABundleID   CertBundleID
+		authZFilterName string
+		basicFileData   AuthFileData
+	}
+
+	// buildApp builds a route attached to a Gateway in the application's own namespace, and three filters
+	// that cover each kind of generated output: an auth file, an OIDC provider with a client secret and
+	// authorization rules, and a remote JWT with a CA bundle.
+	buildApp := func(namespace string) app {
+		basicSecretNsName := types.NamespacedName{Namespace: namespace, Name: "htpasswd"}
+		oidcSecretNsName := types.NamespacedName{Namespace: namespace, Name: "oidc-client"}
+		caSecretNsName := types.NamespacedName{Namespace: namespace, Name: "jwt-ca"}
+
+		basicFilterNsName := types.NamespacedName{Namespace: namespace, Name: "basic"}
+		oidcFilterNsName := types.NamespacedName{Namespace: namespace, Name: "oidc"}
+		jwtFilterNsName := types.NamespacedName{Namespace: namespace, Name: "jwt"}
+
+		filters := map[types.NamespacedName]*graph.AuthenticationFilter{
+			basicFilterNsName: makeFilter(basicFilterNsName, ngfAPIv1alpha1.AuthenticationFilterSpec{
+				Type: ngfAPIv1alpha1.AuthTypeBasic,
+				Basic: &ngfAPIv1alpha1.BasicAuth{
+					SecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: basicSecretNsName.Name},
+				},
+			}),
+			oidcFilterNsName: makeFilter(oidcFilterNsName, ngfAPIv1alpha1.AuthenticationFilterSpec{
+				Type: ngfAPIv1alpha1.AuthTypeOIDC,
+				OIDC: &ngfAPIv1alpha1.OIDCAuth{
+					Issuer:          fmt.Sprintf("https://idp.%s.example.com", namespace),
+					ClientID:        "client-id",
+					ClientSecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: oidcSecretNsName.Name},
+					Authorization:   &authorization,
+				},
+			}),
+			jwtFilterNsName: makeFilter(jwtFilterNsName, ngfAPIv1alpha1.AuthenticationFilterSpec{
+				Type: ngfAPIv1alpha1.AuthTypeJWT,
+				JWT: &ngfAPIv1alpha1.JWTAuth{
+					Source: ngfAPIv1alpha1.JWTKeySourceRemote,
+					Remote: &ngfAPIv1alpha1.JWTRemoteKeySource{
+						URI: fmt.Sprintf("https://idp.%s.example.com/jwks", namespace),
+						CACertificateRefs: []ngfAPIv1alpha1.LocalObjectReference{
+							{Name: caSecretNsName.Name},
+						},
+					},
+				},
+			}),
+		}
+
+		routeFilters := make([]graph.Filter, 0, len(filters))
+		for _, nsName := range []types.NamespacedName{basicFilterNsName, oidcFilterNsName, jwtFilterNsName} {
+			routeFilters = append(
+				routeFilters,
+				graph.Filter{
+					FilterType: graph.FilterExtensionRef,
+					ExtensionRef: &v1.LocalObjectReference{
+						Group: ngfAPIv1alpha1.GroupName,
+						Kind:  kinds.AuthenticationFilter,
+						Name:  v1.ObjectName(nsName.Name),
+					},
+					ResolvedExtensionRef: &graph.ExtensionRefFilter{
+						Valid:                true,
+						AuthenticationFilter: filters[nsName],
+					},
+				},
+			)
+		}
+
+		route := &v1.HTTPRoute{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: namespace,
+				Name:      "route",
+			},
+		}
+		gatewayNsName := types.NamespacedName{Namespace: namespace, Name: "gateway"}
+
+		internalRoute := &graph.L7Route{
+			RouteType: graph.RouteTypeHTTP,
+			Source:    route,
+			Valid:     true,
+			ParentRefs: []graph.ParentRef{
+				{
+					Kind:           kinds.Gateway,
+					NamespacedName: gatewayNsName,
+					GatewayNsName:  gatewayNsName,
+					Attachment:     &graph.ParentRefAttachmentStatus{Attached: true},
+				},
+			},
+			Spec: graph.L7RouteSpec{
+				Rules: []graph.RouteRule{
+					{
+						Matches: []v1.HTTPRouteMatch{
+							{
+								Path: &v1.HTTPPathMatch{
+									Value: helpers.GetPointer("/"),
+									Type:  helpers.GetPointer(v1.PathMatchPathPrefix),
+								},
+							},
+						},
+						Filters: graph.RouteRuleFilters{
+							Valid:   true,
+							Filters: routeFilters,
+						},
+						ValidMatches: true,
+					},
+				},
+			},
+		}
+
+		basicFileData := AuthFileData(fmt.Sprintf("user-%s:$apr1$cred", namespace))
+		clientSecret := fmt.Sprintf("client-secret-%s", namespace)
+
+		return app{
+			gatewayNsName: gatewayNsName,
+			route:         internalRoute,
+			filters:       filters,
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				basicSecretNsName: makeSecret(basicSecretNsName, secrets.AuthKey, basicFileData),
+				oidcSecretNsName:  makeSecret(oidcSecretNsName, secrets.ClientSecretKey, []byte(clientSecret)),
+				caSecretNsName:    makeSecret(caSecretNsName, secrets.CAKey, []byte(fmt.Sprintf("ca-%s", namespace))),
+			},
+			basicFileID:   GenerateAuthBasicFileID(namespace, basicSecretNsName.Name),
+			basicFileData: basicFileData,
+			oidcName:      fmt.Sprintf("%s_%s", namespace, "oidc"),
+			clientSecret:  clientSecret,
+			jwtCABundleID: generateJWTRemoteTLSCABundleID(namespace, caSecretNsName.Name),
+			// The authorization config is keyed by the filter that carries the authorization spec, which
+			// here is the same OIDC filter that produces the provider.
+			authZFilterName: fmt.Sprintf("%s_%s", namespace, "oidc"),
+		}
+	}
+
+	makeGateway := func(nsName types.NamespacedName) *graph.Gateway {
+		return &graph.Gateway{
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: nsName.Namespace,
+					Name:      nsName.Name,
+				},
+			},
+			Listeners: []*graph.Listener{},
+			Valid:     true,
+		}
+	}
+
+	appA := buildApp("app-a")
+	appB := buildApp("app-b")
+	// An unrelated Gateway in a third namespace, with no routes at all.
+	unrelatedNsName := types.NamespacedName{Namespace: "app-c", Name: "gateway"}
+
+	testGraph := getNormalGraph()
+	testGraph.Gateways = map[types.NamespacedName]*graph.Gateway{
+		appA.gatewayNsName: makeGateway(appA.gatewayNsName),
+		appB.gatewayNsName: makeGateway(appB.gatewayNsName),
+		unrelatedNsName:    makeGateway(unrelatedNsName),
+	}
+	testGraph.Routes = map[graph.RouteKey]*graph.L7Route{
+		graph.CreateRouteKey(appA.route.Source): appA.route,
+		graph.CreateRouteKey(appB.route.Source): appB.route,
+	}
+	testGraph.AuthenticationFilters = map[types.NamespacedName]*graph.AuthenticationFilter{}
+	testGraph.ReferencedSecrets = map[types.NamespacedName]*secrets.Secret{}
+
+	for _, tc := range []app{appA, appB} {
+		for nsName, filter := range tc.filters {
+			testGraph.AuthenticationFilters[nsName] = filter
+		}
+		for nsName, secret := range tc.secrets {
+			testGraph.ReferencedSecrets[nsName] = secret
+		}
+	}
+
+	fakeResolver := &resolverfakes.ServiceResolverMock{}
+
+	buildConf := func(nsName types.NamespacedName) Configuration {
+		return BuildConfiguration(
+			t.Context(),
+			logr.Discard(),
+			testGraph,
+			testGraph.Gateways[nsName],
+			fakeResolver,
+			false,
+			ngfAPIv1alpha2.Dual,
+		)
+	}
+
+	// assertNoAppOutputs fails if any of the outputs of other are part of this configuration.
+	assertNoAppOutputs := func(conf Configuration, other app) {
+		g.Expect(conf.AuthSecrets).NotTo(HaveKey(other.basicFileID))
+		g.Expect(conf.CertBundles).NotTo(HaveKey(other.jwtCABundleID))
+		g.Expect(conf.BaseHTTPConfig.AuthZConfigs).NotTo(ContainElement(
+			HaveField("FilterNsName", other.authZFilterName),
+		))
+		for _, provider := range conf.OIDCProviders {
+			g.Expect(provider.Name).NotTo(Equal(other.oidcName))
+			g.Expect(provider.ClientSecret).NotTo(Equal(other.clientSecret))
+		}
+	}
+
+	confA := buildConf(appA.gatewayNsName)
+
+	g.Expect(confA.AuthSecrets).To(HaveKeyWithValue(appA.basicFileID, appA.basicFileData))
+	g.Expect(confA.AuthSecrets).To(HaveLen(1))
+	g.Expect(confA.CertBundles).To(HaveKey(appA.jwtCABundleID))
+	g.Expect(confA.BaseHTTPConfig.AuthZConfigs).To(HaveLen(1))
+	g.Expect(confA.BaseHTTPConfig.AuthZConfigs[0].FilterNsName).To(Equal(appA.authZFilterName))
+	g.Expect(confA.OIDCProviders).To(HaveLen(1))
+	g.Expect(confA.OIDCProviders[0].Name).To(Equal(appA.oidcName))
+	g.Expect(confA.OIDCProviders[0].ClientSecret).To(Equal(appA.clientSecret))
+	assertNoAppOutputs(confA, appB)
+
+	confB := buildConf(appB.gatewayNsName)
+
+	g.Expect(confB.AuthSecrets).To(HaveKeyWithValue(appB.basicFileID, appB.basicFileData))
+	g.Expect(confB.AuthSecrets).To(HaveLen(1))
+	g.Expect(confB.CertBundles).To(HaveKey(appB.jwtCABundleID))
+	g.Expect(confB.BaseHTTPConfig.AuthZConfigs).To(HaveLen(1))
+	g.Expect(confB.BaseHTTPConfig.AuthZConfigs[0].FilterNsName).To(Equal(appB.authZFilterName))
+	g.Expect(confB.OIDCProviders).To(HaveLen(1))
+	g.Expect(confB.OIDCProviders[0].Name).To(Equal(appB.oidcName))
+	g.Expect(confB.OIDCProviders[0].ClientSecret).To(Equal(appB.clientSecret))
+	assertNoAppOutputs(confB, appA)
+
+	// A Gateway no route is attached to gets none of it.
+	confUnrelated := buildConf(unrelatedNsName)
+
+	g.Expect(confUnrelated.AuthSecrets).To(BeEmpty())
+	g.Expect(confUnrelated.OIDCProviders).To(BeEmpty())
+	g.Expect(confUnrelated.BaseHTTPConfig.AuthZConfigs).To(BeEmpty())
+	g.Expect(confUnrelated.CertBundles).NotTo(HaveKey(appA.jwtCABundleID))
+	g.Expect(confUnrelated.CertBundles).NotTo(HaveKey(appB.jwtCABundleID))
 }
 
 func TestBuildAPIKeyMapFileContent(t *testing.T) {
@@ -11007,6 +11472,7 @@ func TestBuildServerTokens(t *testing.T) {
 
 func buildBasicAuthFilter(secretRef types.NamespacedName, namespace string) *graph.AuthenticationFilter {
 	return &graph.AuthenticationFilter{
+		Valid: true,
 		Source: &ngfAPIv1alpha1.AuthenticationFilter{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace,
@@ -11049,6 +11515,7 @@ func buildJWTAuthFilter(
 	}
 
 	return &graph.AuthenticationFilter{
+		Valid: true,
 		Source: &ngfAPIv1alpha1.AuthenticationFilter{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace,
@@ -11063,6 +11530,7 @@ func buildJWTAuthFilter(
 
 func buildAPIKeyAuthFilter(secretRef types.NamespacedName, namespace string) *graph.AuthenticationFilter {
 	return &graph.AuthenticationFilter{
+		Valid: true,
 		Source: &ngfAPIv1alpha1.AuthenticationFilter{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace,
