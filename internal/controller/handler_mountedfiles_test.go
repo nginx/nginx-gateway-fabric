@@ -124,6 +124,96 @@ func TestResolveMountedFileNames(t *testing.T) {
 			expected: []string{"/etc/nginx/custom.conf"},
 		},
 		{
+			name: "directory subPath maps descendant files under the mount path",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/nginx/inc", SubPath: "includes"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{
+							SecretName: "custom-includes",
+							Items: []v1.KeyToPath{
+								{Key: "http-custom.conf", Path: "includes/http.conf"},
+								{Key: "server-custom.conf", Path: "includes/server.conf"},
+								{Key: "other", Path: "other.conf"},
+							},
+						},
+					},
+				},
+			},
+			expected: []string{
+				"/etc/nginx/inc/http.conf",
+				"/etc/nginx/inc/server.conf",
+			},
+		},
+		{
+			name: "subPath that matches no key resolves to empty",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/nginx/custom.conf", SubPath: "missing"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{SecretName: "custom-includes"},
+					},
+				},
+			},
+			expected: []string{},
+		},
+		{
+			name: "literal subPathExpr resolves a single file to the mount path",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/nginx/custom.conf", SubPathExpr: "http-custom.conf"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{SecretName: "custom-includes"},
+					},
+				},
+			},
+			expected: []string{"/etc/nginx/custom.conf"},
+		},
+		{
+			name: "literal subPathExpr maps descendant files under the mount path",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/nginx/inc", SubPathExpr: "includes"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{
+							SecretName: "custom-includes",
+							Items: []v1.KeyToPath{
+								{Key: "http-custom.conf", Path: "includes/http.conf"},
+							},
+						},
+					},
+				},
+			},
+			expected: []string{"/etc/nginx/inc/http.conf"},
+		},
+		{
+			name: "subPathExpr with variable references is deferred to agent-reported files",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/nginx/x", SubPathExpr: "$(POD_NAME)/http.conf"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{SecretName: "custom-includes"},
+					},
+				},
+			},
+			expected: []string{},
+		},
+		{
 			name: "missing backing object falls back to empty (agent-reported files)",
 			volumeMounts: []v1.VolumeMount{
 				{Name: "custom-includes", MountPath: "/etc/nginx/custom-includes"},

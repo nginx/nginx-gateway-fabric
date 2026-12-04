@@ -4,6 +4,7 @@ import (
 	"context"
 	"path"
 	"sort"
+	"strings"
 
 	"github.com/go-logr/logr"
 	v1 "k8s.io/api/core/v1"
@@ -34,6 +35,12 @@ func effectiveVolumes(np *graph.EffectiveNginxProxy) []v1.Volume {
 // resolveMountedFileNames deterministically computes the file names that exist under the user's
 // volume mounts by reading the data keys of the Secret or ConfigMap that backs each mount.
 //
+// SubPath and literal SubPathExpr mounts are resolved to their exact in-container paths, whether
+// the sub-path selects a single file (mounted at the mount path) or a directory (whose descendants
+// are mapped under the mount path). SubPathExpr values containing $(VAR) references are expanded by
+// the kubelet at runtime using the container's environment, which the control plane cannot reliably
+// reproduce, so those mounts are deferred to the agent-reported latestFileNames path.
+//
 // Files that cannot be resolved (e.g. a Secret in a namespace the control plane does not watch,
 // or an unsupported volume source such as an emptyDir written by an init container) are omitted;
 // those fall back to the agent-reported latestFileNames path.
@@ -60,16 +67,28 @@ func (h *eventHandlerImpl) resolveMountedFileNames(
 			continue
 		}
 
+		if strings.Contains(vm.SubPathExpr, "$(") {
+			logger.V(1).Info(
+				"Volume mount uses a SubPathExpr with variable references; "+
+					"deferring mounted-file resolution to agent-reported files",
+				"volume", vm.Name,
+				"mountPath", vm.MountPath,
+				"subPathExpr", vm.SubPathExpr,
+			)
+			continue
+		}
+
+		// SubPath and SubPathExpr are mutually exclusive; a literal SubPathExpr is treated like SubPath.
+		effectiveSubPath := vm.SubPath
+		if effectiveSubPath == "" {
+			effectiveSubPath = vm.SubPathExpr
+		}
+
 		keys := h.resolveVolumeKeys(ctx, logger, namespace, vol)
 		for _, key := range keys {
-			// A mount with a SubPath mounts a single key at the mount path itself.
-			if vm.SubPath != "" {
-				if key == vm.SubPath {
-					fileNameSet[vm.MountPath] = struct{}{}
-				}
-				continue
+			if mounted, ok := mountedPathForKey(vm.MountPath, effectiveSubPath, key); ok {
+				fileNameSet[mounted] = struct{}{}
 			}
-			fileNameSet[path.Join(vm.MountPath, key)] = struct{}{}
 		}
 	}
 
@@ -80,6 +99,30 @@ func (h *eventHandlerImpl) resolveMountedFileNames(
 	sort.Strings(fileNames)
 
 	return fileNames
+}
+
+// mountedPathForKey returns the in-container path at which key is mounted for a volume mount,
+// and whether the key is exposed by the mount at all.
+//
+// subPath is the effective sub-path selector (either VolumeMount.SubPath or a literal
+// VolumeMount.SubPathExpr). When empty, the whole volume is mounted and every key appears under
+// mountPath. When set, only the key that equals subPath (mounted as a single file at mountPath) or
+// keys that live beneath subPath/ (mounted as descendants under mountPath) are exposed; all other
+// keys are not mounted.
+func mountedPathForKey(mountPath, subPath, key string) (string, bool) {
+	if subPath == "" {
+		return path.Join(mountPath, key), true
+	}
+
+	if key == subPath {
+		return mountPath, true
+	}
+
+	if rel, ok := strings.CutPrefix(key, subPath+"/"); ok {
+		return path.Join(mountPath, rel), true
+	}
+
+	return "", false
 }
 
 // resolveVolumeKeys returns the file name keys that a Secret- or ConfigMap-backed volume exposes.
