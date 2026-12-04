@@ -29,6 +29,9 @@ var serversTemplate = gotemplate.Must(
 		"contains": func(str http.LocationType, substr string) bool {
 			return strings.Contains(string(str), substr)
 		},
+		"isMirrorPath": func(path string) bool {
+			return strings.HasPrefix(path, http.InternalMirrorRoutePathPrefix)
+		},
 		"isTrue":             func(value *bool) bool { return value != nil && *value },
 		"headerToNginxVar":   headerToNginxVar,
 		"extAuthResponseVar": func(h string) string { return extAuthResponseVarPrefix + headerToNginxVar(h) },
@@ -1523,7 +1526,7 @@ func extractExternalAuthInternalLocations(locations []http.Location) []http.Loca
 		}
 		authLoc := http.Location{
 			Path:                    path,
-			Type:                    http.InternalLocationType,
+			Type:                    http.AuxiliaryInternalLocationType,
 			ProxyPass:               proxyPass,
 			ProxySetHeaders:         headers,
 			ProxySSLVerify:          ar.ProxySSLVerify,
@@ -1646,7 +1649,7 @@ func extractGuardrailsInternalLocations(locations []http.Location) []http.Locati
 
 		result = append(result, http.Location{
 			Path:                   path,
-			Type:                   http.InternalLocationType,
+			Type:                   http.AuxiliaryInternalLocationType,
 			ProxyPass:              proxyPass,
 			ProxySSLVerify:         proxySSLVerify,
 			GuardrailsProxyPassVar: proxyPassVar,
@@ -1708,7 +1711,7 @@ func extractUniqueJWKSLocations(locations []http.Location) []http.Location {
 
 				jwksLocation := http.Location{
 					Path:      path,
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: loc.AuthJWT.Remote.URI,
 				}
 
