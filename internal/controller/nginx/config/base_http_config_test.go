@@ -1705,6 +1705,72 @@ func TestExecuteBaseHttp_Compression(t *testing.T) {
 	}
 }
 
+func TestExecuteBaseHttp_APIKeySafeLogFormat(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		expSubStrings []string
+		expAbsent     []string
+		conf          dataplane.Configuration
+	}{
+		{
+			name: "with APIKey authentication filter",
+			conf: dataplane.Configuration{
+				HTTPServers: []dataplane.VirtualServer{
+					{
+						PathRules: []dataplane.PathRule{
+							{
+								MatchRules: []dataplane.MatchRule{
+									{
+										Filters: dataplane.HTTPFilters{
+											AuthenticationFilter: &dataplane.AuthenticationFilter{
+												APIKey: &dataplane.AuthAPIKey{},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expSubStrings: []string{
+				fmt.Sprintf("log_format %s", dataplane.APIKeySafeLogFormatName),
+				`"$request_method $request_uri_path $server_protocol"`,
+			},
+			expAbsent: []string{
+				"HTTP/$server_protocol",
+			},
+		},
+		{
+			name: "without authentication filter",
+			conf: dataplane.Configuration{},
+			expAbsent: []string{
+				dataplane.APIKeySafeLogFormatName,
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			res := executeBaseHTTPConfig(test.conf, newEmptyHTTPPolicyGenerator())
+			g.Expect(res).To(HaveLen(1))
+			data := string(res[0].data)
+
+			for _, sub := range test.expSubStrings {
+				g.Expect(data).To(ContainSubstring(sub))
+			}
+			for _, absent := range test.expAbsent {
+				g.Expect(data).NotTo(ContainSubstring(absent))
+			}
+		})
+	}
+}
+
 func TestExecuteBaseHttp_Cache(t *testing.T) {
 	t.Parallel()
 

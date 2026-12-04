@@ -131,13 +131,14 @@ func BuildConfiguration(
 	baseHTTPConfig := buildBaseHTTPConfig(gateway, gatewaySnippetsFilters, gatewayRateLimitPolicies, clusterIPFamily)
 	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway, g.Routes)...)
 	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildCachePurgeShadowPolicies(gateway, g.Routes)...)
+	cachingEnabled := cachingEnabledInPolicies(gateway, g.Routes)
 
 	// When no cache is configured in the NginxProxy resource but a ProxySettingsPolicy enables caching,
 	// generate a minimal default cache zone so the policy's proxy_cache directive references a valid zone.
-	if baseHTTPConfig.Cache == nil && cachingEnabledInPolicies(gateway, g.Routes) {
+	if baseHTTPConfig.Cache == nil && cachingEnabled {
 		baseHTTPConfig.Cache = defaultCacheConfig()
 	}
-	baseHTTPConfig.DefaultCacheKey = buildDefaultCacheKey(gateway, g.Routes)
+	baseHTTPConfig.DefaultCacheKey = buildDefaultCacheKey(gateway, cachingEnabled)
 	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(g.AuthenticationFilters)
 	baseStreamConfig := buildBaseStreamConfig(gateway)
 
@@ -3038,9 +3039,9 @@ func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.Rout
 	return result
 }
 
-// buildDefaultCacheKey returns the hostname-safe proxy_cache_key to set once in the http context.
-func buildDefaultCacheKey(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) string {
-	if !cachingEnabledInPolicies(gateway, routes) {
+// buildDefaultCacheKeyWithCaching returns the hostname-safe proxy_cache_key to set once in the http context.
+func buildDefaultCacheKey(gateway *graph.Gateway, cachingEnabled bool) string {
+	if !cachingEnabled {
 		return ""
 	}
 

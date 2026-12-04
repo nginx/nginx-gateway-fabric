@@ -12898,7 +12898,10 @@ func TestBuildDefaultCacheKey(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			g.Expect(buildDefaultCacheKey(test.gateway, test.routes)).To(Equal(test.expected))
+			g.Expect(buildDefaultCacheKey(
+				test.gateway,
+				cachingEnabledInPolicies(test.gateway, test.routes),
+			)).To(Equal(test.expected))
 		})
 	}
 }
