@@ -1629,8 +1629,15 @@ func (p portPathRules) buildServers() []VirtualServer {
 
 	servers := make([]VirtualServer, 0, serverCount)
 
-	for _, rules := range p {
-		servers = append(servers, rules.buildServers()...)
+	// Sort the ports so that the server order is deterministic across rebuilds.
+	ports := make([]v1.PortNumber, 0, len(p))
+	for port := range p {
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+
+	for _, port := range ports {
+		servers = append(servers, p[port].buildServers()...)
 	}
 
 	return servers
@@ -2891,7 +2898,20 @@ func buildSnippetsForContext(
 
 	snippetsForContext := make([]Snippet, 0)
 
-	for _, filter := range snippetFilters {
+	// Sort the filters by namespace/name so that the include order is deterministic across rebuilds.
+	keys := make([]types.NamespacedName, 0, len(snippetFilters))
+	for key := range snippetFilters {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Namespace != keys[j].Namespace {
+			return keys[i].Namespace < keys[j].Namespace
+		}
+		return keys[i].Name < keys[j].Name
+	})
+
+	for _, key := range keys {
+		filter := snippetFilters[key]
 		if !filter.Valid || !filter.Referenced {
 			continue
 		}
