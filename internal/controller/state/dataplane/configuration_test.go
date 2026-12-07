@@ -3592,6 +3592,47 @@ func TestBuildServers_RouteHostnameMatchesListenerWithoutRoutes(t *testing.T) {
 	g.Expect(wildcardServers[0].PathRules).To(BeEmpty())
 }
 
+func TestPortPathRulesBuildServers_DeterministicOrder(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	rules := make(portPathRules)
+	for _, port := range []v1.PortNumber{8443, 80, 8080} {
+		hpr := newHostPathRules()
+		hpr.rulesPerHost = map[string]map[pathAndType]PathRule{
+			"z.example.com": {},
+			"a.example.com": {},
+		}
+		hpr.listenersForHost = map[string]*graph.Listener{
+			"z.example.com": {},
+			"a.example.com": {},
+		}
+		hpr.port = port
+		rules[port] = hpr
+	}
+
+	expected := []struct {
+		hostname string
+		port     int32
+	}{
+		{"a.example.com", 80},
+		{"z.example.com", 80},
+		{"a.example.com", 8080},
+		{"z.example.com", 8080},
+		{"a.example.com", 8443},
+		{"z.example.com", 8443},
+	}
+
+	for range 20 {
+		servers := rules.buildServers()
+		g.Expect(servers).To(HaveLen(len(expected)))
+		for i, s := range servers {
+			g.Expect(s.Port).To(Equal(expected[i].port))
+			g.Expect(s.Hostname).To(Equal(expected[i].hostname))
+		}
+	}
+}
+
 func TestNewBackendGroup_Mirror(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -9200,6 +9241,48 @@ func TestBuildSnippetForContext(t *testing.T) {
 			snippets := buildSnippetsForContext(test.snippetsFilters, test.ctx)
 			g.Expect(snippets).To(ConsistOf(test.expSnippets))
 		})
+	}
+}
+
+func TestBuildSnippetsForContext_DeterministicOrder(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	makeFilter := func(ns, name string) *graph.SnippetsFilter {
+		return &graph.SnippetsFilter{
+			Source: &ngfAPIv1alpha1.SnippetsFilter{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			},
+			Valid:      true,
+			Referenced: true,
+			Snippets: map[ngfAPIv1alpha1.NginxContext]string{
+				ngfAPIv1alpha1.NginxContextHTTP: name,
+			},
+		}
+	}
+
+	filters := make(map[types.NamespacedName]*graph.SnippetsFilter)
+	for _, f := range []*graph.SnippetsFilter{
+		makeFilter("other-ns", "b"),
+		makeFilter("default", "z"),
+		makeFilter("default", "a"),
+	} {
+		filters[client.ObjectKeyFromObject(f.Source)] = f
+	}
+
+	expNames := []string{
+		createSnippetName(ngfAPIv1alpha1.NginxContextHTTP, types.NamespacedName{Namespace: "default", Name: "a"}),
+		createSnippetName(ngfAPIv1alpha1.NginxContextHTTP, types.NamespacedName{Namespace: "default", Name: "z"}),
+		createSnippetName(ngfAPIv1alpha1.NginxContextHTTP, types.NamespacedName{Namespace: "other-ns", Name: "b"}),
+	}
+
+	for range 20 {
+		snippets := buildSnippetsForContext(filters, ngfAPIv1alpha1.NginxContextHTTP)
+		names := make([]string, 0, len(snippets))
+		for _, s := range snippets {
+			names = append(names, s.Name)
+		}
+		g.Expect(names).To(Equal(expNames))
 	}
 }
 

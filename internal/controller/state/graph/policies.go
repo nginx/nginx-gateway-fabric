@@ -808,7 +808,7 @@ func attachPolicyToListener(
 		return
 	}
 
-	validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, nil)
+	validateAndAttachToListeners(policy, ancestor, gw, validator, []*Listener{listener}, ref.SectionName)
 }
 
 // attachPolicyToListenerSet attaches a policy to a ListenerSet, optionally targeting a specific Listener
