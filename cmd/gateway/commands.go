@@ -192,11 +192,11 @@ func createControllerCommand() *cobra.Command {
 			validator: validateResourceName,
 		}
 		agentTLSSecretName = stringValidatingValue{
-			validator: validateResourceName,
+			validator: validatePlusSecretName,
 			value:     agentTLSSecret,
 		}
 		nginxOneConsoleDataplaneKeySecretName = stringValidatingValue{
-			validator: validateResourceName,
+			validator: validatePlusSecretName,
 		}
 		nginxOneConsoleTelemetryEndpointHost = stringValidatingValue{
 			validator: validateResourceName,
@@ -257,7 +257,7 @@ func createControllerCommand() *cobra.Command {
 
 		plus               bool
 		nginxDockerSecrets = stringSliceValidatingValue{
-			validator: validateResourceName,
+			validator: validatePlusSecretName,
 		}
 
 		watchNamespaces = stringSliceValidatingValue{

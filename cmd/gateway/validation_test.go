@@ -84,8 +84,13 @@ func TestValidatePlusSecretName(t *testing.T) {
 			expErr: true,
 		},
 		{
-			name:   "invalid - reserved name nginx-plus-mgmt-bootstrap",
+			name:   "invalid - exact reserved name nginx-plus-mgmt-bootstrap",
 			value:  "nginx-plus-mgmt-bootstrap",
+			expErr: true,
+		},
+		{
+			name:   "invalid - name ending with reserved suffix",
+			value:  "team-nginx-plus-mgmt-bootstrap",
 			expErr: true,
 		},
 		{

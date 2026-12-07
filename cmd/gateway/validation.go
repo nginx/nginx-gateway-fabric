@@ -49,8 +49,8 @@ func validatePlusSecretName(value string) error {
 	if err := validateResourceName(value); err != nil {
 		return err
 	}
-	if value == provisioner.NginxMgmtBootstrapSecretNameSuffix {
-		return fmt.Errorf("%q is reserved for internal use", provisioner.NginxMgmtBootstrapSecretNameSuffix)
+	if strings.HasSuffix(value, provisioner.NginxMgmtBootstrapSecretNameSuffix) {
+		return fmt.Errorf("name ending in %q is reserved for internal use", provisioner.NginxMgmtBootstrapSecretNameSuffix)
 	}
 	return nil
 }

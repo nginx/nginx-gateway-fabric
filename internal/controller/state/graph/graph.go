@@ -777,9 +777,15 @@ func setPlusSecretContent(
 				plusSecrets[name][idx] = file
 			}
 		} else {
-			plusSecrets[name] = slices.DeleteFunc(plusSecretFiles, func(f PlusSecretFile) bool {
-				return f.Type == PlusReportProxyUsername || f.Type == PlusReportProxyPassword
-			})
+			// Secret absent nil proxy credential Content so stale values are not rendered,
+			// but preserve the PlusSecretFile entries so FieldName metadata survives for
+			// future rebuilds when the Secret is re-created.
+			for idx, file := range plusSecretFiles {
+				if file.Type == PlusReportProxyUsername || file.Type == PlusReportProxyPassword {
+					file.Content = nil
+					plusSecrets[name][idx] = file
+				}
+			}
 		}
 	}
 }

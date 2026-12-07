@@ -28,6 +28,8 @@ var (
 		secrets.PLMS3Secret,
 		// AI Guardrails ExtProcess auth token
 		secrets.GuardrailsTokenKey,
+		// mgmt-bootstrap Secret stores the rendered mgmt.conf under this key.
+		configmaps.MgmtConfKey,
 	}
 
 	configMapKeys = []string{

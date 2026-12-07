@@ -3348,7 +3348,7 @@ func TestSetPlusSecretContent(t *testing.T) {
 			},
 		},
 		{
-			name:           "proxy credentials Secret deleted - entries removed from slice",
+			name:           "proxy credentials Secret deleted - Content niled but entries preserved for restore",
 			clusterSecrets: map[types.NamespacedName]*v1.Secret{},
 			plusSecrets: map[types.NamespacedName][]PlusSecretFile{
 				proxyCredsKey: {
@@ -3357,7 +3357,10 @@ func TestSetPlusSecretContent(t *testing.T) {
 				},
 			},
 			expPlusSecrets: map[types.NamespacedName][]PlusSecretFile{
-				proxyCredsKey: {},
+				proxyCredsKey: {
+					{Type: PlusReportProxyUsername, FieldName: "username", Content: nil},
+					{Type: PlusReportProxyPassword, FieldName: "password", Content: nil},
+				},
 			},
 		},
 		{
@@ -3375,7 +3378,7 @@ func TestSetPlusSecretContent(t *testing.T) {
 			},
 		},
 		{
-			name:           "shared Secret used as JWT and proxy creds - only proxy entries removed when deleted",
+			name:           "shared Secret used as JWT and proxy creds - only proxy Content niled when deleted",
 			clusterSecrets: map[types.NamespacedName]*v1.Secret{},
 			plusSecrets: map[types.NamespacedName][]PlusSecretFile{
 				jwtKey: {
@@ -3387,6 +3390,8 @@ func TestSetPlusSecretContent(t *testing.T) {
 			expPlusSecrets: map[types.NamespacedName][]PlusSecretFile{
 				jwtKey: {
 					{Type: PlusReportJWTToken, FieldName: secrets.LicenseJWTKey, Content: []byte("old-license")},
+					{Type: PlusReportProxyUsername, FieldName: "username", Content: nil},
+					{Type: PlusReportProxyPassword, FieldName: "password", Content: nil},
 				},
 			},
 		},
