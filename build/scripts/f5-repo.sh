@@ -67,13 +67,13 @@ Types: deb
 URIs: ${base}/${F5_DEBIAN_REPO}
 Suites: ${VERSION_CODENAME} ${VERSION_CODENAME}-updates
 Components: main
-Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
 Types: deb
 URIs: ${security}
 Suites: ${VERSION_CODENAME}-security
 Components: main
-Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
     log "${f}: main/updates -> ${base}/${F5_DEBIAN_REPO}, security -> ${security}"
     # apt matches credentials on the exact host name; the file is deleted by restore
