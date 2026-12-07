@@ -319,7 +319,7 @@ func createControllerCommand() *cobra.Command {
 			validator: validateEndpoint,
 		},
 		ProxyCredentialsSecretName: stringValidatingValue{
-			validator: validateResourceName,
+			validator: validatePlusSecretName,
 		},
 	}
 
