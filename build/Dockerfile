@@ -5,7 +5,7 @@ FROM ${DOCKER_REGISTRY}/library/golang:1.27 AS builder
 WORKDIR /go/src/github.com/nginx/nginx-gateway-fabric
 
 COPY go.mod go.sum /go/src/github.com/nginx/nginx-gateway-fabric/
-RUN go mod download
+RUN --mount=type=secret,id=goproxy,env=GOPROXY go mod download
 
 COPY . /go/src/github.com/nginx/nginx-gateway-fabric
 RUN make build

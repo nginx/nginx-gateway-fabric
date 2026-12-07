@@ -30,7 +30,7 @@ GO_LINKER_FLAGS = $(GO_LINKER_FLAGS_OPTIMIZATIONS) $(GO_LINKER_FlAGS_VARS)
 # renovate: datasource=github-tags depName=golangci/golangci-lint
 GOLANGCI_LINT_VERSION = v2.15.0
 # renovate: datasource=github-tags depName=gardener/gardener
-LOGCHECK_VERSION = v1.155.1
+LOGCHECK_VERSION = v1.155.2
 # renovate: datasource=docker depName=kindest/node
 KIND_K8S_VERSION = v1.37.0
 # renovate: datasource=github-tags depName=norwoodj/helm-docs
@@ -48,7 +48,7 @@ CIS_CRDS_URL = https://raw.githubusercontent.com/F5Networks/k8s-bigip-ctlr/v$(CI
 # renovate: datasource=docker depName=node
 NODE_VERSION = 26
 # renovate: datasource=docker depName=quay.io/helmpack/chart-testing
-CHART_TESTING_VERSION = v3.14.0
+CHART_TESTING_VERSION = v3.15.0
 # renovate: datasource=github-tags depName=dadav/helm-schema
 HELM_SCHEMA_VERSION = 0.24.0
 # renovate: datasource=docker depName=rust
@@ -98,7 +98,31 @@ DOCKER_BUILD_PROXY_ARGS = \
 	$(if $(https_proxy),--build-arg https_proxy=$(https_proxy)) \
 	$(if $(NO_PROXY),--build-arg NO_PROXY=$(NO_PROXY))
 
-override NGINX_DOCKER_BUILD_OPTIONS += --build-arg NJS_DIR=$(NJS_DIR) --build-arg NGINX_CONF_DIR=$(NGINX_CONF_DIR) --build-arg BUILD_AGENT=$(BUILD_AGENT) --build-arg DOCKER_REGISTRY=$(DOCKER_REGISTRY) $(DOCKER_BUILD_PROXY_ARGS)
+# Comma needed inside $(if …) because Make interprets a bare comma as an argument separator.
+comma := ,
+
+# F5 Artifactory repo mirror settings.
+# build/scripts/f5-repo.sh routes OS package repos through Artifactory when
+# F5_REPO_TOKEN is set. Credentials are passed as Docker build secrets;
+# non-secret config (host, repo names) goes as build-args.
+# Builds work without any of these (public repos are used).
+F5_REPO_USER  ?=## Artifactory user.
+F5_REPO_TOKEN ?=## Artifactory token.
+F5_REPO_HOST  ?=## Artifactory host.
+F5_ALPINE_REPO ?=## Artifactory remote-repo name for Alpine packages.
+F5_DEBIAN_REPO ?=## Artifactory remote-repo name for Debian packages.
+F5_DEBIAN_SECURITY_REPO ?=## Artifactory remote-repo name for Debian security packages.
+F5_UBI_REPO   ?=## Artifactory remote-repo name for UBI packages.
+
+DOCKER_BUILD_F5_REPO_ARGS = \
+	$(if $(F5_REPO_TOKEN),--secret id=f5-repo-user$(comma)env=F5_REPO_USER --secret id=f5-repo-token$(comma)env=F5_REPO_TOKEN) \
+	$(if $(F5_REPO_HOST),--build-arg F5_REPO_HOST=$(F5_REPO_HOST)) \
+	$(if $(F5_ALPINE_REPO),--build-arg F5_ALPINE_REPO=$(F5_ALPINE_REPO)) \
+	$(if $(F5_DEBIAN_REPO),--build-arg F5_DEBIAN_REPO=$(F5_DEBIAN_REPO)) \
+	$(if $(F5_DEBIAN_SECURITY_REPO),--build-arg F5_DEBIAN_SECURITY_REPO=$(F5_DEBIAN_SECURITY_REPO)) \
+	$(if $(F5_UBI_REPO),--build-arg F5_UBI_REPO=$(F5_UBI_REPO))
+
+override NGINX_DOCKER_BUILD_OPTIONS += --build-arg NJS_DIR=$(NJS_DIR) --build-arg NGINX_CONF_DIR=$(NGINX_CONF_DIR) --build-arg BUILD_AGENT=$(BUILD_AGENT) --build-arg DOCKER_REGISTRY=$(DOCKER_REGISTRY) $(DOCKER_BUILD_PROXY_ARGS) $(DOCKER_BUILD_F5_REPO_ARGS)
 
 .DEFAULT_GOAL := help
 

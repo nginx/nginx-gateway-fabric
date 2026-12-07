@@ -64,6 +64,7 @@ jobs:
       # Strips the `v` prefix once here (v2.8.0 -> 2.8.0) so no later job has
       # to remember which form it needs.
       version: ${{ steps.version.outputs.version }}
+      buildkit_syntax: ${{ steps.buildkit.outputs.buildkit_syntax }}
     steps:
       # Every production artifact is built on the mirror's proxy runner.
       # Without this, an unset variable would build a release on a
@@ -91,6 +92,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      # The git subprocess does not inherit HTTP_PROXY/HTTPS_PROXY,
+      # so it cannot reach github.com from the proxy runner without explicit git config.
+      - name: Configure git to use the proxy
+        run: |
+          git config --global http.proxy "${http_proxy:-${HTTP_PROXY:-}}"
+          git config --global https.proxy "${https_proxy:-${HTTPS_PROXY:-}}"
 
       - name: Setup Golang Environment
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -128,6 +136,15 @@ jobs:
           echo "go_path=$(go env GOPATH)" >> $GITHUB_OUTPUT
           echo "min_k8s_version=v1.32.11" >> $GITHUB_OUTPUT
           echo "k8s_latest=${K8S_KIND_VERSION}" >> $GITHUB_OUTPUT
+
+      - name: Resolve Dockerfile syntax frontend
+        id: buildkit
+        run: |
+          syntax=$(sed -n '1s/^# syntax=//p' build/Dockerfile)
+          test -n "$syntax"
+          echo "buildkit_syntax=${DOCKER_REGISTRY}/${syntax}" >> "$GITHUB_OUTPUT"
+        env:
+          DOCKER_REGISTRY: ${{ vars.DOCKER_REGISTRY || 'docker.io' }}
 
       - name: Check if all the generated files are up to date
         run: make generate-all && git diff --exit-code
@@ -241,7 +258,7 @@ jobs:
   rust-modules:
     name: Build Rust NGINX modules
     needs: [vars]
-    runs-on: ${{ vars.PROXY_RUNNER }}
+    runs-on: ${{ matrix.arch == 'arm64' && vars.PROXY_RUNNER_ARM64 || vars.PROXY_RUNNER }}
     if: github.repository == vars.INTERNAL_REPOSITORY
     permissions:
       contents: read
@@ -320,12 +337,12 @@ jobs:
 
       - name: Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Setup QEMU
-        if: ${{ matrix.arch == 'arm64' }}
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
-          platforms: arm64
+          driver-opts: |
+            env.http_proxy=${{ env.HTTP_PROXY }}
+            env.https_proxy=${{ env.HTTPS_PROXY }}
+            "env.no_proxy=${{ env.NO_PROXY }}"
+            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:v0.32.2
 
       - name: Build Rust modules (${{ matrix.libc }}/${{ matrix.arch }}/${{ matrix.nginx-flavor }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -337,10 +354,11 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           build-args: |
             DOCKER_REGISTRY=${{ vars.DOCKER_REGISTRY }}
+            LIBC=${{ matrix.libc }}
             HTTP_PROXY=${{ env.HTTP_PROXY }}
             HTTPS_PROXY=${{ env.HTTPS_PROXY }}
             NO_PROXY=${{ env.NO_PROXY }}
-            LIBC=${{ matrix.libc }}
+            ${{ needs.vars.outputs.buildkit_syntax != '' && format('BUILDKIT_SYNTAX={0}', needs.vars.outputs.buildkit_syntax) || '' }}
             ${{ matrix.nginx-flavor == 'plus' && format('NGINX_VERSION={0}', steps.nginx-version.outputs.nginx_version) || '' }}
           outputs: type=local,dest=${{ github.workspace }}/rust-modules
           cache-from: type=gha,scope=rust-modules-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.nginx-flavor }}
@@ -457,8 +475,10 @@ jobs:
       runner: ${{ vars.PROXY_RUNNER }}
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
+      buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       # OSS images go to staging too, so publish promotes every image from
       # one place rather than testing a mix of staged and public builds.
+      goproxy: 'artifactory'
       staging: true
     permissions:
       contents: read
@@ -487,8 +507,10 @@ jobs:
       runner: ${{ vars.PROXY_RUNNER }}
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
+      buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       # Licensed packages come from the staging package host: a release ships
       # a specific patched NGINX Plus build, so it must resolve that package.
+      goproxy: 'artifactory'
       staging: true
     permissions:
       contents: read
@@ -517,6 +539,8 @@ jobs:
       runner: ${{ vars.PROXY_RUNNER }}
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
+      buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      goproxy: 'artifactory'
       staging: true
     permissions:
       contents: read
@@ -540,7 +564,9 @@ jobs:
       runner: ${{ vars.PROXY_RUNNER }}
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
+      buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       staging: true
+      goproxy: 'artifactory'
     permissions:
       contents: read
       security-events: write
@@ -645,7 +671,7 @@ jobs:
         enable-experimental: [true, false]
     uses: ./.github/workflows/conformance.yml
     with:
-      runner: ${{ vars.INTERNAL_RUNNER }}
+      runner: ${{ vars.PROXY_RUNNER }}
       image: ${{ matrix.image }}
       k8s-version: ${{ matrix.k8s-version }}
       enable-experimental: ${{ matrix.enable-experimental }}

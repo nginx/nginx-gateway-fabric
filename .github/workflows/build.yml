@@ -24,7 +24,7 @@ on:
       runner:
         required: false
         type: string
-        default: ${{ vars.PROXY_RUNNER }}
+        default: 'ubuntu-26.04'
       oss_registry:
         description: |
           Registry and namespace for the OSS images (ngf, nginx, operator).
@@ -82,6 +82,12 @@ on:
         required: false
         type: string
         default: 'ghcr.io'
+      buildkit_syntax:
+        description: |
+          BuildKit syntax frontend to use for Docker builds.
+        required: false
+        type: string
+        default: ''
       staging:
         description: |
           Build for release prep: push to the staging registry and install
@@ -93,6 +99,16 @@ on:
         required: false
         type: boolean
         default: false
+      goproxy:
+        description: |
+          Go module proxy configuration. When set, exported as GOPROXY for
+          any step or Docker build secret that needs it. Values:
+          'artifactory' — authenticated Artifactory URL from vault
+          credentials (staging selects production vs dev URL);
+          'direct' — https://proxy.golang.org,direct.
+        required: false
+        type: string
+        default: ''
 
 defaults:
   run:
@@ -146,8 +162,18 @@ jobs:
           client-id: ${{ secrets.AZ_VAULT_CLIENT_ID }}
           tenant-id: ${{ secrets.AZ_VAULT_TENANT_ID }}
           vault-name: ${{ secrets.AZ_COMMON_VAULT_NAME }}
-          secret-names: "artifactory-service-user-nginx,artifactory-service-user-nginx-token"
-          env-names: "ARTIFACTORY_USER,ARTIFACTORY_TOKEN"
+          secret-names: "artifactory-service-user-nginx,artifactory-service-user-nginx-token${{ inputs.goproxy == 'artifactory' && (inputs.staging && ',artifactory-go-url' || ',artifactory-go-url-dev') || '' }}"
+          env-names: "ARTIFACTORY_USER,ARTIFACTORY_TOKEN${{ inputs.goproxy == 'artifactory' && ',ARTIFACTORY_GO_URL' || '' }}"
+
+      - name: Configure GOPROXY
+        if: ${{ inputs.goproxy != '' }}
+        run: |
+          if [[ "${{ inputs.goproxy }}" == "artifactory" ]]; then
+            # ARTIFACTORY_GO_URL is set to the appropriate Artifactory Go proxy URL from the vault.
+            echo "GOPROXY=https://${ARTIFACTORY_USER}:${ARTIFACTORY_TOKEN}@${ARTIFACTORY_GO_URL}" >> "$GITHUB_ENV"
+          elif [[ "${{ inputs.goproxy }}" == "direct" ]]; then
+            echo "GOPROXY=https://proxy.golang.org,direct" >> "$GITHUB_ENV"
+          fi
 
       # Release prep's hosts. Held in the vault so that no log names them,
       # this one or the public repository's: the action masks what it fetches.
@@ -263,6 +289,14 @@ jobs:
             echo "NO_PROXY=${NO_PROXY:-${no_proxy:-}}"
           } >> "$GITHUB_ENV"
 
+      - name: Login to F5 Artifactory
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' }}
+        with:
+          registry: ${{ inputs.docker_registry }}
+          username: ${{ env.ARTIFACTORY_USER }}
+          password: ${{ env.ARTIFACTORY_TOKEN }}
+
       - name: Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -271,11 +305,13 @@ jobs:
             env.http_proxy=${{ env.HTTP_PROXY }}
             env.https_proxy=${{ env.HTTPS_PROXY }}
             "env.no_proxy=${{ env.NO_PROXY }}"
+            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:v0.32.2
 
       - name: Setup QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
+          image: "${{ vars.DOCKER_REGISTRY || 'docker.io' }}/tonistiigi/binfmt:latest"
 
       # On an internal runner, whichever repository's label it carries: the
       # public repository's and the mirror's internal runners have different
@@ -285,13 +321,6 @@ jobs:
         with:
           username: ${{ env.DOCKER_USERNAME }}
           password: ${{ env.DOCKER_PASSWORD }}
-
-      - name: Login to F5 Artifactory
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ inputs.docker_registry }}
-          username: ${{ env.ARTIFACTORY_USER }}
-          password: ${{ env.ARTIFACTORY_TOKEN }}
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -409,18 +438,27 @@ jobs:
           build-args: |
             DOCKER_REGISTRY=${{ inputs.docker_registry }}
             GHCR_REGISTRY=${{ inputs.ghcr_registry }}
-            HTTP_PROXY=${{ env.HTTP_PROXY }}
-            HTTPS_PROXY=${{ env.HTTPS_PROXY }}
-            NO_PROXY=${{ env.NO_PROXY }}
+            ${{ inputs.buildkit_syntax != '' && format('BUILDKIT_SYNTAX={0}', inputs.buildkit_syntax) || '' }}
             NJS_DIR=internal/controller/nginx/modules/src
             NGINX_CONF_DIR=internal/controller/nginx/conf
             BUILD_AGENT=gha
             INCLUDE_NAP_WAF=${{ inputs.image == 'plus-nap-waf' && 'true' || 'false' }}
+            HTTP_PROXY=${{ env.HTTP_PROXY }}
+            HTTPS_PROXY=${{ env.HTTPS_PROXY }}
+            NO_PROXY=${{ env.NO_PROXY }}
             ${{ inputs.rust_modules_artifact != '' && 'RUST_MODULES_DIR=rust-modules' || '' }}
+            F5_REPO_HOST=${{ vars.F5_REPO_HOST }}
+            F5_ALPINE_REPO=${{ vars.F5_ALPINE_REPO }}
+            F5_DEBIAN_REPO=${{ vars.F5_DEBIAN_REPO }}
+            F5_DEBIAN_SECURITY_REPO=${{ vars.F5_DEBIAN_SECURITY_REPO }}
+            F5_UBI_REPO=${{ vars.F5_UBI_REPO }}
           secret-envs: |
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.crt=NGINX_CRT' || '' }}
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.key=NGINX_KEY' || '' }}
             ${{ inputs.staging && 'nginx-pkg-hosts=NGINX_PKG_HOSTS' || '' }}
+            ${{ env.GOPROXY != '' && 'goproxy=GOPROXY' || '' }}
+            ${{ vars.F5_REPO_HOST != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
+            ${{ vars.F5_REPO_HOST != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
 
       # Minted after the build: one from before it expires during a long build.
       - name: Get an Id Token for the staging push

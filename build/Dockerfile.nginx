@@ -25,7 +25,15 @@ ARG TARGETARCH
 ARG NGINX_OSS_PKG_HOST=packages.nginx.org
 ARG NGINX_AGENT_PKG_HOST=packages.nginx.org
 
-RUN apk update && apk upgrade --no-cache curl libcrypto3 libssl3 zlib
+ARG F5_REPO_HOST
+ARG F5_ALPINE_REPO
+
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && apk update && apk upgrade --no-cache curl libcrypto3 libssl3 zlib \
+    && /tmp/f5-repo.sh restore
 
 RUN --mount=type=secret,id=nginx-pkg-hosts,required=false \
     --mount=type=secret,id=nginx-repo.crt,dst=/etc/apk/cert.pem,mode=0644,required=false \
@@ -49,8 +57,14 @@ RUN --mount=type=secret,id=nginx-pkg-hosts,required=false \
     && rm -f /tmp/repositories
 
 # Build nginx-agent from source
-RUN if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=goproxy,env=GOPROXY,required=false \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
         apk add --no-cache git go make \
+        && /tmp/f5-repo.sh restore \
         && git clone --branch ${NGINX_AGENT_BRANCH} --depth 1 https://github.com/nginx/agent.git /tmp/agent \
         && cd /tmp/agent \
         && make build \
@@ -60,9 +74,16 @@ RUN if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
         && cd / \
         && rm -rf /tmp/agent \
         && apk del git go make; \
+    else \
+        /tmp/f5-repo.sh restore; \
     fi
 
-RUN apk add --no-cache bash ca-certificates \
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && apk add --no-cache bash ca-certificates \
+    && /tmp/f5-repo.sh restore \
     && mkdir -p /usr/lib/nginx/modules \
     # forward request and error logs to docker log collector
     && ln -sf /dev/stdout /var/log/nginx/access.log \
