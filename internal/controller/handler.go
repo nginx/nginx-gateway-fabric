@@ -1275,11 +1275,12 @@ func getGatewayAddresses(
 }
 
 // gatewayExpectsLoadBalancerIngress returns true when the Gateway declares at least one
-// IP-type spec address, meaning the provisioner will patch the Service's LoadBalancer
-// Ingress status with those IPs.
+// IP-type spec address with a non-empty value, meaning the provisioner will patch the
+// Service's LoadBalancer Ingress status with those IPs.
+// Empty values are treated as automatic address assignment requests.
 func gatewayExpectsLoadBalancerIngress(gateway *graph.Gateway) bool {
 	for _, addr := range gateway.Source.Spec.Addresses {
-		if addr.Type != nil && *addr.Type == gatewayv1.IPAddressType {
+		if addr.Type != nil && *addr.Type == gatewayv1.IPAddressType && addr.Value != "" {
 			return true
 		}
 	}
