@@ -3312,25 +3312,93 @@ func TestIsNGFPolicyRelevantPanics(t *testing.T) {
 	g.Expect(isRelevant).To(Panic())
 }
 
-func TestSetPlusSecretContent_ClearsStaleProxyCredentialsOnDeletion(t *testing.T) {
+func TestSetPlusSecretContent(t *testing.T) {
 	t.Parallel()
-	g := NewWithT(t)
 
-	proxySecretName := types.NamespacedName{Namespace: "ngf", Name: "proxy-creds"}
+	proxyCredsKey := types.NamespacedName{Name: "proxy-creds", Namespace: "ngf"}
+	jwtKey := types.NamespacedName{Name: "license", Namespace: "ngf"}
 
-	plusSecrets := map[types.NamespacedName][]PlusSecretFile{
-		proxySecretName: {
-			{FieldName: "username", Type: PlusReportProxyUsername, Content: []byte("olduser")},
-			{FieldName: "password", Type: PlusReportProxyPassword, Content: []byte("oldpass")},
+	tests := []struct {
+		clusterSecrets map[types.NamespacedName]*v1.Secret
+		plusSecrets    map[types.NamespacedName][]PlusSecretFile
+		expPlusSecrets map[types.NamespacedName][]PlusSecretFile
+		name           string
+	}{
+		{
+			name: "Secret exists - proxy credential content is set",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{
+				proxyCredsKey: {
+					Data: map[string][]byte{
+						"username": []byte("myuser"),
+						"password": []byte("mypass"),
+					},
+				},
+			},
+			plusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				proxyCredsKey: {
+					{Type: PlusReportProxyUsername, FieldName: "username"},
+					{Type: PlusReportProxyPassword, FieldName: "password"},
+				},
+			},
+			expPlusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				proxyCredsKey: {
+					{Type: PlusReportProxyUsername, FieldName: "username", Content: []byte("myuser")},
+					{Type: PlusReportProxyPassword, FieldName: "password", Content: []byte("mypass")},
+				},
+			},
+		},
+		{
+			name:           "proxy credentials Secret deleted - entries removed from slice",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{},
+			plusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				proxyCredsKey: {
+					{Type: PlusReportProxyUsername, FieldName: "username", Content: []byte("olduser")},
+					{Type: PlusReportProxyPassword, FieldName: "password", Content: []byte("oldpass")},
+				},
+			},
+			expPlusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				proxyCredsKey: {},
+			},
+		},
+		{
+			name:           "non-proxy Secret deleted - non-proxy entries preserved with stale content",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{},
+			plusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				jwtKey: {
+					{Type: PlusReportJWTToken, FieldName: secrets.LicenseJWTKey, Content: []byte("old-license")},
+				},
+			},
+			expPlusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				jwtKey: {
+					{Type: PlusReportJWTToken, FieldName: secrets.LicenseJWTKey, Content: []byte("old-license")},
+				},
+			},
+		},
+		{
+			name:           "shared Secret used as JWT and proxy creds - only proxy entries removed when deleted",
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{},
+			plusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				jwtKey: {
+					{Type: PlusReportJWTToken, FieldName: secrets.LicenseJWTKey, Content: []byte("old-license")},
+					{Type: PlusReportProxyUsername, FieldName: "username", Content: []byte("olduser")},
+					{Type: PlusReportProxyPassword, FieldName: "password", Content: []byte("oldpass")},
+				},
+			},
+			expPlusSecrets: map[types.NamespacedName][]PlusSecretFile{
+				jwtKey: {
+					{Type: PlusReportJWTToken, FieldName: secrets.LicenseJWTKey, Content: []byte("old-license")},
+				},
+			},
 		},
 	}
 
-	// Secret no longer in cluster (deleted).
-	setPlusSecretContent(map[types.NamespacedName]*v1.Secret{}, plusSecrets)
-
-	for _, file := range plusSecrets[proxySecretName] {
-		g.Expect(file.Content).To(BeNil(),
-			"stale proxy credential content must be cleared when the source Secret is deleted")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			setPlusSecretContent(test.clusterSecrets, test.plusSecrets)
+			g.Expect(test.plusSecrets).To(Equal(test.expPlusSecrets))
+		})
 	}
 }
 

@@ -50,7 +50,11 @@ const (
 	defaultNginxErrorLogLevel        = "info"
 	nginxIncludesConfigMapNameSuffix = "includes-bootstrap"
 	nginxAgentConfigMapNameSuffix    = "agent-config"
-	metricsServiceName               = "metrics"
+	// NginxMgmtBootstrapSecretNameSuffix is the fixed suffix for the provisioner-managed
+	// mgmt-bootstrap Secret. Exported so the CLI validation layer can reject any user-provided
+	// Plus Secret name equal to this value, preventing suffix collision in assignNamedSecret.
+	NginxMgmtBootstrapSecretNameSuffix = "nginx-plus-mgmt-bootstrap" //nolint:gosec
+	metricsServiceName                 = "metrics"
 	// metricsServiceLabel marks the metrics Service, so the ServiceMonitor never selects the traffic Service.
 	metricsServiceLabel = "gateway.nginx.org/metrics-service"
 	// trafficServiceLabel marks the traffic Service, so an IngressLink never selects the metrics Service.
@@ -135,7 +139,7 @@ func (p *NginxProvisioner) buildNginxResourceObjects(
 	// do some processing to ensure the generated results are the same each time.
 
 	// build resource names
-	resourceNames := p.buildResourceNames(resourceName, gateway.GetUID())
+	resourceNames := p.buildResourceNames(resourceName)
 
 	// build labels, annotations, and objectMeta
 	selectorLabels, labels, annotations := p.buildLabelsAndAnnotations(resourceName, gateway)
@@ -393,9 +397,7 @@ func (p *NginxProvisioner) buildHPAAndPDB(
 }
 
 // buildResourceNames builds all the resource names for a given gateway resource name.
-// For Plus Gateways, the mgmt-bootstrap Secret name incorporates the Gateway UID so it
-// cannot collide with any user-provided source Secret name.
-func (p *NginxProvisioner) buildResourceNames(resourceName string, gatewayUID types.UID) resourceNames {
+func (p *NginxProvisioner) buildResourceNames(resourceName string) resourceNames {
 	names := resourceNames{
 		nginxIncludesConfigMap: controller.CreateNginxResourceName(resourceName, nginxIncludesConfigMapNameSuffix),
 		nginxAgentConfigMap:    controller.CreateNginxResourceName(resourceName, nginxAgentConfigMapNameSuffix),
@@ -411,7 +413,7 @@ func (p *NginxProvisioner) buildResourceNames(resourceName string, gatewayUID ty
 		if p.cfg.PlusUsageConfig.ClientSSLSecretName != "" {
 			names.clientSSL = controller.CreateNginxResourceName(resourceName, p.cfg.PlusUsageConfig.ClientSSLSecretName)
 		}
-		names.mgmtBootstrap = controller.CreateNginxResourceName(resourceName, string(gatewayUID))
+		names.mgmtBootstrap = controller.CreateNginxResourceName(resourceName, NginxMgmtBootstrapSecretNameSuffix)
 	}
 
 	if p.cfg.NginxOneConsoleTelemetryConfig.DataplaneKeySecretName != "" {
@@ -1476,7 +1478,7 @@ func (p *NginxProvisioner) NginxImage(gateway *graph.Gateway, resourceName strin
 		gateway.EffectiveNginxProxy,
 		ports,
 		selectorLabels,
-		p.buildResourceNames(resourceName, gateway.Source.GetUID()),
+		p.buildResourceNames(resourceName),
 	)
 
 	switch obj := workload.(type) {

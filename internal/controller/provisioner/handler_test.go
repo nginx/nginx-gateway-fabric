@@ -319,7 +319,7 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 
 			mgmtBootstrapSecret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      controller.CreateNginxResourceName("gw-nginx", testGatewayUID),
+					Name:      controller.CreateNginxResourceName("gw-nginx", NginxMgmtBootstrapSecretNameSuffix),
 					Namespace: "default",
 					Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
 				},
@@ -453,7 +453,7 @@ func TestHandleEventBatch_ProxyCredentialsDeletion(t *testing.T) {
 
 			mgmtSecret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      controller.CreateNginxResourceName("gw-nginx", testGatewayUID),
+					Name:      controller.CreateNginxResourceName("gw-nginx", NginxMgmtBootstrapSecretNameSuffix),
 					Namespace: "default",
 					Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
 				},
@@ -540,7 +540,7 @@ func TestHandleEventBatch_MgmtBootstrapSecretEdit(t *testing.T) {
 	// Register the gateway in the gateways map so updateOrDeleteResources can find it.
 	handler.HandleEventBatch(ctx, logger, events.EventBatch{&events.UpsertEvent{Resource: gateway}})
 
-	mgmtBootstrapKey := types.NamespacedName{Name: "gw-nginx-" + testGatewayUID, Namespace: "default"}
+	mgmtBootstrapKey := types.NamespacedName{Name: "gw-nginx-" + NginxMgmtBootstrapSecretNameSuffix, Namespace: "default"}
 
 	// Create the mgmt-bootstrap Secret with known content and register it in the store,
 	// so the store holds its initial ResourceVersion.
@@ -710,7 +710,7 @@ func TestHandleEventBatch_Delete(t *testing.T) {
 	// if the mgmt-bootstrap Secret is deleted, it should be re-created
 	mgmtBootstrapSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "gw-nginx-" + testGatewayUID,
+			Name:      "gw-nginx-" + NginxMgmtBootstrapSecretNameSuffix,
 			Namespace: "default",
 			Labels:    map[string]string{"app": "nginx", controller.GatewayLabel: "gw"},
 		},

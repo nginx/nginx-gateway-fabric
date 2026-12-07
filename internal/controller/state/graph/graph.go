@@ -770,11 +770,6 @@ func setPlusSecretContent(
 			for idx, file := range plusSecretFiles {
 				content, ok := secret.Data[file.FieldName]
 				if !ok {
-					if file.Type == PlusReportProxyUsername || file.Type == PlusReportProxyPassword {
-						file.Content = nil
-						plusSecrets[name][idx] = file
-						continue
-					}
 					panic(fmt.Errorf("NGINX Plus Secret did not have expected field %q", file.FieldName))
 				}
 
@@ -782,14 +777,9 @@ func setPlusSecretContent(
 				plusSecrets[name][idx] = file
 			}
 		} else {
-			// Secret deleted — clear any cached proxy credentials so they are not
-			// forwarded through buildAuxiliarySecrets on subsequent graph rebuilds.
-			for idx, file := range plusSecretFiles {
-				if file.Type == PlusReportProxyUsername || file.Type == PlusReportProxyPassword {
-					file.Content = nil
-					plusSecrets[name][idx] = file
-				}
-			}
+			plusSecrets[name] = slices.DeleteFunc(plusSecretFiles, func(f PlusSecretFile) bool {
+				return f.Type == PlusReportProxyUsername || f.Type == PlusReportProxyPassword
+			})
 		}
 	}
 }

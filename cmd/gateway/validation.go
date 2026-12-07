@@ -11,6 +11,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/provisioner"
 )
 
 const (
@@ -38,6 +40,18 @@ func validateGatewayControllerName(value string) error {
 		return fmt.Errorf("invalid gateway controller name: %s; expected format is DOMAIN/PATH", value)
 	}
 
+	return nil
+}
+
+// validatePlusSecretName validates a Plus Secret name, rejecting the reserved suffix
+// provisioner.NginxMgmtBootstrapSecretNameSuffix to prevent suffix collision in assignNamedSecret.
+func validatePlusSecretName(value string) error {
+	if err := validateResourceName(value); err != nil {
+		return err
+	}
+	if value == provisioner.NginxMgmtBootstrapSecretNameSuffix {
+		return fmt.Errorf("%q is reserved for internal use", provisioner.NginxMgmtBootstrapSecretNameSuffix)
+	}
 	return nil
 }
 

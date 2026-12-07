@@ -300,7 +300,7 @@ func createControllerCommand() *cobra.Command {
 
 	usageReportParams := usageReportParams{
 		SecretName: stringValidatingValue{
-			validator: validateResourceName,
+			validator: validatePlusSecretName,
 			value:     "nplus-license",
 		},
 		Endpoint: stringValidatingValue{
@@ -310,10 +310,10 @@ func createControllerCommand() *cobra.Command {
 			validator: validateEndpointOptionalPort,
 		},
 		ClientSSLSecretName: stringValidatingValue{
-			validator: validateResourceName,
+			validator: validatePlusSecretName,
 		},
 		CASecretName: stringValidatingValue{
-			validator: validateResourceName,
+			validator: validatePlusSecretName,
 		},
 		ProxyHost: stringValidatingValue{
 			validator: validateEndpoint,
