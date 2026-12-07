@@ -1629,8 +1629,15 @@ func (p portPathRules) buildServers() []VirtualServer {
 
 	servers := make([]VirtualServer, 0, serverCount)
 
-	for _, rules := range p {
-		servers = append(servers, rules.buildServers()...)
+	// Sort the ports so that the server order is deterministic across rebuilds.
+	ports := make([]v1.PortNumber, 0, len(p))
+	for port := range p {
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+
+	for _, port := range ports {
+		servers = append(servers, p[port].buildServers()...)
 	}
 
 	return servers
@@ -1930,6 +1937,13 @@ func (hpr *hostPathRules) buildServers() []VirtualServer {
 				}
 			}
 
+			// Skip the 404 server if a route already generated a server for this hostname (e.g., a route without
+			// hostnames attached to a wildcard listener). That server handles unmatched requests itself, and NGINX
+			// only uses the first of two servers with the same server_name, so the 404 server could shadow it.
+			if _, exists := hpr.rulesPerHost[hostname]; exists {
+				continue
+			}
+
 			servers = append(servers, s)
 		}
 	}
@@ -1946,7 +1960,8 @@ func (hpr *hostPathRules) buildServers() []VirtualServer {
 	}
 
 	// We sort the servers so the order is preserved after reconfiguration.
-	sort.Slice(servers, func(i, j int) bool {
+	// The sort is stable so that servers with the same hostname keep their insertion order.
+	sort.SliceStable(servers, func(i, j int) bool {
 		return servers[i].Hostname < servers[j].Hostname
 	})
 
@@ -2883,7 +2898,20 @@ func buildSnippetsForContext(
 
 	snippetsForContext := make([]Snippet, 0)
 
-	for _, filter := range snippetFilters {
+	// Sort the filters by namespace/name so that the include order is deterministic across rebuilds.
+	keys := make([]types.NamespacedName, 0, len(snippetFilters))
+	for key := range snippetFilters {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Namespace != keys[j].Namespace {
+			return keys[i].Namespace < keys[j].Namespace
+		}
+		return keys[i].Name < keys[j].Name
+	})
+
+	for _, key := range keys {
+		filter := snippetFilters[key]
 		if !filter.Valid || !filter.Referenced {
 			continue
 		}

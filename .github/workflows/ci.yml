@@ -33,6 +33,7 @@ jobs:
       min_k8s_version: ${{ steps.vars.outputs.min_k8s_version }}
       k8s_latest: ${{ steps.vars.outputs.k8s_latest }}
       helm_changes: ${{ steps.filter.outputs.charts }}
+      skip_functional_conformance: ${{ steps.filter.outputs.product == 'false' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,16 +47,48 @@ jobs:
             go.sum
             tests/go.sum
 
+      # Functional and conformance tests run only when a pull request changes
+      # something they depend on. Every changed file counts as product code
+      # unless it matches one of the '!' exclusions, so new paths run the full
+      # suites by default. Keep exclusions to files the suites never read.
+      # 'charts' and 'rbac' have no exclusions, so 'some-with-excludes' does not
+      # change their results.
       - name: Check for changes
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
+          predicate-quantifier: some-with-excludes
           filters: |
             charts:
             - charts/nginx-gateway-fabric/**/*
             rbac:
             - operators/**/*
             - charts/nginx-gateway-fabric/**/*
+            product:
+            - '**'
+            - '!docs/**'
+            - '!design/**'
+            - '!dev/**'
+            - '!debug/**'
+            - '!examples/!(helm)/**'
+            - '!**/*.md'
+            - '!.github/skills/**'
+            - '!.github/ISSUE_TEMPLATE/**'
+            - '!.github/PULL_REQUEST_TEMPLATE*'
+            - '!.github/CODEOWNERS'
+            - '!.github/workflows/labeler.yml'
+            - '!.github/workflows/stale.yml'
+            - '!.github/workflows/scorecards.yml'
+            - '!.github/workflows/codeql-analysis.yml'
+            - '!.github/workflows/dependency-review.yml'
+            - '!operators/bundle/**'
+            - '!operators/config/**'
+            - '!operators/bundle.Dockerfile'
+            - '!operators/Dockerfile'
+            - '!operators/Makefile'
+            - '!operators/PROJECT'
+            - '!operators/README.md'
+            - '!operators/watches.yaml'
 
       - name: Output Variables
         id: vars
@@ -127,7 +160,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js Environment
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: 'npm'
@@ -283,7 +316,7 @@ jobs:
       - name: Build binary
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: v2.20.3 # renovate: datasource=github-tags depName=goreleaser/goreleaser
+          version: v2.20.4 # renovate: datasource=github-tags depName=goreleaser/goreleaser
           # On PRs: one target for speed, since tests run on amd64.
           args: ${{ github.event_name == 'pull_request' && 'build --single-target --snapshot' || 'build --snapshot' }} --clean
         env:
@@ -413,6 +446,7 @@ jobs:
     if: >-
       github.repository == 'nginx/nginx-gateway-fabric' &&
       (always() &&
+      (github.event_name != 'pull_request' || needs.vars.outputs.skip_functional_conformance != 'true') &&
       needs.vars.result == 'success' &&
       needs.build-oss.result == 'success' &&
       (needs.build-plus.result == 'success' || needs.build-plus.result == 'skipped') &&
@@ -443,6 +477,7 @@ jobs:
     if: >-
       github.repository == 'nginx/nginx-gateway-fabric' &&
       (always() &&
+      (github.event_name != 'pull_request' || needs.vars.outputs.skip_functional_conformance != 'true') &&
       needs.vars.result == 'success' &&
       needs.build-oss.result == 'success' &&
       (needs.build-plus.result == 'success' || needs.build-plus.result == 'skipped'))
