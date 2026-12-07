@@ -190,7 +190,7 @@ jobs:
 
   rust-modules:
     name: Build Rust Modules
-    runs-on: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && format('ubuntu-26.04-{0}', matrix.arch) || format('ubuntu-26.04-{0}', matrix.arch) }}
+    runs-on: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && format('ubuntu-26.04-{0}', matrix.arch) || 'ubuntu-26.04' }}
     needs: [vars]
     if: github.repository == 'nginx/nginx-gateway-fabric'
     strategy:
