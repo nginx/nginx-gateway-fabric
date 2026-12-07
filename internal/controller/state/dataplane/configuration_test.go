@@ -3623,8 +3623,13 @@ func TestPortPathRulesBuildServers_DeterministicOrder(t *testing.T) {
 		{"z.example.com", 8443},
 	}
 
+	gw := &graph.Gateway{
+		Source: &v1.Gateway{},
+		Valid:  true,
+	}
+
 	for range 20 {
-		servers := rules.buildServers()
+		servers := rules.buildServers(gw)
 		g.Expect(servers).To(HaveLen(len(expected)))
 		for i, s := range servers {
 			g.Expect(s.Port).To(Equal(expected[i].port))
