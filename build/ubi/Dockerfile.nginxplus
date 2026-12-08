@@ -13,7 +13,7 @@ FROM scratch AS nginx-files
 ADD --link --chown=101:1001 https://nginx.org/keys/nginx_signing.key nginx_signing.key
 
 # Render the repository definitions with the configured package hosts.
-FROM alpine:3.24 AS nginx-repos
+FROM alpine:3.25 AS nginx-repos
 
 ARG NGINX_PLUS_PKG_HOST=pkgs.nginx.com
 # Divergence: this image takes the agent from packages.nginx.org, the Alpine

@@ -41,7 +41,7 @@ ARG NGINX_PLUS_SOURCE_VERSION=1.31.8
 ARG LIBC=musl
 
 # ── musl (Alpine) nginx source ──────────────────────────────────────────
-FROM alpine:3.24 AS nginx-source-musl
+FROM alpine:3.25 AS nginx-source-musl
 
 ARG NGINX_VERSION
 
