@@ -1593,7 +1593,6 @@
           "type": "object"
         },
         "strategy": {
-          "default": {},
           "description": "The rollout strategy for the NGINX Gateway Fabric control plane Deployment. Leave empty to use Kubernetes defaults.",
           "required": [],
           "title": "strategy",
