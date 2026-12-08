@@ -1,7 +1,8 @@
 package policies_test
 
 import (
-	. "github.com/onsi/ginkgo/v2"
+	"testing"
+
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -11,7 +12,9 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 )
 
-var _ = Describe("Policy CompositeValidator", func() {
+func TestPolicyCompositeValidator(t *testing.T) {
+	t.Parallel()
+
 	orangeGVK := schema.GroupVersionKind{Group: "fruit", Version: "1", Kind: "orange"}
 	orangePolicy := &policiesfakes.PolicyMock{
 		GetNameFunc: func() string {
@@ -76,53 +79,58 @@ var _ = Describe("Policy CompositeValidator", func() {
 		},
 	)
 
-	Context("Validation", func() {
-		When("Policy is registered with manager", func() {
-			It("Validates the policy", func() {
+	t.Run("Validation", func(t *testing.T) {
+		t.Run("Policy is registered with manager", func(t *testing.T) {
+			t.Run("Validates the policy", func(t *testing.T) {
+				g := NewWithT(t)
 				globalSettings := &policies.GlobalSettings{}
 
 				conds := mgr.Validate(applePolicy)
-				Expect(conds).To(HaveLen(1))
-				Expect(conds[0].Message).To(Equal("Apple error"))
+				g.Expect(conds).To(HaveLen(1))
+				g.Expect(conds[0].Message).To(Equal("Apple error"))
 
 				conds = mgr.ValidateGlobalSettings(applePolicy, globalSettings)
-				Expect(conds).To(HaveLen(1))
-				Expect(conds[0].Message).To(Equal("Apple global settings error"))
+				g.Expect(conds).To(HaveLen(1))
+				g.Expect(conds[0].Message).To(Equal("Apple global settings error"))
 				conds = mgr.Validate(orangePolicy)
-				Expect(conds).To(HaveLen(1))
-				Expect(conds[0].Message).To(Equal("Orange error"))
+				g.Expect(conds).To(HaveLen(1))
+				g.Expect(conds[0].Message).To(Equal("Orange error"))
 
 				conds = mgr.ValidateGlobalSettings(orangePolicy, globalSettings)
-				Expect(conds).To(HaveLen(1))
-				Expect(conds[0].Message).To(Equal("Orange global settings error"))
+				g.Expect(conds).To(HaveLen(1))
+				g.Expect(conds[0].Message).To(Equal("Orange global settings error"))
 			})
-			It("Returns whether the policies conflict", func() {
-				Expect(mgr.Conflicts(applePolicy, applePolicy)).To(BeTrue())
-				Expect(mgr.Conflicts(orangePolicy, orangePolicy)).To(BeFalse())
+			t.Run("Returns whether the policies conflict", func(t *testing.T) {
+				g := NewWithT(t)
+				g.Expect(mgr.Conflicts(applePolicy, applePolicy)).To(BeTrue())
+				g.Expect(mgr.Conflicts(orangePolicy, orangePolicy)).To(BeFalse())
 			})
 		})
-		When("Policy is not registered with manager", func() {
-			It("Panics on call to validate", func() {
+		t.Run("Policy is not registered with manager", func(t *testing.T) {
+			t.Run("Panics on call to validate", func(t *testing.T) {
+				g := NewWithT(t)
 				validate := func() {
 					_ = mgr.Validate(&policiesfakes.PolicyMock{})
 				}
 
-				Expect(validate).To(Panic())
+				g.Expect(validate).To(Panic())
 			})
-			It("panics on call to conflicts", func() {
+			t.Run("panics on call to conflicts", func(t *testing.T) {
+				g := NewWithT(t)
 				conflict := func() {
 					_ = mgr.Conflicts(&policiesfakes.PolicyMock{}, &policiesfakes.PolicyMock{})
 				}
 
-				Expect(conflict).To(Panic())
+				g.Expect(conflict).To(Panic())
 			})
-			It("panics on call to conflicts when no validator is registered for policy", func() {
+			t.Run("panics on call to conflicts when no validator is registered for policy", func(t *testing.T) {
+				g := NewWithT(t)
 				conflict := func() {
 					_ = mgr.Conflicts(bananaPolicy, bananaPolicy)
 				}
 
-				Expect(conflict).To(Panic())
+				g.Expect(conflict).To(Panic())
 			})
 		})
 	})
-})
+}
