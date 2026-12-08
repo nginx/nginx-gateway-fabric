@@ -121,6 +121,9 @@ nginxGateway:
   # -- The number of replicas of the NGINX Gateway Fabric Deployment. This value is ignored if autoscaling.enable is true.
   replicas: 1
 
+  # -- The rollout strategy for the NGINX Gateway Fabric control plane Deployment. Leave empty to use Kubernetes defaults.
+  strategy: {}
+
   # The configuration for leader election.
   leaderElection:
     # -- Enable leader election. Leader election is used to avoid multiple replicas of the NGINX Gateway Fabric
