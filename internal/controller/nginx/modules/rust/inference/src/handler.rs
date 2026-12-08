@@ -1950,10 +1950,10 @@ unsafe fn request_authority(req: &ngx_http_request_t) -> &[u8] {
 #[cfg(test)]
 mod header_mutation_tests {
     use super::*;
+    use crate::codec::test_util::header_value as make_header_value;
     use envoy_types::pb::envoy::config::core::v3::HeaderValueOption;
     use envoy_types::pb::envoy::service::ext_proc::v3::HeaderMutation;
     use envoy_types::pb::google::protobuf::BoolValue;
-    use crate::codec::test_util::header_value as make_header_value;
 
     // Boxes keep C pointers stable even when the owning vectors grow.
     #[derive(Default)]

@@ -18,9 +18,9 @@ pub(crate) mod test_util {
     use envoy_types::pb::envoy::config::core::v3::{
         HeaderValue, HeaderValueOption, header_value_option::HeaderAppendAction,
     };
+    use envoy_types::pb::envoy::service::ext_proc::v3::ImmediateResponse;
     use envoy_types::pb::envoy::service::ext_proc::v3::{HeaderMutation, ProcessingRequest};
     use envoy_types::pb::envoy::r#type::v3::HttpStatus;
-    use envoy_types::pb::envoy::service::ext_proc::v3::ImmediateResponse;
     use prost::Message;
 
     use super::grpc;

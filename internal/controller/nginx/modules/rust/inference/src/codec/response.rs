@@ -208,8 +208,8 @@ fn extract_endpoint_from_metadata(resp: &ProcessingResponse) -> Option<Vec<u8>> 
 mod tests {
     use envoy_types::pb::envoy::config::core::v3::HeaderValueOption;
     use envoy_types::pb::envoy::service::ext_proc::v3::{
-        BodyMutation, BodyResponse, CommonResponse, HeadersResponse,
-        ImmediateResponse, ProcessingResponse, StreamedBodyResponse, processing_response,
+        BodyMutation, BodyResponse, CommonResponse, HeadersResponse, ImmediateResponse,
+        ProcessingResponse, StreamedBodyResponse, processing_response,
     };
 
     use super::*;
