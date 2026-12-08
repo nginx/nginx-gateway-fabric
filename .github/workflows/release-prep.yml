@@ -66,16 +66,21 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       buildkit_syntax: ${{ steps.buildkit.outputs.buildkit_syntax }}
     steps:
-      # Every production artifact is built on the mirror's proxy runner.
-      # Without this, an unset variable would build a release on a
-      # GitHub-hosted runner and say nothing.
       - name: Assert the proxy runner is configured
         env:
           PROXY_RUNNER: ${{ vars.PROXY_RUNNER }}
+          PROXY_RUNNER_ARM64: ${{ vars.PROXY_RUNNER_ARM64 }}
         run: |
-          [ -n "${PROXY_RUNNER}" ] && exit 0
-          echo "::error title=PROXY_RUNNER is not set::Set the PROXY_RUNNER repository variable to the mirror's proxy runner label. Release builds must not run on GitHub-hosted runners."
-          exit 1
+          rc=0
+          if [ -z "${PROXY_RUNNER}" ]; then
+            echo "::error title=PROXY_RUNNER is not set::Set the PROXY_RUNNER repository variable to the mirror's proxy runner label. Release builds must not run on GitHub-hosted runners."
+            rc=1
+          fi
+          if [ -z "${PROXY_RUNNER_ARM64}" ]; then
+            echo "::error title=PROXY_RUNNER_ARM64 is not set::Set the PROXY_RUNNER_ARM64 repository variable to the ARM64 proxy runner label. Rust module arm64 legs cannot run on an amd64 runner."
+            rc=1
+          fi
+          exit $rc
 
       # No branch input by design: the signing certificate names the
       # dispatched ref, and publish rejects anything not signed on internal/release-X.Y.
@@ -189,6 +194,18 @@ jobs:
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Get Artifactory credentials from vault
+        uses: nginx/ci-self-hosted/.github/actions/get-from-vault@2ac905a974d15594f0e03697b4f88916fbb3694d
+        with:
+          client-id: ${{ secrets.AZ_VAULT_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZ_VAULT_TENANT_ID }}
+          vault-name: ${{ secrets.AZ_COMMON_VAULT_NAME }}
+          secret-names: "artifactory-service-user-nginx,artifactory-service-user-nginx-token,artifactory-go-url"
+          env-names: "ARTIFACTORY_USER,ARTIFACTORY_TOKEN,ARTIFACTORY_URL"
+
+      - name: Configure GOPROXY
+        run: echo "GOPROXY=https://${ARTIFACTORY_USER}:${ARTIFACTORY_TOKEN}@${ARTIFACTORY_URL}" >> "$GITHUB_ENV"
 
       - name: Build binary
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
