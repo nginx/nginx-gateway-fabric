@@ -1603,7 +1603,12 @@ var _ = Describe("getGatewayAddresses", func() {
 			},
 		}
 
-		service := v1.Service{
+		svcName := controller.CreateNginxResourceName("gw-empty-addr", "nginx")
+		service := &v1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      svcName,
+				Namespace: "test",
+			},
 			Spec: v1.ServiceSpec{
 				Type: v1.ServiceTypeLoadBalancer,
 			},
@@ -1616,7 +1621,9 @@ var _ = Describe("getGatewayAddresses", func() {
 			},
 		}
 
-		addrs, err := getGatewayAddresses(context.Background(), nil, &service, gateway, "nginx")
+		fakeClient := fake.NewFakeClient(service)
+
+		addrs, err := getGatewayAddresses(context.Background(), fakeClient, nil, gateway, "nginx")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(addrs).To(HaveLen(1))
 		Expect(addrs[0].Value).To(Equal("34.35.36.37"))
@@ -1696,6 +1703,33 @@ var _ = Describe("getGatewayAddressesForStatus", func() {
 
 		addrs := getGatewayAddressesForStatus(svc, specAddresses)
 		Expect(addrs).To(BeEmpty())
+	})
+
+	It("explicit IP plus empty IPAddress on a ClusterIP service includes both", func() {
+		// When spec.addresses has an explicit IP and an empty IPAddress entry,
+		// the ClusterIP must still be auto-assigned for the empty entry.
+		specAddresses := []gatewayv1.GatewaySpecAddress{
+			{
+				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
+				Value: "192.0.2.1",
+			},
+			{
+				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
+				Value: "",
+			},
+		}
+
+		svc := &v1.Service{
+			Spec: v1.ServiceSpec{
+				Type:      v1.ServiceTypeClusterIP,
+				ClusterIP: "10.0.0.1",
+			},
+		}
+
+		addrs := getGatewayAddressesForStatus(svc, specAddresses)
+		Expect(addrs).To(HaveLen(2))
+		Expect(addrs[0].Value).To(Equal("192.0.2.1"))
+		Expect(addrs[1].Value).To(Equal("10.0.0.1"))
 	})
 
 	It("truncates addresses to 16 entries", func() {
