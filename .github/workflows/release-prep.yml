@@ -366,6 +366,10 @@ jobs:
             HTTP_PROXY=${{ env.HTTP_PROXY }}
             HTTPS_PROXY=${{ env.HTTPS_PROXY }}
             NO_PROXY=${{ env.NO_PROXY }}
+            F5_REPO_HOST=${{ vars.F5_REPO_HOST }}
+            F5_ALPINE_REPO=${{ vars.F5_ALPINE_REPO }}
+            F5_DEBIAN_REPO=${{ vars.F5_DEBIAN_REPO }}
+            F5_DEBIAN_SECURITY_REPO=${{ vars.F5_DEBIAN_SECURITY_REPO }}
             ${{ needs.vars.outputs.buildkit_syntax != '' && format('BUILDKIT_SYNTAX={0}', needs.vars.outputs.buildkit_syntax) || '' }}
             ${{ matrix.nginx-flavor == 'plus' && format('NGINX_VERSION={0}', steps.nginx-version.outputs.nginx_version) || '' }}
           outputs: type=local,dest=${{ github.workspace }}/rust-modules
@@ -375,6 +379,8 @@ jobs:
             nginx-repo.crt=NGINX_CRT
             nginx-repo.key=NGINX_KEY
             nginx-pkg-hosts=NGINX_PKG_HOSTS
+            ${{ vars.F5_REPO_HOST != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
+            ${{ vars.F5_REPO_HOST != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
 
       - name: Upload Rust modules
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
