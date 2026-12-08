@@ -886,21 +886,28 @@ func (p *NginxProvisioner) deleteObject(ctx context.Context, obj client.Object) 
 // risk of deprovisionMatchingSecrets.
 func (p *NginxProvisioner) exactMatchCopies(resources *NginxResources, sourceName string) []metav1.ObjectMeta {
 	var copies []metav1.ObjectMeta
+
+	add := func(meta metav1.ObjectMeta) {
+		if meta.Name != "" {
+			copies = append(copies, meta)
+		}
+	}
+
 	if p.cfg.AgentTLSSecretName == sourceName {
-		copies = append(copies, resources.AgentTLSSecret)
+		add(resources.AgentTLSSecret)
 	}
 	if p.cfg.NginxOneConsoleTelemetryConfig.DataplaneKeySecretName == sourceName {
-		copies = append(copies, resources.DataplaneKeySecret)
+		add(resources.DataplaneKeySecret)
 	}
 	if p.cfg.PlusUsageConfig != nil {
 		if p.cfg.PlusUsageConfig.SecretName == sourceName {
-			copies = append(copies, resources.PlusJWTSecret)
+			add(resources.PlusJWTSecret)
 		}
 		if p.cfg.PlusUsageConfig.CASecretName == sourceName {
-			copies = append(copies, resources.PlusCASecret)
+			add(resources.PlusCASecret)
 		}
 		if p.cfg.PlusUsageConfig.ClientSSLSecretName == sourceName {
-			copies = append(copies, resources.PlusClientSSLSecret)
+			add(resources.PlusClientSSLSecret)
 		}
 	}
 	return copies
