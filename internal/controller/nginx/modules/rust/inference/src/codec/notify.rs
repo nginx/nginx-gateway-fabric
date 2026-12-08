@@ -29,20 +29,19 @@ const RESPONSE_BODY_CHUNK_MAX: usize = 62_000;
 pub(crate) fn encode_response_headers(served_endpoint: &str) -> Result<Vec<u8>, ModuleError> {
     let metadata = build_served_metadata(served_endpoint);
 
-    let req = ProcessingRequest {
-        request: Some(processing_request::Request::ResponseHeaders(HttpHeaders {
-            headers: Some(HeaderMap {
-                headers: vec![HeaderValue {
-                    key: SERVED_HEADER.into(),
-                    raw_value: served_endpoint.as_bytes().to_vec(),
-                    ..Default::default()
-                }],
-            }),
-            end_of_stream: false,
-            ..Default::default()
-        })),
-        metadata_context: Some(metadata),
-        ..Default::default()
+    let req = {
+        let mut hv = HeaderValue::default();
+        hv.key = SERVED_HEADER.into();
+        hv.raw_value = served_endpoint.as_bytes().to_vec();
+        let mut hm = HeaderMap::default();
+        hm.headers = vec![hv];
+        let mut hh = HttpHeaders::default();
+        hh.headers = Some(hm);
+        hh.end_of_stream = false;
+        let mut pr = ProcessingRequest::default();
+        pr.request = Some(processing_request::Request::ResponseHeaders(hh));
+        pr.metadata_context = Some(metadata);
+        pr
     };
 
     grpc::encode_message(&req)
@@ -50,13 +49,13 @@ pub(crate) fn encode_response_headers(served_endpoint: &str) -> Result<Vec<u8>, 
 
 /// Build a single gRPC-framed `ResponseBody` chunk.
 fn encode_response_body_chunk(body: &[u8], eos: bool) -> Result<Vec<u8>, ModuleError> {
-    let req = ProcessingRequest {
-        request: Some(processing_request::Request::ResponseBody(HttpBody {
-            body: body.to_vec(),
-            end_of_stream: eos,
-            ..Default::default()
-        })),
-        ..Default::default()
+    let req = {
+        let mut hb = HttpBody::default();
+        hb.body = body.to_vec();
+        hb.end_of_stream = eos;
+        let mut pr = ProcessingRequest::default();
+        pr.request = Some(processing_request::Request::ResponseBody(hb));
+        pr
     };
     grpc::encode_message(&req)
 }
@@ -86,16 +85,22 @@ fn build_served_metadata(
 ) -> envoy_types::pb::envoy::config::core::v3::Metadata {
     let fields: HashMap<String, Value> = [(
         SERVED_HEADER.into(),
-        Value {
-            kind: Some(Kind::StringValue(served_endpoint.into())),
+        {
+            let mut v = Value::default();
+            v.kind = Some(Kind::StringValue(served_endpoint.into()));
+            v
         },
     )]
     .into();
 
-    envoy_types::pb::envoy::config::core::v3::Metadata {
-        filter_metadata: [(ENVOY_LB_NS.into(), Struct { fields })].into(),
-        ..Default::default()
-    }
+    let mut m = envoy_types::pb::envoy::config::core::v3::Metadata::default();
+    m.filter_metadata = [(ENVOY_LB_NS.into(), {
+        let mut s = Struct::default();
+        s.fields = fields;
+        s
+    })]
+    .into();
+    m
 }
 
 #[cfg(test)]

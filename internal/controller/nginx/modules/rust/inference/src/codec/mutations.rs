@@ -226,22 +226,20 @@ mod tests {
     use super::*;
 
     fn hvo(key: &str, value: &[u8], action: HeaderAppendAction) -> HeaderValueOption {
-        HeaderValueOption {
-            header: Some(HeaderValue {
-                key: key.into(),
-                raw_value: value.to_vec(),
-                ..Default::default()
-            }),
-            append_action: action as i32,
-            ..Default::default()
-        }
+        let mut hv = HeaderValue::default();
+        hv.key = key.into();
+        hv.raw_value = value.to_vec();
+        let mut hvo = HeaderValueOption::default();
+        hvo.header = Some(hv);
+        hvo.append_action = action as i32;
+        hvo
     }
 
     fn make_mutation(sets: Vec<HeaderValueOption>, removes: Vec<&str>) -> HeaderMutation {
-        HeaderMutation {
-            set_headers: sets,
-            remove_headers: removes.into_iter().map(String::from).collect(),
-        }
+        let mut hm = HeaderMutation::default();
+        hm.set_headers = sets;
+        hm.remove_headers = removes.into_iter().map(String::from).collect();
+        hm
     }
 
     fn h(name: &str, val: &[u8]) -> (String, Vec<u8>) {
@@ -256,7 +254,11 @@ mod tests {
         for action in [0, 1, 2, 3, i32::MAX] {
             for append_val in [false, true] {
                 let mut option = hvo("x-test", b"new", HeaderAppendAction::AppendIfExistsOrAdd);
-                option.append = Some(BoolValue { value: append_val });
+                option.append = Some({
+                    let mut bv = BoolValue::default();
+                    bv.value = append_val;
+                    bv
+                });
                 option.append_action = action;
                 let mut ms = MutationSet::default();
                 ms.merge(&make_mutation(vec![option], vec![])).unwrap();
@@ -326,7 +328,11 @@ mod tests {
         let mut ms = MutationSet::default();
         for value in [b"first".as_slice(), b"second".as_slice()] {
             let mut first = hvo("x-test", value, HeaderAppendAction::OverwriteIfExistsOrAdd);
-            first.append = Some(BoolValue { value: true });
+            first.append = Some({
+                let mut bv = BoolValue::default();
+                bv.value = true;
+                bv
+            });
             let mut last = first.clone();
             last.header.as_mut().unwrap().raw_value = b"last".to_vec();
             ms.merge(&make_mutation(vec![first, last], vec!["x-test"]))
@@ -484,7 +490,11 @@ mod tests {
             b"second",
             HeaderAppendAction::OverwriteIfExistsOrAdd,
         );
-        option.append = Some(BoolValue { value: true });
+        option.append = Some({
+            let mut bv = BoolValue::default();
+            bv.value = true;
+            bv
+        });
         let mut ms = MutationSet::default();
         ms.merge(&make_mutation(vec![option], vec![])).unwrap();
 
@@ -620,17 +630,17 @@ mod tests {
     #[test]
     fn raw_value_preferred_over_value() {
         let mut ms = MutationSet::default();
-        let hm = HeaderMutation {
-            set_headers: vec![HeaderValueOption {
-                header: Some(HeaderValue {
-                    key: "x-test".into(),
-                    value: "string-val".into(),
-                    raw_value: b"raw-val".to_vec(),
-                }),
-                append_action: HeaderAppendAction::OverwriteIfExistsOrAdd as i32,
-                ..Default::default()
-            }],
-            remove_headers: vec![],
+        let hm = {
+            let mut hv = HeaderValue::default();
+            hv.key = "x-test".into();
+            hv.value = "string-val".into();
+            hv.raw_value = b"raw-val".to_vec();
+            let mut hvo = HeaderValueOption::default();
+            hvo.header = Some(hv);
+            hvo.append_action = HeaderAppendAction::OverwriteIfExistsOrAdd as i32;
+            let mut hm = HeaderMutation::default();
+            hm.set_headers = vec![hvo];
+            hm
         };
         ms.merge(&hm).unwrap();
         assert_eq!(ms.sets[0].value, b"raw-val");
@@ -639,17 +649,16 @@ mod tests {
     #[test]
     fn falls_back_to_string_value() {
         let mut ms = MutationSet::default();
-        let hm = HeaderMutation {
-            set_headers: vec![HeaderValueOption {
-                header: Some(HeaderValue {
-                    key: "x-test".into(),
-                    value: "string-val".into(),
-                    raw_value: vec![],
-                }),
-                append_action: HeaderAppendAction::OverwriteIfExistsOrAdd as i32,
-                ..Default::default()
-            }],
-            remove_headers: vec![],
+        let hm = {
+            let mut hv = HeaderValue::default();
+            hv.key = "x-test".into();
+            hv.value = "string-val".into();
+            let mut hvo = HeaderValueOption::default();
+            hvo.header = Some(hv);
+            hvo.append_action = HeaderAppendAction::OverwriteIfExistsOrAdd as i32;
+            let mut hm = HeaderMutation::default();
+            hm.set_headers = vec![hvo];
+            hm
         };
         ms.merge(&hm).unwrap();
         assert_eq!(ms.sets[0].value, b"string-val");
@@ -709,19 +718,18 @@ mod tests {
         // mirrors that behaviour, so an absent wrapper + default action 0
         // must produce OverwriteOrAdd, not AppendIfExistsOrAdd.
         let mut ms = MutationSet::default();
-        let hm = HeaderMutation {
-            set_headers: vec![HeaderValueOption {
-                header: Some(HeaderValue {
-                    key: "x-served".into(),
-                    raw_value: b"10.0.0.1:3000".to_vec(),
-                    ..Default::default()
-                }),
-                // append_action 0 = AppendIfExistsOrAdd (proto default),
-                // but we ignore it when the append wrapper is absent.
-                append_action: 0,
-                ..Default::default()
-            }],
-            remove_headers: vec![],
+        let hm = {
+            let mut hv = HeaderValue::default();
+            hv.key = "x-served".into();
+            hv.raw_value = b"10.0.0.1:3000".to_vec();
+            let mut hvo = HeaderValueOption::default();
+            hvo.header = Some(hv);
+            // append_action 0 = AppendIfExistsOrAdd (proto default),
+            // but we ignore it when the append wrapper is absent.
+            hvo.append_action = 0;
+            let mut hm = HeaderMutation::default();
+            hm.set_headers = vec![hvo];
+            hm
         };
         ms.merge(&hm).unwrap();
 

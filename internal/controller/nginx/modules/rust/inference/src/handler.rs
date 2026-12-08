@@ -2056,21 +2056,25 @@ mod header_mutation_tests {
 
     #[allow(deprecated)]
     fn batch(sets: &[(&str, &[u8], bool)], removes: &[&str]) -> HeaderMutation {
-        HeaderMutation {
-            set_headers: sets
-                .iter()
-                .map(|(name, value, append)| HeaderValueOption {
-                    header: Some(HeaderValue {
-                        key: (*name).into(),
-                        raw_value: value.to_vec(),
-                        ..Default::default()
-                    }),
-                    append: Some(BoolValue { value: *append }),
-                    ..Default::default()
-                })
-                .collect(),
-            remove_headers: removes.iter().map(|s| (*s).into()).collect(),
-        }
+        let mut hm = HeaderMutation::default();
+        hm.set_headers = sets
+            .iter()
+            .map(|(name, value, append)| {
+                let mut hv = HeaderValue::default();
+                hv.key = (*name).into();
+                hv.raw_value = value.to_vec();
+                let mut hvo = HeaderValueOption::default();
+                hvo.header = Some(hv);
+                hvo.append = Some({
+                    let mut bv = BoolValue::default();
+                    bv.value = *append;
+                    bv
+                });
+                hvo
+            })
+            .collect();
+        hm.remove_headers = removes.iter().map(|s| (*s).into()).collect();
+        hm
     }
 
     fn mutation(sets: &[(&str, &[u8], bool)], removes: &[&str]) -> MutationSet {

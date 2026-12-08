@@ -194,10 +194,11 @@ mod tests {
 
         for body in [vec![], b"hello grpc".to_vec(), vec![0, 0xff, 0x80]] {
             for end_of_stream in [false, true] {
-                let message = HttpBody {
-                    body: body.clone(),
-                    end_of_stream,
-                    ..Default::default()
+                let message = {
+                    let mut hb = HttpBody::default();
+                    hb.body = body.clone();
+                    hb.end_of_stream = end_of_stream;
+                    hb
                 };
                 let frame = encode_message(&message).unwrap();
                 assert_eq!(frame, encode(&message.encode_to_vec()));
