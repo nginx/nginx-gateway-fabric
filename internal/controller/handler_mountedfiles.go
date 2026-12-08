@@ -14,6 +14,35 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 )
 
+// allowedMountedFileDirs mirrors the allowed_directories list written into the nginx agent
+// configuration by the provisioner (see the agentTemplateText `allowed_directories` block in
+// internal/controller/provisioner/templates.go). The agent rejects an entire ConfigApply if any
+// file in the overview — including files marked Unmanaged — falls outside these directories, so the
+// control plane must not report resolved mounted files that live outside of them.
+//
+// Keep this list in sync with the agent template's allowed_directories.
+var allowedMountedFileDirs = []string{
+	"/etc/nginx",
+	"/usr/share/nginx",
+	"/var/run/nginx",
+	"/etc/app_protect/bundles",
+}
+
+// isPathUnderAllowedDir reports whether filePath resides within one of allowedMountedFileDirs,
+// mirroring the nginx agent's ancestor-walk semantics (a path is allowed if it equals or sits
+// beneath an allowed directory).
+func isPathUnderAllowedDir(filePath string) bool {
+	cleaned := path.Clean(filePath)
+	for _, dir := range allowedMountedFileDirs {
+		allowed := path.Clean(dir)
+		if cleaned == allowed || strings.HasPrefix(cleaned, allowed+"/") {
+			return true
+		}
+	}
+
+	return false
+}
+
 // effectiveVolumes returns the user-configured pod volumes from the EffectiveNginxProxy,
 // or nil if none are configured.
 func effectiveVolumes(np *graph.EffectiveNginxProxy) []v1.Volume {
@@ -86,9 +115,23 @@ func (h *eventHandlerImpl) resolveMountedFileNames(
 
 		keys := h.resolveVolumeKeys(ctx, logger, namespace, vol)
 		for _, key := range keys {
-			if mounted, ok := mountedPathForKey(vm.MountPath, effectiveSubPath, key); ok {
-				fileNameSet[mounted] = struct{}{}
+			mounted, ok := mountedPathForKey(vm.MountPath, effectiveSubPath, key)
+			if !ok {
+				continue
 			}
+
+			if !isPathUnderAllowedDir(mounted) {
+				logger.V(1).Info(
+					"Resolved mounted file is outside the nginx agent's managed directories; "+
+						"it remains mounted and usable but will not be tracked by NGF",
+					"volume", vm.Name,
+					"mountPath", vm.MountPath,
+					"file", mounted,
+				)
+				continue
+			}
+
+			fileNameSet[mounted] = struct{}{}
 		}
 	}
 

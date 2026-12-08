@@ -243,6 +243,54 @@ func TestResolveMountedFileNames(t *testing.T) {
 			},
 			expected: []string{},
 		},
+		{
+			name: "mount outside the agent's allowed directories is dropped",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/custom-includes"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{SecretName: "custom-includes"},
+					},
+				},
+			},
+			expected: []string{},
+		},
+		{
+			name: "mount under an allowed directory is kept",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/nginx/custom-includes"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{SecretName: "custom-includes"},
+					},
+				},
+			},
+			expected: []string{
+				"/etc/nginx/custom-includes/http-custom.conf",
+				"/etc/nginx/custom-includes/server-custom.conf",
+			},
+		},
+		{
+			name: "mount at a sibling path sharing an allowed-dir prefix is dropped",
+			volumeMounts: []v1.VolumeMount{
+				{Name: "custom-includes", MountPath: "/etc/nginx-extra"},
+			},
+			volumes: []v1.Volume{
+				{
+					Name: "custom-includes",
+					VolumeSource: v1.VolumeSource{
+						Secret: &v1.SecretVolumeSource{SecretName: "custom-includes"},
+					},
+				},
+			},
+			expected: []string{},
+		},
 	}
 
 	scheme := runtime.NewScheme()
