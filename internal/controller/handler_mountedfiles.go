@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -11,29 +13,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/provisioner"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 )
 
-// allowedMountedFileDirs mirrors the allowed_directories list written into the nginx agent
-// configuration by the provisioner (see the agentTemplateText `allowed_directories` block in
-// internal/controller/provisioner/templates.go). The agent rejects an entire ConfigApply if any
-// file in the overview — including files marked Unmanaged — falls outside these directories, so the
-// control plane must not report resolved mounted files that live outside of them.
-//
-// Keep this list in sync with the agent template's allowed_directories.
-var allowedMountedFileDirs = []string{
-	"/etc/nginx",
-	"/usr/share/nginx",
-	"/var/run/nginx",
-	"/etc/app_protect/bundles",
-}
-
-// isPathUnderAllowedDir reports whether filePath resides within one of allowedMountedFileDirs,
-// mirroring the nginx agent's ancestor-walk semantics (a path is allowed if it equals or sits
-// beneath an allowed directory).
+// isPathUnderAllowedDir reports whether filePath resides within one of the nginx agent's configured
+// allowed directories.
 func isPathUnderAllowedDir(filePath string) bool {
 	cleaned := path.Clean(filePath)
-	for _, dir := range allowedMountedFileDirs {
+	for _, dir := range provisioner.AllowedDirectories {
 		allowed := path.Clean(dir)
 		if cleaned == allowed || strings.HasPrefix(cleaned, allowed+"/") {
 			return true
@@ -190,7 +178,7 @@ func (h *eventHandlerImpl) resolveVolumeKeys(
 			return nil
 		}
 
-		return dataKeys(secret.Data, secret.StringData)
+		return slices.Collect(maps.Keys(secret.Data))
 
 	case vol.ConfigMap != nil:
 		if len(vol.ConfigMap.Items) > 0 {
@@ -242,9 +230,5 @@ func dataKeys[V any, W any](first map[string]V, second map[string]W) []string {
 		keySet[k] = struct{}{}
 	}
 
-	keys := make([]string, 0, len(keySet))
-	for k := range keySet {
-		keys = append(keys, k)
-	}
-	return keys
+	return slices.Collect(maps.Keys(keySet))
 }

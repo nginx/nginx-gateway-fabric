@@ -43,12 +43,14 @@ func TestResolveMountedFileNames(t *testing.T) {
 		volumeMounts []v1.VolumeMount
 		volumes      []v1.Volume
 		expected     []string
+		expectNil    bool
 	}{
 		{
 			name:         "no volume mounts",
 			volumeMounts: nil,
 			volumes:      nil,
 			expected:     nil,
+			expectNil:    true,
 		},
 		{
 			name: "secret-backed volume resolves all keys",
@@ -321,10 +323,11 @@ func TestResolveMountedFileNames(t *testing.T) {
 				test.volumes,
 			)
 
-			if test.expected == nil {
+			if test.expectNil {
 				g.Expect(result).To(BeNil())
 				return
 			}
+			g.Expect(result).ToNot(BeNil())
 			g.Expect(result).To(Equal(test.expected))
 		})
 	}
