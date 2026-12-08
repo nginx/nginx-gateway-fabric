@@ -1950,9 +1950,10 @@ unsafe fn request_authority(req: &ngx_http_request_t) -> &[u8] {
 #[cfg(test)]
 mod header_mutation_tests {
     use super::*;
-    use envoy_types::pb::envoy::config::core::v3::{HeaderValue, HeaderValueOption};
+    use envoy_types::pb::envoy::config::core::v3::HeaderValueOption;
     use envoy_types::pb::envoy::service::ext_proc::v3::HeaderMutation;
     use envoy_types::pb::google::protobuf::BoolValue;
+    use crate::codec::test_util::header_value as make_header_value;
 
     // Boxes keep C pointers stable even when the owning vectors grow.
     #[derive(Default)]
@@ -2060,11 +2061,8 @@ mod header_mutation_tests {
         hm.set_headers = sets
             .iter()
             .map(|(name, value, append)| {
-                let mut hv = HeaderValue::default();
-                hv.key = (*name).into();
-                hv.raw_value = value.to_vec();
                 let mut hvo = HeaderValueOption::default();
-                hvo.header = Some(hv);
+                hvo.header = Some(make_header_value(*name, value.to_vec()));
                 hvo.append = Some({
                     let mut bv = BoolValue::default();
                     bv.value = *append;

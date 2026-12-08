@@ -206,17 +206,15 @@ fn extract_endpoint_from_metadata(resp: &ProcessingResponse) -> Option<Vec<u8>> 
 
 #[cfg(test)]
 mod tests {
-    use envoy_types::pb::envoy::config::core::v3::{
-        HeaderValue, HeaderValueOption, header_value_option::HeaderAppendAction,
-    };
+    use envoy_types::pb::envoy::config::core::v3::HeaderValueOption;
     use envoy_types::pb::envoy::service::ext_proc::v3::{
-        BodyMutation, BodyResponse, CommonResponse, HeaderMutation, HeadersResponse,
+        BodyMutation, BodyResponse, CommonResponse, HeadersResponse,
         ImmediateResponse, ProcessingResponse, StreamedBodyResponse, processing_response,
     };
-    use envoy_types::pb::envoy::r#type::v3::HttpStatus;
 
     use super::*;
     use crate::codec::grpc;
+    use crate::codec::test_util::{header_mutation, header_value_option, immediate_response};
 
     /// Decode every complete frame in `buf` and finish (end-of-stream semantics).
     fn decode_responses(buf: &[u8]) -> Result<EppResult, ModuleError> {
@@ -248,23 +246,11 @@ mod tests {
     }
 
     fn endpoint_hvo(addr: &str) -> HeaderValueOption {
-        let mut hv = HeaderValue::default();
-        hv.key = ENDPOINT_HEADER.into();
-        hv.raw_value = addr.as_bytes().to_vec();
-        let mut hvo = HeaderValueOption::default();
-        hvo.header = Some(hv);
-        hvo.append_action = HeaderAppendAction::OverwriteIfExistsOrAdd as i32;
-        hvo
+        header_value_option(ENDPOINT_HEADER, addr.as_bytes().to_vec())
     }
 
     fn extra_hvo(key: &str, val: &str) -> HeaderValueOption {
-        let mut hv = HeaderValue::default();
-        hv.key = key.into();
-        hv.raw_value = val.as_bytes().to_vec();
-        let mut hvo = HeaderValueOption::default();
-        hvo.header = Some(hv);
-        hvo.append_action = HeaderAppendAction::OverwriteIfExistsOrAdd as i32;
-        hvo
+        header_value_option(key, val.as_bytes().to_vec())
     }
 
     fn frame_response(resp: &ProcessingResponse) -> Vec<u8> {
@@ -272,11 +258,8 @@ mod tests {
     }
 
     fn headers_response_with(hvos: Vec<HeaderValueOption>) -> ProcessingResponse {
-        let mut hm = HeaderMutation::default();
-        hm.set_headers = hvos;
-        hm.remove_headers = vec![];
         let mut cr = CommonResponse::default();
-        cr.header_mutation = Some(hm);
+        cr.header_mutation = Some(header_mutation(hvos, vec![]));
         let mut hr = HeadersResponse::default();
         hr.response = Some(cr);
         let mut pr = ProcessingResponse::default();
@@ -285,11 +268,8 @@ mod tests {
     }
 
     fn body_response_with(hvos: Vec<HeaderValueOption>) -> ProcessingResponse {
-        let mut hm = HeaderMutation::default();
-        hm.set_headers = hvos;
-        hm.remove_headers = vec![];
         let mut cr = CommonResponse::default();
-        cr.header_mutation = Some(hm);
+        cr.header_mutation = Some(header_mutation(hvos, vec![]));
         let mut br = BodyResponse::default();
         br.response = Some(cr);
         let mut pr = ProcessingResponse::default();
@@ -566,12 +546,10 @@ mod tests {
 
     #[test]
     fn immediate_response_error() {
-        let mut hs = HttpStatus::default();
-        hs.code = 503;
-        let mut ir = ImmediateResponse::default();
-        ir.status = Some(hs);
         let mut resp = ProcessingResponse::default();
-        resp.response = Some(processing_response::Response::ImmediateResponse(ir));
+        resp.response = Some(processing_response::Response::ImmediateResponse(
+            immediate_response(503),
+        ));
         let buf = frame_response(&resp);
         let err = decode_responses(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(503)));
@@ -580,12 +558,10 @@ mod tests {
 
     #[test]
     fn immediate_response_429() {
-        let mut hs = HttpStatus::default();
-        hs.code = 429;
-        let mut ir = ImmediateResponse::default();
-        ir.status = Some(hs);
         let mut resp = ProcessingResponse::default();
-        resp.response = Some(processing_response::Response::ImmediateResponse(ir));
+        resp.response = Some(processing_response::Response::ImmediateResponse(
+            immediate_response(429),
+        ));
         let buf = frame_response(&resp);
         let err = decode_responses(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(429)));
@@ -664,11 +640,8 @@ mod tests {
 
         let dm_fields: HashMap<String, Value> = [(ENVOY_LB_NS.into(), lb_struct)].into();
 
-        let mut hm = HeaderMutation::default();
-        hm.set_headers = vec![endpoint_hvo("header-ep:80")];
-        hm.remove_headers = vec![];
         let mut cr = CommonResponse::default();
-        cr.header_mutation = Some(hm);
+        cr.header_mutation = Some(header_mutation(vec![endpoint_hvo("header-ep:80")], vec![]));
         let mut hr = HeadersResponse::default();
         hr.response = Some(cr);
         let mut resp = ProcessingResponse::default();
@@ -755,12 +728,10 @@ mod tests {
 
     #[test]
     fn try_decode_immediate_response() {
-        let mut hs = HttpStatus::default();
-        hs.code = 429;
-        let mut ir = ImmediateResponse::default();
-        ir.status = Some(hs);
         let mut resp = ProcessingResponse::default();
-        resp.response = Some(processing_response::Response::ImmediateResponse(ir));
+        resp.response = Some(processing_response::Response::ImmediateResponse(
+            immediate_response(429),
+        ));
         let buf = frame_response(&resp);
         let err = try_decode_responses(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(429)));
@@ -780,11 +751,8 @@ mod tests {
         removes: Vec<String>,
     ) -> ProcessingResponse {
         use envoy_types::pb::envoy::service::ext_proc::v3::HeadersResponse;
-        let mut hm = HeaderMutation::default();
-        hm.set_headers = hvos;
-        hm.remove_headers = removes;
         let mut cr = CommonResponse::default();
-        cr.header_mutation = Some(hm);
+        cr.header_mutation = Some(header_mutation(hvos, removes));
         let mut hr = HeadersResponse::default();
         hr.response = Some(cr);
         let mut pr = ProcessingResponse::default();
@@ -827,12 +795,10 @@ mod tests {
 
     #[test]
     fn response_headers_reply_immediate_response_error() {
-        let mut hs = HttpStatus::default();
-        hs.code = 503;
-        let mut ir = ImmediateResponse::default();
-        ir.status = Some(hs);
         let mut resp = ProcessingResponse::default();
-        resp.response = Some(processing_response::Response::ImmediateResponse(ir));
+        resp.response = Some(processing_response::Response::ImmediateResponse(
+            immediate_response(503),
+        ));
         let buf = frame_response(&resp);
         let err = headers_reply(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(503)));
@@ -842,15 +808,12 @@ mod tests {
 
     /// Build a `RequestBody` reply with a `StreamedResponse` body_mutation.
     fn streamed_body_response(hvos: Vec<HeaderValueOption>, eos: bool) -> ProcessingResponse {
-        let mut hm = HeaderMutation::default();
-        hm.set_headers = hvos;
-        hm.remove_headers = vec![];
         let mut sbr = StreamedBodyResponse::default();
         sbr.end_of_stream = eos;
         let mut bm = BodyMutation::default();
         bm.mutation = Some(body_mutation::Mutation::StreamedResponse(sbr));
         let mut cr = CommonResponse::default();
-        cr.header_mutation = Some(hm);
+        cr.header_mutation = Some(header_mutation(hvos, vec![]));
         cr.body_mutation = Some(bm);
         let mut br = BodyResponse::default();
         br.response = Some(cr);

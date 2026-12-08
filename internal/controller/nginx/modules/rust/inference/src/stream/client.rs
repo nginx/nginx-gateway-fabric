@@ -560,14 +560,14 @@ mod tests {
     };
     use std::task::{Wake, Waker};
 
-    use envoy_types::pb::envoy::config::core::v3::{HeaderValue, HeaderValueOption};
     use envoy_types::pb::envoy::service::ext_proc::v3::{
-        CommonResponse, HeaderMutation, HeadersResponse, ImmediateResponse, ProcessingResponse,
+        CommonResponse, HeadersResponse, ImmediateResponse, ProcessingResponse,
         processing_response::Response,
     };
     use prost::Message;
 
     use crate::codec::grpc;
+    use crate::codec::test_util::header_mutation;
 
     /// A test `BodyPoll` that immediately yields an empty EOS body chunk.
     struct ImmediateEos(std::cell::Cell<bool>);
@@ -636,20 +636,16 @@ mod tests {
     }
 
     fn endpoint_reply() -> Vec<u8> {
-        let mut hv = HeaderValue::default();
+        // Uses `value` (not `raw_value`) — intentionally tests the string-value path.
+        let mut hv = envoy_types::pb::envoy::config::core::v3::HeaderValue::default();
         hv.key = "x-gateway-destination-endpoint".into();
         hv.value = "127.0.0.1:8080".into();
-        let mut hvo = HeaderValueOption::default();
+        let mut hvo = envoy_types::pb::envoy::config::core::v3::HeaderValueOption::default();
         hvo.header = Some(hv);
-        let mut hm = HeaderMutation::default();
-        hm.set_headers = vec![hvo];
         let mut cr = CommonResponse::default();
-        cr.header_mutation = Some(hm);
-        let hr = {
-            let mut hr = HeadersResponse::default();
-            hr.response = Some(cr);
-            hr
-        };
+        cr.header_mutation = Some(header_mutation(vec![hvo], vec![]));
+        let mut hr = HeadersResponse::default();
+        hr.response = Some(cr);
         framed(Response::RequestHeaders(hr))
     }
 

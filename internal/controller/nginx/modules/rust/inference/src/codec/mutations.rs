@@ -224,13 +224,11 @@ mod tests {
     use envoy_types::pb::google::protobuf::BoolValue;
 
     use super::*;
+    use crate::codec::test_util::header_value as make_header_value;
 
     fn hvo(key: &str, value: &[u8], action: HeaderAppendAction) -> HeaderValueOption {
-        let mut hv = HeaderValue::default();
-        hv.key = key.into();
-        hv.raw_value = value.to_vec();
         let mut hvo = HeaderValueOption::default();
-        hvo.header = Some(hv);
+        hvo.header = Some(make_header_value(key, value.to_vec()));
         hvo.append_action = action as i32;
         hvo
     }
