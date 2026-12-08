@@ -159,25 +159,26 @@ func TestBuildNginxResourceObjects(t *testing.T) {
 	}
 
 	resourceName := "gw-nginx"
-	objects, err := provisioner.buildNginxResourceObjects(
-		resourceName,
-		gateway,
-		&graph.EffectiveNginxProxy{
-			Kubernetes: &ngfAPIv1alpha2.KubernetesSpec{
-				Service: &ngfAPIv1alpha2.ServiceSpec{
-					NodePorts: []ngfAPIv1alpha2.NodePort{
-						{
-							Port:         30000,
-							ListenerPort: 80,
-						},
-						{ // ignored
-							Port:         31000,
-							ListenerPort: 789,
-						},
+	nProxyCfg := &graph.EffectiveNginxProxy{
+		Kubernetes: &ngfAPIv1alpha2.KubernetesSpec{
+			Service: &ngfAPIv1alpha2.ServiceSpec{
+				NodePorts: []ngfAPIv1alpha2.NodePort{
+					{
+						Port:         30000,
+						ListenerPort: 80,
+					},
+					{ // ignored
+						Port:         31000,
+						ListenerPort: 789,
 					},
 				},
 			},
 		},
+	}
+	objects, err := provisioner.buildNginxResourceObjects(
+		resourceName,
+		gateway,
+		nProxyCfg,
 		graphListenersFromGateway(gateway),
 		nil,
 	)
@@ -279,28 +280,30 @@ func TestBuildNginxResourceObjects(t *testing.T) {
 	container := template.Spec.Containers[0]
 	g.Expect(template.GetAnnotations()).To(HaveKeyWithValue(nginxTypes.NginxImageAnnotation, container.Image))
 
-	// container ports is sorted in ascending order by port number when we make the nginx object
 	g.Expect(container.Ports).To(Equal([]corev1.ContainerPort{
-		{
-			ContainerPort: 80,
-			Name:          "port-80",
-			Protocol:      corev1.ProtocolTCP,
-		},
-		{
-			ContainerPort: 8888,
-			Name:          "port-8888",
-			Protocol:      corev1.ProtocolTCP,
-		},
 		{
 			ContainerPort: config.DefaultNginxMetricsPort,
 			Name:          "metrics",
 		},
-		{
-			ContainerPort: 9999,
-			Name:          "port-9999",
-			Protocol:      corev1.ProtocolTCP,
-		},
 	}))
+
+	gatewayWithExtraListener := gateway.DeepCopy()
+	gatewayWithExtraListener.Spec.Listeners = append(gatewayWithExtraListener.Spec.Listeners, gatewayv1.Listener{
+		Name:     "extra-https",
+		Port:     9443,
+		Protocol: gatewayv1.HTTPSProtocolType,
+	})
+	updatedObjects, err := provisioner.buildNginxResourceObjects(
+		resourceName,
+		gatewayWithExtraListener,
+		nProxyCfg,
+		graphListenersFromGateway(gatewayWithExtraListener),
+		nil,
+	)
+	g.Expect(err).ToNot(HaveOccurred())
+	updatedDeployment := findDeployment(updatedObjects)
+	g.Expect(updatedDeployment).ToNot(BeNil())
+	g.Expect(updatedDeployment.Spec.Template).To(Equal(template))
 
 	g.Expect(container.Image).To(Equal(fmt.Sprintf("%s:1.0.0", defaultNginxImagePath)))
 	g.Expect(container.ImagePullPolicy).To(Equal(defaultImagePullPolicy))
@@ -456,23 +459,15 @@ func TestBuildNginxResourceObjects_ListenerSetPorts(t *testing.T) {
 		}
 		if port.Port == 443 {
 			hasPort443 = true
+			g.Expect(port.TargetPort).To(Equal(intstr.FromInt(443)))
 		}
 	}
 	g.Expect(hasPort80).To(BeTrue(), "Service should have port 80 from Gateway listener")
 	g.Expect(hasPort443).To(BeTrue(), "Service should have port 443 from ListenerSet listener")
 
-	// Find the Deployment and verify container ports include 443
 	dep := findDeployment(objects)
 	g.Expect(dep).ToNot(BeNil(), "Deployment should be created")
-
-	var containerHasPort443 bool
-	for _, port := range dep.Spec.Template.Spec.Containers[0].Ports {
-		if port.ContainerPort == 443 {
-			containerHasPort443 = true
-			break
-		}
-	}
-	g.Expect(containerHasPort443).To(BeTrue(), "Container should have port 443 from ListenerSet listener")
+	g.Expect(dep.Spec.Template.Spec.Containers[0].Ports).NotTo(ContainElement(HaveField("ContainerPort", int32(443))))
 }
 
 func TestBuildNginxResourceObjects_NginxProxyConfig(t *testing.T) {
