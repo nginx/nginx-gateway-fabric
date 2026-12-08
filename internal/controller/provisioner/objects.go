@@ -2591,6 +2591,7 @@ func (p *NginxProvisioner) buildResourcesForInvalidGatewayCleanup(
 		if p.cfg.PlusUsageConfig.SecretName != "" {
 			objects = append(objects, &corev1.Secret{ObjectMeta: meta(resourceName(p.cfg.PlusUsageConfig.SecretName))})
 		}
+		objects = append(objects, &corev1.Secret{ObjectMeta: meta(resourceName(NginxMgmtBootstrapSecretNameSuffix))})
 	}
 
 	if p.cfg.NginxOneConsoleTelemetryConfig.DataplaneKeySecretName != "" {

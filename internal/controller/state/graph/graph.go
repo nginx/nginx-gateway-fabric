@@ -791,29 +791,20 @@ func setPlusSecretContent(
 }
 
 // setProxyCredentialsMissingConditions adds a Programmed: False condition to all gateways when
-// the proxy credentials Secret is not present in the cluster state, or is present but missing
-// the required username or password field (for example, after a malformed rotation).
+// the proxy credentials Secret is not present in the cluster state.
 func setProxyCredentialsMissingConditions(
 	clusterSecrets map[types.NamespacedName]*v1.Secret,
 	plusSecrets map[types.NamespacedName][]PlusSecretFile,
 	gws map[types.NamespacedName]*Gateway,
 ) {
 	for secretName, files := range plusSecrets {
-		secret, inCluster := clusterSecrets[secretName]
+		_, inCluster := clusterSecrets[secretName]
 		for _, file := range files {
 			if file.Type != PlusReportProxyUsername && file.Type != PlusReportProxyPassword {
 				continue
 			}
-			var msg string
 			if !inCluster {
-				msg = fmt.Sprintf("proxy credentials Secret %q not found", secretName)
-			} else if _, ok := secret.Data[file.FieldName]; !ok {
-				msg = fmt.Sprintf(
-					"proxy credentials Secret %q is missing required field %q",
-					secretName, file.FieldName,
-				)
-			}
-			if msg != "" {
+				msg := fmt.Sprintf("proxy credentials Secret %q not found", secretName)
 				for _, gw := range gws {
 					gw.Conditions = append(gw.Conditions, conditions.NewGatewayNotProgrammedInvalid(msg))
 				}

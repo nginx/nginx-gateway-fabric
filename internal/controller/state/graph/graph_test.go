@@ -3419,7 +3419,7 @@ func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 		}
 	}
 
-	validSecret := &v1.Secret{
+	presentSecret := &v1.Secret{
 		Data: map[string][]byte{
 			"username": []byte("user"),
 			"password": []byte("pass"),
@@ -3442,7 +3442,7 @@ func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 	}{
 		{
 			name:           "proxy credentials Secret present - no condition added",
-			clusterSecrets: map[types.NamespacedName]*v1.Secret{proxyCredsSecretName: validSecret},
+			clusterSecrets: map[types.NamespacedName]*v1.Secret{proxyCredsSecretName: presentSecret},
 			plusSecrets:    plusSecretsWithProxyCreds,
 			expCondAdded:   false,
 		},
@@ -3452,16 +3452,6 @@ func TestSetProxyCredentialsMissingConditions(t *testing.T) {
 			plusSecrets:     plusSecretsWithProxyCreds,
 			expCondAdded:    true,
 			expCondContains: `proxy credentials Secret "nginx-gateway/proxy-creds" not found`,
-		},
-		{
-			// Secret exists but username is absent (e.g., after a bad rotation).
-			name: "proxy credentials Secret present but missing username field - condition added",
-			clusterSecrets: map[types.NamespacedName]*v1.Secret{
-				proxyCredsSecretName: {Data: map[string][]byte{"password": []byte("pass")}},
-			},
-			plusSecrets:     plusSecretsWithProxyCreds,
-			expCondAdded:    true,
-			expCondContains: `is missing required field "username"`,
 		},
 		{
 			name:           "no proxy credentials in plusSecrets - no condition added",

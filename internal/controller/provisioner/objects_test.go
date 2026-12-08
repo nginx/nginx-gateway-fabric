@@ -2177,7 +2177,7 @@ func TestBuildResourcesForInvalidGatewayCleanup_Plus(t *testing.T) {
 
 	objects := provisioner.buildResourcesForInvalidGatewayCleanup(deploymentNSName)
 
-	g.Expect(objects).To(HaveLen(14))
+	g.Expect(objects).To(HaveLen(15))
 
 	validateMeta := func(obj client.Object, name string) {
 		g.Expect(obj.GetName()).To(Equal(name))
@@ -2227,34 +2227,36 @@ func TestBuildResourcesForInvalidGatewayCleanup_Plus(t *testing.T) {
 	secretObj := objects[9]
 	secret, ok := secretObj.(*corev1.Secret)
 	g.Expect(ok).To(BeTrue())
-	validateMeta(secret, controller.CreateNginxResourceName(
-		deploymentNSName.Name,
-		provisioner.cfg.AgentTLSSecretName,
-	))
+	validateMeta(secret, controller.CreateNginxResourceName(deploymentNSName.Name, provisioner.cfg.AgentTLSSecretName))
 
 	secretObj = objects[10]
 	secret, ok = secretObj.(*corev1.Secret)
 	g.Expect(ok).To(BeTrue())
 	validateMeta(secret, controller.CreateNginxResourceName(
-		deploymentNSName.Name,
-		provisioner.cfg.NginxDockerSecretNames[0],
-	))
+		deploymentNSName.Name, provisioner.cfg.NginxDockerSecretNames[0]))
 
 	secretObj = objects[11]
 	secret, ok = secretObj.(*corev1.Secret)
 	g.Expect(ok).To(BeTrue())
 	validateMeta(secret, controller.CreateNginxResourceName(
-		deploymentNSName.Name,
-		provisioner.cfg.PlusUsageConfig.CASecretName,
-	))
+		deploymentNSName.Name, provisioner.cfg.PlusUsageConfig.CASecretName))
 
 	secretObj = objects[12]
 	secret, ok = secretObj.(*corev1.Secret)
 	g.Expect(ok).To(BeTrue())
 	validateMeta(secret, controller.CreateNginxResourceName(
-		deploymentNSName.Name,
-		provisioner.cfg.PlusUsageConfig.ClientSSLSecretName,
-	))
+		deploymentNSName.Name, provisioner.cfg.PlusUsageConfig.ClientSSLSecretName))
+
+	secretObj = objects[13]
+	secret, ok = secretObj.(*corev1.Secret)
+	g.Expect(ok).To(BeTrue())
+	validateMeta(secret, controller.CreateNginxResourceName(
+		deploymentNSName.Name, provisioner.cfg.PlusUsageConfig.SecretName))
+
+	secretObj = objects[14]
+	secret, ok = secretObj.(*corev1.Secret)
+	g.Expect(ok).To(BeTrue())
+	validateMeta(secret, controller.CreateNginxResourceName(deploymentNSName.Name, NginxMgmtBootstrapSecretNameSuffix))
 }
 
 func TestBuildResourcesForInvalidGatewayCleanup_OpenShift(t *testing.T) {
@@ -2348,8 +2350,8 @@ func TestBuildResourcesForInvalidGatewayCleanup_DataplaneKeySecret(t *testing.T)
 	objects := provisioner.buildResourcesForInvalidGatewayCleanup(deploymentNSName)
 
 	// deployment, daemonset, service, metrics service, hpa, pdb, serviceaccount,
-	//  2 configmaps, agentTLSSecret, dataplaneKeySecret, nimJwtSecret
-	g.Expect(objects).To(HaveLen(12))
+	//  2 configmaps, agentTLSSecret, dataplaneKeySecret, nimJwtSecret, mgmtBootstrapSecret
+	g.Expect(objects).To(HaveLen(13))
 
 	validateMeta := func(obj client.Object, name string) {
 		g.Expect(obj.GetName()).To(Equal(name))
