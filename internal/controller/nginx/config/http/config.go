@@ -128,6 +128,9 @@ type Location struct {
 	ClientMaxBodySize int32
 	// GRPC indicates if this location proxies gRPC traffic.
 	GRPC bool
+	// DisableProxyCache renders proxy_cache off in internal locations, preventing them from inheriting
+	// caching configured at a higher context.
+	DisableProxyCache bool
 }
 
 // AuthOIDC holds the OIDC authentication configuration for a location.

@@ -224,6 +224,10 @@ func TestExecuteServers(t *testing.T) {
 					Equal(expCount), fmt.Sprintf("expected '%s' to appear %d times in generated config", expSubStr, expCount),
 				)
 			}
+
+			mirrorLoc := locationBlock(data, "= /_ngf-internal-mirror-my-backend-test/route1-0")
+			g.Expect(mirrorLoc).ToNot(BeEmpty())
+			g.Expect(mirrorLoc).To(ContainSubstring("proxy_cache off;"))
 		},
 		httpMatchVarsFile: func(g *WithT, data string) {
 			g.Expect(data).To(Equal("{}"))
@@ -1826,11 +1830,12 @@ func TestCreateServers(t *testing.T) {
 				Includes:        externalIncludes,
 			},
 			{
-				Path:            "= /_ngf-internal-mirror-my-backend-test/route1-0",
-				ProxyPass:       "http://test_foo_80$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        externalIncludes,
+				Path:              "= /_ngf-internal-mirror-my-backend-test/route1-0",
+				ProxyPass:         "http://test_foo_80$request_uri",
+				ProxySetHeaders:   httpBaseHeaders,
+				Type:              http.InternalLocationType,
+				DisableProxyCache: true,
+				Includes:          externalIncludes,
 			},
 			{
 				Path:            "= /mirror-filter-percentage-defined",
@@ -1846,6 +1851,7 @@ func TestCreateServers(t *testing.T) {
 				ProxySetHeaders:                httpBaseHeaders,
 				MirrorSplitClientsVariableName: "__ngf_internal_mirror_my_backend_test_route1_1_50_00",
 				Type:                           http.InternalLocationType,
+				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
 			},
 			{
@@ -1857,11 +1863,12 @@ func TestCreateServers(t *testing.T) {
 				Includes:        externalIncludes,
 			},
 			{
-				Path:            "= /_ngf-internal-mirror-my-backend-test/route1-2",
-				ProxyPass:       "http://test_foo_80$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        externalIncludes,
+				Path:              "= /_ngf-internal-mirror-my-backend-test/route1-2",
+				ProxyPass:         "http://test_foo_80$request_uri",
+				ProxySetHeaders:   httpBaseHeaders,
+				Type:              http.InternalLocationType,
+				DisableProxyCache: true,
+				Includes:          externalIncludes,
 			},
 			{
 				Path:            "= /mirror-filter-0-percent",
@@ -1877,6 +1884,7 @@ func TestCreateServers(t *testing.T) {
 				ProxySetHeaders:                httpBaseHeaders,
 				MirrorSplitClientsVariableName: "__ngf_internal_mirror_my_backend_test_route1_3_0_00",
 				Type:                           http.InternalLocationType,
+				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
 			},
 			{
@@ -1893,6 +1901,7 @@ func TestCreateServers(t *testing.T) {
 				ProxySetHeaders:                httpBaseHeaders,
 				MirrorSplitClientsVariableName: "__ngf_internal_mirror_my_backend_test_route1_4_50_00",
 				Type:                           http.InternalLocationType,
+				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
 			},
 			{
@@ -1905,13 +1914,14 @@ func TestCreateServers(t *testing.T) {
 				Includes:        externalIncludes,
 			},
 			{
-				Path:            "= /_ngf-internal-mirror-my-grpc-backend-test/route1-0",
-				GRPC:            true,
-				ProxyPass:       "grpc://test_foo_80",
-				Rewrites:        []string{"^ $request_uri break"},
-				ProxySetHeaders: grpcBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        externalIncludes,
+				Path:              "= /_ngf-internal-mirror-my-grpc-backend-test/route1-0",
+				GRPC:              true,
+				ProxyPass:         "grpc://test_foo_80",
+				Rewrites:          []string{"^ $request_uri break"},
+				ProxySetHeaders:   grpcBaseHeaders,
+				Type:              http.InternalLocationType,
+				DisableProxyCache: true,
+				Includes:          externalIncludes,
 			},
 			{
 				Path: "/invalid-filter/",
@@ -9992,9 +10002,10 @@ func TestExecuteServers_InternalLocationCaching(t *testing.T) {
 						ProxyPass: "http://ext-auth",
 					},
 					{ //nolint:gosec // path is an NGINX location, not a credential
-						Path:      "/_ngf-internal-mirror-route0",
-						Type:      http.InternalLocationType,
-						ProxyPass: "http://mirror",
+						Path:              "= /_ngf-internal-mirror-route0",
+						Type:              http.InternalLocationType,
+						ProxyPass:         "http://mirror",
+						DisableProxyCache: true,
 					},
 				},
 			},
@@ -10012,7 +10023,7 @@ func TestExecuteServers_InternalLocationCaching(t *testing.T) {
 	g.Expect(auxLoc).To(ContainSubstring("internal;"))
 	g.Expect(auxLoc).To(ContainSubstring("proxy_cache off;"))
 
-	mirrorLoc := locationBlock(rendered, "/_ngf-internal-mirror-route0")
+	mirrorLoc := locationBlock(rendered, "= /_ngf-internal-mirror-route0")
 	g.Expect(mirrorLoc).To(ContainSubstring("internal;"))
 	g.Expect(mirrorLoc).To(ContainSubstring("proxy_cache off;"))
 }

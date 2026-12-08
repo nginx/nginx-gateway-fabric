@@ -29,9 +29,6 @@ var serversTemplate = gotemplate.Must(
 		"contains": func(str http.LocationType, substr string) bool {
 			return strings.Contains(string(str), substr)
 		},
-		"isMirrorPath": func(path string) bool {
-			return strings.HasPrefix(path, http.InternalMirrorRoutePathPrefix)
-		},
 		"isTrue":             func(value *bool) bool { return value != nil && *value },
 		"headerToNginxVar":   headerToNginxVar,
 		"extAuthResponseVar": func(h string) string { return extAuthResponseVarPrefix + headerToNginxVar(h) },
@@ -1688,6 +1685,7 @@ func updateLocationCORSFilter(
 func updateLocationMirrorRoute(location http.Location, path string, grpc bool) http.Location {
 	if strings.HasPrefix(path, http.InternalMirrorRoutePathPrefix) {
 		location.Type = http.InternalLocationType
+		location.DisableProxyCache = true
 		if grpc {
 			location.Rewrites = []string{"^ $request_uri break"}
 		}

@@ -870,8 +870,6 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 			filePrefix := fmt.Sprintf("/etc/nginx/includes/ProxySettingsPolicy_%s", namespace)
 			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
 
-			// proxy_cache_purge references the geo-set allowlist variable rather than raw conditions,
-			// so that only clients within the configured IP/CIDR allowlist can purge the cache.
 			Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 				Directive:             "proxy_cache_purge",
 				Value:                 "$nginx_gateway_cache_purge_",
@@ -879,10 +877,16 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 				File:                  fmt.Sprintf("%s_caching-proxy-settings.conf", filePrefix),
 			})).To(Succeed())
 
-			// The geo block in the http context maps the client's address to the allowlist variable.
 			Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 				Directive:             "geo",
-				Value:                 "$nginx_gateway_cache_purge_",
+				Value:                 "$nginx_gateway_cache_allow_",
+				ValueSubstringAllowed: true,
+				File:                  fmt.Sprintf("%s_caching-proxy-settings_cache_purge_geo.conf", filePrefix),
+			})).To(Succeed())
+
+			Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
+				Directive:             "map",
+				Value:                 "$request_method $nginx_gateway_cache_purge_",
 				ValueSubstringAllowed: true,
 				File:                  fmt.Sprintf("%s_caching-proxy-settings_cache_purge_geo.conf", filePrefix),
 			})).To(Succeed())
