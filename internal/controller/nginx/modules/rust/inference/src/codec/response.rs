@@ -607,14 +607,11 @@ mod tests {
         use envoy_types::pb::google::protobuf::{Struct, Value, value::Kind};
         use std::collections::HashMap;
 
-        let inner_fields: HashMap<String, Value> = [(
-            ENDPOINT_HEADER.into(),
-            {
-                let mut val = Value::default();
-                val.kind = Some(Kind::StringValue("10.0.0.5:8080".into()));
-                val
-            },
-        )]
+        let inner_fields: HashMap<String, Value> = [(ENDPOINT_HEADER.into(), {
+            let mut val = Value::default();
+            val.kind = Some(Kind::StringValue("10.0.0.5:8080".into()));
+            val
+        })]
         .into();
 
         let lb_struct = {
@@ -648,14 +645,11 @@ mod tests {
         use envoy_types::pb::google::protobuf::{Struct, Value, value::Kind};
         use std::collections::HashMap;
 
-        let inner_fields: HashMap<String, Value> = [(
-            ENDPOINT_HEADER.into(),
-            {
-                let mut val = Value::default();
-                val.kind = Some(Kind::StringValue("metadata-ep:80".into()));
-                val
-            },
-        )]
+        let inner_fields: HashMap<String, Value> = [(ENDPOINT_HEADER.into(), {
+            let mut val = Value::default();
+            val.kind = Some(Kind::StringValue("metadata-ep:80".into()));
+            val
+        })]
         .into();
 
         let lb_struct = {

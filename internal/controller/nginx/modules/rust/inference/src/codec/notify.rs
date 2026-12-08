@@ -83,14 +83,11 @@ pub(crate) fn encode_response_body_frames(
 fn build_served_metadata(
     served_endpoint: &str,
 ) -> envoy_types::pb::envoy::config::core::v3::Metadata {
-    let fields: HashMap<String, Value> = [(
-        SERVED_HEADER.into(),
-        {
-            let mut v = Value::default();
-            v.kind = Some(Kind::StringValue(served_endpoint.into()));
-            v
-        },
-    )]
+    let fields: HashMap<String, Value> = [(SERVED_HEADER.into(), {
+        let mut v = Value::default();
+        v.kind = Some(Kind::StringValue(served_endpoint.into()));
+        v
+    })]
     .into();
 
     let mut m = envoy_types::pb::envoy::config::core::v3::Metadata::default();
