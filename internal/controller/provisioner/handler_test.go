@@ -302,7 +302,7 @@ func TestHandleEventBatch_ProxyCredentialsRotation(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
 				Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
 			}
-			testStore := newStore(nil, "", test.jwtSourceName, "", "", test.proxyCredsName, "nginx")
+			testStore := newStore(nil, "", test.jwtSourceName, "", "", "", "nginx")
 			testStore.updateGateway(gateway)
 			testStore.registerResourceInGatewayConfig(
 				client.ObjectKeyFromObject(gateway),
@@ -423,7 +423,7 @@ func TestHandleEventBatch_ProxyCredentialsDeletion(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default", UID: testGatewayUID},
 				Spec:       gatewayv1.GatewaySpec{Listeners: []gatewayv1.Listener{{Port: 80}}},
 			}
-			testStore := newStore(nil, "", test.jwtSourceName, "", "", test.proxyCredsName, "nginx")
+			testStore := newStore(nil, "", test.jwtSourceName, "", "", "", "nginx")
 			testStore.updateGateway(gateway)
 			testStore.registerResourceInGatewayConfig(
 				client.ObjectKeyFromObject(gateway),

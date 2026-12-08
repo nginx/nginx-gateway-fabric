@@ -53,7 +53,7 @@ const (
 	// NginxMgmtBootstrapSecretNameSuffix is the fixed suffix for the provisioner-managed
 	// mgmt-bootstrap Secret. Exported so the CLI validation layer can reject any user-provided
 	// Plus Secret name equal to this value, preventing suffix collision in assignNamedSecret.
-	NginxMgmtBootstrapSecretNameSuffix = "nginx-plus-mgmt-bootstrap" //nolint:gosec
+	NginxMgmtBootstrapSecretNameSuffix = "nginx-plus-mgmt-bootstrap" //nolint:gosec // not credentials
 	metricsServiceName                 = "metrics"
 	// metricsServiceLabel marks the metrics Service, so the ServiceMonitor never selects the traffic Service.
 	metricsServiceLabel = "gateway.nginx.org/metrics-service"
