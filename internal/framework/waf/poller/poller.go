@@ -426,7 +426,6 @@ func (p *poller) pushBundleToDeployments(bundleKey graph.WAFBundleKey, data []by
 					"deployment", depName,
 				)
 				applyErr = deployment.RecordConfigApplyResult(msg.ConfigVersion)
-				deployment.SetLatestConfigError(applyErr)
 			} else {
 				applyErr = deployment.GetConfigurationStatus()
 				if applyErr == nil {
@@ -436,6 +435,7 @@ func (p *poller) pushBundleToDeployments(bundleKey graph.WAFBundleKey, data []by
 					)
 				}
 			}
+			deployment.SetLatestConfigError(applyErr)
 
 			if applyErr != nil {
 				allApplied = false

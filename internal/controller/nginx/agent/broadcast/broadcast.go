@@ -60,7 +60,7 @@ type DeploymentBroadcaster struct {
 	// It is the parent context for all listener contexts.
 	broadcasterCtx    context.Context
 	broadcasterCancel context.CancelFunc
-	onTimeout         func()
+	onTimeout         func(string)
 	ackTimeout        time.Duration
 	// mu protects the listeners map. It is needed for concurrent access to
 	// the listeners map in the publisher and subscriber goroutines.
@@ -84,7 +84,7 @@ func WithAckTimeout(timeout time.Duration) BroadcasterOption {
 
 // WithOnTimeout registers a callback invoked synchronously before Send unblocks
 // when a listener times out waiting to receive or acknowledge a broadcast message.
-func WithOnTimeout(fn func()) BroadcasterOption {
+func WithOnTimeout(fn func(subscriptionID string)) BroadcasterOption {
 	return func(b *DeploymentBroadcaster) {
 		b.onTimeout = fn
 	}
@@ -314,15 +314,26 @@ func (b *DeploymentBroadcaster) sendToListener(
 }
 
 func (b *DeploymentBroadcaster) evictTimedOutListener(channels storedChannels) {
+	var evicted storedChannels
+	var ok bool
 	b.mu.Lock()
-	if stored, exists := b.listeners[channels.id]; exists {
-		close(stored.timedOut)
-		stored.cancel()
-		delete(b.listeners, channels.id)
+	if b.broadcasterCtx.Err() == nil {
+		if evicted, ok = b.listeners[channels.id]; ok {
+			delete(b.listeners, channels.id)
+		}
 	}
 	b.mu.Unlock()
 
-	if b.onTimeout != nil {
-		b.onTimeout()
+	if !ok {
+		return
 	}
+
+	// Record the timeout before notifying the subscriber so the subscriber immediately
+	// observes the timeout record upon waking from TimedOut or Done.
+	if b.onTimeout != nil {
+		b.onTimeout(channels.id)
+	}
+
+	close(evicted.timedOut)
+	evicted.cancel()
 }

@@ -18,11 +18,13 @@ import (
 	agentgrpc "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/grpc"
 )
 
+const broadcasterTimeoutPrefix = "__broadcaster__:"
+
+var errBroadcasterAckTimeout = errors.New("timed out waiting for agent configuration acknowledgment")
+
 // ignoreFiles is a list of static or base files that live in the
 // nginx container that should not be touched by the agent. Any files
 // that we add directly into the container should be added here.
-var errBroadcasterAckTimeout = errors.New("timed out waiting for agent configuration acknowledgment")
-
 var ignoreFiles = []string{
 	"/etc/nginx/nginx.conf",
 	"/etc/nginx/mime.types",
@@ -101,7 +103,14 @@ type Deployment struct {
 	// timedOutPods tracks per-pod timeout errors so they survive pod disconnect cleanup
 	// (RemovePodStatus) until that pod recovers or a subsequent config push succeeds.
 	timedOutPods map[string]error
-	broadcaster  broadcast.Broadcaster
+	// clearedTimeouts records pods whose timeout was explicitly cleared while a SendConfig
+	// broadcast was in flight so prevTimeouts does not resurrect them on partial failure.
+	clearedTimeouts map[string]struct{}
+	// lastTimeoutErr stores the most recently recorded push timeout error alongside timeoutSeq
+	// so API request polling can detect timeouts from the current broadcast without being
+	// poisoned by retained config timeouts from earlier pushes.
+	lastTimeoutErr error
+	broadcaster    broadcast.Broadcaster
 	// error that is set when at least one upstream API call failed for a Pod.
 	// This is needed because subsequent API calls within the same update event could succeed,
 	// and therefore the previous error would be lost in the podStatuses map. It's used to preserve
@@ -131,12 +140,14 @@ type Deployment struct {
 
 	latestFileNames []string
 	volumeMounts    []v1.VolumeMount
+	timeoutSeq      uint64
 
-	FileLock            sync.RWMutex
-	errLock             sync.RWMutex
-	zoneLock            sync.RWMutex
-	latestFileNamesLock sync.RWMutex
-	filesLock           sync.RWMutex
+	FileLock                sync.RWMutex
+	errLock                 sync.RWMutex
+	zoneLock                sync.RWMutex
+	latestFileNamesLock     sync.RWMutex
+	filesLock               sync.RWMutex
+	hasBroadcasterOnTimeout bool
 }
 
 // newDeployment returns a new Deployment object.
@@ -164,10 +175,13 @@ func (d *Deployment) ensureBroadcaster(ctx context.Context) {
 	defer d.FileLock.Unlock()
 
 	if d.broadcaster == nil {
+		d.errLock.Lock()
+		d.hasBroadcasterOnTimeout = true
+		d.errLock.Unlock()
 		d.broadcaster = broadcast.NewDeploymentBroadcaster(
 			ctx,
-			broadcast.WithOnTimeout(func() {
-				d.RecordPodPushTimeout("__broadcaster__", errBroadcasterAckTimeout)
+			broadcast.WithOnTimeout(func(subscriptionID string) {
+				d.RecordPodPushTimeout(broadcasterTimeoutPrefix+subscriptionID, errBroadcasterAckTimeout)
 			}),
 		)
 	}
@@ -268,6 +282,35 @@ func (d *Deployment) RecordPodPushTimeout(pod string, err error) {
 		d.timedOutPods = make(map[string]error)
 	}
 	d.timedOutPods[pod] = err
+	d.timeoutSeq++
+	d.lastTimeoutErr = err
+	d.appliedConfigVersion = ""
+}
+
+// RecordBroadcasterEvictionTimeout records a broadcaster-driven eviction timeout for a pod.
+// When the deployment broadcaster already registered an onTimeout callback, the timeout was
+// recorded synchronously before Send returned; in that case we only upgrade the synthetic
+// broadcaster entry to the specific pod key (if still present) without bumping timeoutSeq or
+// overwriting state from a subsequent clean broadcast.
+func (d *Deployment) RecordBroadcasterEvictionTimeout(subscriptionID, pod string, err error) {
+	d.errLock.Lock()
+	defer d.errLock.Unlock()
+
+	if d.hasBroadcasterOnTimeout {
+		key := broadcasterTimeoutPrefix + subscriptionID
+		if _, exists := d.timedOutPods[key]; exists {
+			delete(d.timedOutPods, key)
+			d.timedOutPods[pod] = err
+		}
+		return
+	}
+
+	if d.timedOutPods == nil {
+		d.timedOutPods = make(map[string]error)
+	}
+	d.timedOutPods[pod] = err
+	d.timeoutSeq++
+	d.lastTimeoutErr = err
 	d.appliedConfigVersion = ""
 }
 
@@ -277,21 +320,39 @@ func (d *Deployment) ClearPodPushTimeout(pod string) {
 	defer d.errLock.Unlock()
 
 	delete(d.timedOutPods, pod)
+	if d.clearedTimeouts != nil {
+		d.clearedTimeouts[pod] = struct{}{}
+	}
 }
 
 // SendConfig broadcasts a configuration message to subscribed agents while preserving any
-// prior timeout error if no subscribers acknowledge the push.
+// prior timeout errors unless the broadcast is acknowledged with a clean configuration status.
 func (d *Deployment) SendConfig(msg broadcast.NginxAgentMessage) bool {
 	d.errLock.Lock()
 	prevTimeouts := d.timedOutPods
 	d.timedOutPods = nil
+	if len(prevTimeouts) > 0 {
+		d.clearedTimeouts = make(map[string]struct{})
+	}
 	d.errLock.Unlock()
 
 	applied := d.GetBroadcaster().Send(msg)
-	if !applied && len(prevTimeouts) > 0 && d.GetConfigurationStatus() == nil {
+	if len(prevTimeouts) > 0 {
 		d.errLock.Lock()
-		if len(d.timedOutPods) == 0 {
-			d.timedOutPods = prevTimeouts
+		cleared := d.clearedTimeouts
+		d.clearedTimeouts = nil
+		if !applied || d.getConfigurationStatus() != nil {
+			if d.timedOutPods == nil {
+				d.timedOutPods = make(map[string]error, len(prevTimeouts))
+			}
+			for pod, err := range prevTimeouts {
+				if _, wasCleared := cleared[pod]; wasCleared {
+					continue
+				}
+				if _, exists := d.timedOutPods[pod]; !exists {
+					d.timedOutPods[pod] = err
+				}
+			}
 		}
 		d.errLock.Unlock()
 	}
@@ -336,6 +397,37 @@ func (d *Deployment) getConfigurationStatus() error {
 		if err != nil && !slices.Contains(errs, err) {
 			errs = append(errs, err)
 		}
+	}
+
+	if len(errs) == 1 {
+		return errs[0]
+	}
+
+	return errors.Join(errs...)
+}
+
+// getTimeoutSeq returns the monotonic push-timeout sequence number.
+func (d *Deployment) getTimeoutSeq() uint64 {
+	d.errLock.RLock()
+	defer d.errLock.RUnlock()
+
+	return d.timeoutSeq
+}
+
+// getAPIRequestStatus returns errors from active pod statuses plus any timeout recorded
+// since beforeTimeoutSeq, ignoring retained config push timeouts from earlier broadcasts.
+func (d *Deployment) getAPIRequestStatus(beforeTimeoutSeq uint64) error {
+	d.errLock.RLock()
+	defer d.errLock.RUnlock()
+
+	errs := make([]error, 0, len(d.podStatuses)+1)
+	for _, err := range d.podStatuses {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if d.timeoutSeq != beforeTimeoutSeq && d.lastTimeoutErr != nil && !slices.Contains(errs, d.lastTimeoutErr) {
+		errs = append(errs, d.lastTimeoutErr)
 	}
 
 	if len(errs) == 1 {
@@ -526,7 +618,7 @@ func (d *Deployment) GetNGINXPlusActions() []*pb.NGINXPlusAction {
 }
 
 // GetFile gets the requested file for the deployment and returns its contents.
-// The deployment FileLock MUST already be locked before calling this function.
+// It is synchronized by filesLock and safe to call concurrently without holding FileLock.
 func (d *Deployment) GetFile(name, hash string) ([]byte, string, bool) {
 	d.filesLock.RLock()
 	defer d.filesLock.RUnlock()

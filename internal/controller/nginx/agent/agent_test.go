@@ -760,3 +760,121 @@ func TestUpdateConfig_PreservesTimeoutErrorAfterPodDisconnect(t *testing.T) {
 	g.Expect(retried).To(BeTrue())
 	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 }
+
+func TestUpdateUpstreamServers_RetainedConfigTimeoutDoesNotBlockAPIRetries(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	retainedTimeout := errors.New("pod1 config push timed out")
+	sendCount := 0
+	deployment := &Deployment{
+		podStatuses: make(map[string]error),
+	}
+	deployment.RecordPodPushTimeout("pod1", retainedTimeout)
+	deployment.SetPodErrorStatus("pod2", nil)
+	deployment.broadcaster = &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool {
+			sendCount++
+			deployment.SetPodErrorStatus("pod2", nil)
+			return true
+		},
+	}
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater.retryTimeout = 2 * time.Second
+
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{
+			{
+				Name:      "upstream-1",
+				Endpoints: []resolver.Endpoint{{Address: "10.0.0.1", Port: 80}},
+			},
+			{
+				Name:      "upstream-2",
+				Endpoints: []resolver.Endpoint{{Address: "10.0.0.2", Port: 80}},
+			},
+		},
+	}
+
+	updater.UpdateUpstreamServers(deployment, conf)
+
+	// Each upstream must succeed on the first attempt without exhausting retryTimeout.
+	g.Expect(sendCount).To(Equal(2))
+	g.Expect(deployment.GetLatestUpstreamError()).ToNot(HaveOccurred())
+	// Retained config timeout for pod1 must still be preserved for config retries.
+	g.Expect(deployment.GetConfigurationStatus()).To(MatchError(retainedTimeout))
+}
+
+func TestUpdateUpstreamServers_APITimeoutDuringSendIsDetected(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	apiTimeoutErr := errors.New("api request timed out")
+	sendCount := 0
+	deployment := &Deployment{
+		podStatuses: make(map[string]error),
+	}
+	deployment.broadcaster = &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool {
+			sendCount++
+			deployment.RecordPodPushTimeout("pod1", apiTimeoutErr)
+			deployment.RemovePodStatus("pod1")
+			return false
+		},
+	}
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater.retryTimeout = 100 * time.Millisecond
+
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{
+			{
+				Name:      "upstream-1",
+				Endpoints: []resolver.Endpoint{{Address: "10.0.0.1", Port: 80}},
+			},
+		},
+	}
+
+	updater.UpdateUpstreamServers(deployment, conf)
+
+	g.Expect(sendCount).To(BeNumerically(">=", 1))
+	g.Expect(deployment.GetLatestUpstreamError()).To(MatchError(ContainSubstring(apiTimeoutErr.Error())))
+}
+
+func TestUpdateUpstreamServers_APIBusinessErrorWithRetainedConfigTimeout(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	retainedConfigTimeout := errors.New("pod1 config push timed out")
+	apiBizErr := errors.New("zone out of memory")
+	deployment := &Deployment{
+		podStatuses: make(map[string]error),
+	}
+	deployment.RecordPodPushTimeout("pod1", retainedConfigTimeout)
+	deployment.broadcaster = &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool {
+			deployment.SetPodErrorStatus("pod2", apiBizErr)
+			return true
+		},
+	}
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater.retryTimeout = 100 * time.Millisecond
+
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{
+			{
+				Name:      "upstream-1",
+				Endpoints: []resolver.Endpoint{{Address: "10.0.0.1", Port: 80}},
+			},
+		},
+	}
+
+	updater.UpdateUpstreamServers(deployment, conf)
+
+	upstreamErr := deployment.GetLatestUpstreamError()
+	g.Expect(upstreamErr).To(MatchError(ContainSubstring(apiBizErr.Error())))
+	g.Expect(upstreamErr.Error()).ToNot(ContainSubstring(retainedConfigTimeout.Error()))
+	// Retained config timeout must remain intact in configuration status.
+	g.Expect(deployment.GetConfigurationStatus()).To(MatchError(ContainSubstring(retainedConfigTimeout.Error())))
+}

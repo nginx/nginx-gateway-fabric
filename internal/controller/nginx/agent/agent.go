@@ -321,8 +321,9 @@ func (n *NginxUpdaterImpl) sendRequest(
 		500*time.Millisecond,
 		true, // poll immediately
 		func(_ context.Context) (bool, error) {
+			beforeTimeoutSeq := deployment.getTimeoutSeq()
 			applied = broadcaster.Send(msg)
-			if statusErr := deployment.GetConfigurationStatus(); statusErr != nil {
+			if statusErr := deployment.getAPIRequestStatus(beforeTimeoutSeq); statusErr != nil {
 				lastStatusErr = statusErr
 				return false, nil //nolint:nilerr // will get error once done polling
 			}

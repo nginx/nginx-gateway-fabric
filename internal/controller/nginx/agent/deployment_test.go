@@ -1250,3 +1250,120 @@ func TestDeployment_GetFileConcurrentWithSetFiles(t *testing.T) {
 	g.Expect(found).To(BeTrue())
 	g.Expect(contents).To(Equal([]byte("a")))
 }
+
+func TestSendConfig_PreservesPriorTimeoutsUntilCleanBroadcast(t *testing.T) {
+	t.Parallel()
+
+	t.Run("merges prior timeout when retry has no ack and records another error", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		priorTimeout := errors.New("pod1 timed out")
+		retryErr := errors.New("pod2 apply failed")
+		var d *Deployment
+		d = newDeployment(&broadcastfakes.BroadcasterMock{
+			SendFunc: func(broadcast.NginxAgentMessage) bool {
+				d.SetPodErrorStatus("pod2", retryErr)
+				return false
+			},
+		}, "gw")
+		d.RecordPodPushTimeout("pod1", priorTimeout)
+
+		g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeFalse())
+		g.Expect(d.GetConfigurationStatus()).To(MatchError(ContainSubstring(priorTimeout.Error())))
+		g.Expect(d.GetConfigurationStatus()).To(MatchError(ContainSubstring(retryErr.Error())))
+
+		// Once pod2's newer error clears, pod1's prior timeout must still remain.
+		d.SetPodErrorStatus("pod2", nil)
+		g.Expect(d.GetConfigurationStatus()).To(MatchError(priorTimeout))
+	})
+
+	t.Run("merges prior timeout when retry is acked with failed apply and preserves newer timeout", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		priorTimeout := errors.New("pod1 timed out")
+		newerPod1Timeout := errors.New("pod1 newer timeout")
+		pod2Err := errors.New("pod2 failed apply")
+		var d *Deployment
+		d = newDeployment(&broadcastfakes.BroadcasterMock{
+			SendFunc: func(broadcast.NginxAgentMessage) bool {
+				d.SetPodErrorStatus("pod2", pod2Err)
+				d.RecordPodPushTimeout("pod1", newerPod1Timeout)
+				return true
+			},
+		}, "gw")
+		d.RecordPodPushTimeout("pod1", priorTimeout)
+		d.RecordPodPushTimeout("pod3", errors.New("pod3 timed out"))
+
+		g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeTrue())
+		statusErr := d.GetConfigurationStatus()
+		g.Expect(statusErr).To(MatchError(ContainSubstring("pod1 newer timeout")))
+		g.Expect(statusErr).To(MatchError(ContainSubstring("pod3 timed out")))
+		g.Expect(statusErr).To(MatchError(ContainSubstring("pod2 failed apply")))
+		g.Expect(statusErr.Error()).ToNot(ContainSubstring("pod1 timed out"))
+
+		// Clearing pod2's error must not drop pod3's prior timeout.
+		d.SetPodErrorStatus("pod2", nil)
+		g.Expect(d.GetConfigurationStatus()).To(MatchError(ContainSubstring("pod3 timed out")))
+	})
+
+	t.Run("clears prior timeout when broadcast is acked with clean status", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		var d *Deployment
+		d = newDeployment(&broadcastfakes.BroadcasterMock{
+			SendFunc: func(broadcast.NginxAgentMessage) bool {
+				d.SetPodErrorStatus("pod2", nil)
+				return true
+			},
+		}, "gw")
+		d.RecordPodPushTimeout("pod1", errors.New("pod1 timed out"))
+
+		g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeTrue())
+		g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+	})
+}
+
+func TestRecordBroadcasterEvictionTimeout_WithOnTimeout(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	d := newDeployment(nil, "gw")
+	d.ensureBroadcaster(t.Context())
+	g.Expect(d.hasBroadcasterOnTimeout).To(BeTrue())
+
+	// Simulate simultaneous broadcaster eviction of two pods via WithOnTimeout.
+	d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub-1", errBroadcasterAckTimeout)
+	d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub-2", errBroadcasterAckTimeout)
+	seqAfterOnTimeout := d.getTimeoutSeq()
+
+	errPodA := errors.New("podA eviction timeout")
+	errPodB := errors.New("podB eviction timeout")
+	d.RecordBroadcasterEvictionTimeout("sub-1", "test/gw/podA", errPodA)
+	d.RecordBroadcasterEvictionTimeout("sub-2", "test/gw/podB", errPodB)
+
+	// Upgrading synthetic broadcaster keys must not double-bump timeoutSeq.
+	g.Expect(d.getTimeoutSeq()).To(Equal(seqAfterOnTimeout))
+	// Both evicted pods must be retained independently; clearing podA must keep podB.
+	d.ClearPodPushTimeout("test/gw/podA")
+	g.Expect(d.GetConfigurationStatus()).To(MatchError(errPodB))
+	d.ClearPodPushTimeout("test/gw/podB")
+	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+
+	// After a clean SendConfig clears timedOutPods, a late eviction callback must be a no-op
+	// and must not re-dirty timedOutPods or invalidate appliedConfigVersion.
+	d.broadcaster = &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool { return true },
+	}
+	d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub-3", errBroadcasterAckTimeout)
+	g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeTrue())
+	g.Expect(d.RecordConfigApplyResult("v1")).ToNot(HaveOccurred())
+
+	seqBeforeLate := d.getTimeoutSeq()
+	d.RecordBroadcasterEvictionTimeout("sub-3", "test/gw/podC", errors.New("late eviction"))
+	g.Expect(d.getTimeoutSeq()).To(Equal(seqBeforeLate))
+	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+	g.Expect(d.appliedConfigVersion).To(Equal("v1"))
+}
