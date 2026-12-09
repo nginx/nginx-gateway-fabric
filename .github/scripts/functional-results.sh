@@ -56,32 +56,41 @@ case "${RETRY_SLEEP}" in
 '' | *[!0-9]*) die "RETRY_SLEEP must be a whole number of seconds, got '${RETRY_SLEEP}'" ;;
 esac
 
-# The jobs listing of a large run intermittently fails with HTTP 502, so it is
-# retried with a growing wait. Each attempt starts over from the first page, and
-# only a fully successful attempt is used. gh's stderr is held back and shown
-# only for the last failed attempt: callers such as prep-summary.sh read stderr
-# together with the leg list, so a retried 502 must not end up in it.
+# The jobs listing of a large run intermittently fails with HTTP 502, so each
+# page is fetched and retried on its own with a growing wait: a 502 on a later
+# page retries only that page rather than discarding earlier pages. gh's stderr
+# is held back and shown only for the last failed attempt: callers such as
+# prep-summary.sh read stderr together with the leg list, so a retried 502 must
+# not end up in it.
 # filter=latest is the API default, named here because the answer depends on it.
 gh_err="$(mktemp)"
 trap 'rm -f "${gh_err}"' EXIT
-list_jobs() {
-    "${GH}" api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=${JOBS_PER_PAGE}" \
+fetch_page() {
+    "${GH}" api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=${JOBS_PER_PAGE}&page=$1" \
         --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv' 2>"${gh_err}"
 }
-attempt=1
-wait_s="${RETRY_SLEEP}"
-until jobs="$(list_jobs)"; do
-    if [ "${attempt}" -ge "${JOBS_ATTEMPTS}" ]; then
-        cat "${gh_err}" >&2
-        echo "error: could not list the jobs of run ${RUN_ID} in ${REPO}" >&2
-        exit 1
-    fi
-    sleep "${wait_s}"
-    attempt=$((attempt + 1))
-    wait_s=$((wait_s * 2))
+jobs=""
+page=1
+while true; do
+    attempt=1
+    wait_s="${RETRY_SLEEP}"
+    until page_jobs="$(fetch_page "${page}")"; do
+        if [ "${attempt}" -ge "${JOBS_ATTEMPTS}" ]; then
+            cat "${gh_err}" >&2
+            echo "error: could not list the jobs of run ${RUN_ID} in ${REPO} (page ${page})" >&2
+            exit 1
+        fi
+        sleep "${wait_s}"
+        attempt=$((attempt + 1))
+        wait_s=$((wait_s * 2))
+    done
+    [ -z "${page_jobs}" ] && break
+    jobs+="${page_jobs}"$'\n'
+    [ "$(grep -c . <<<"${page_jobs}")" -lt "${JOBS_PER_PAGE}" ] && break
+    page=$((page + 1))
 done
 
-legs="$(printf '%s\n' "${jobs}" | awk -F'\t' -v p="${FUNCTIONAL_JOB_PREFIX}" '
+legs="$(printf '%s' "${jobs}" | awk -F'\t' -v p="${FUNCTIONAL_JOB_PREFIX}" '
     index($1, p " (") == 1 || $1 == p {
         if ($2 != "completed") state = "running"
         else if ($3 == "success") state = "passed"
