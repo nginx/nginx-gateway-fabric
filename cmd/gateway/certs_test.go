@@ -42,6 +42,7 @@ func TestGenerateCertificates(t *testing.T) {
 	g.Expect(caCert.IsCA).To(BeTrue())
 	g.Expect(caCert.PublicKeyAlgorithm).To(Equal(x509.MLDSA))
 	g.Expect(caCert.SignatureAlgorithm).To(Equal(x509.MLDSA87))
+	g.Expect(caCert.SubjectKeyId).ToNot(BeEmpty())
 
 	pool := x509.NewCertPool()
 	g.Expect(pool.AppendCertsFromPEM(certConfig.caCertificate)).To(BeTrue())
@@ -50,7 +51,6 @@ func TestGenerateCertificates(t *testing.T) {
 	g.Expect(serverCert.PublicKeyAlgorithm).To(Equal(x509.MLDSA))
 	g.Expect(serverCert.SignatureAlgorithm).To(Equal(x509.MLDSA87))
 	g.Expect(serverCert.KeyUsage).To(Equal(x509.KeyUsageDigitalSignature))
-	g.Expect(caCert.SubjectKeyId).ToNot(BeEmpty())
 
 	_, err = serverCert.Verify(x509.VerifyOptions{
 		DNSName: "nginx.default.svc",
