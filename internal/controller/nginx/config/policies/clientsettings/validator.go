@@ -37,6 +37,18 @@ func (v *Validator) Validate(policy policies.Policy) []conditions.Condition {
 		return []conditions.Condition{conditions.NewPolicyInvalid(err.Error())}
 	}
 
+	if csp.Spec.TargetRef.SectionName != nil &&
+		csp.Spec.TargetRef.Kind != kinds.Gateway &&
+		csp.Spec.TargetRef.Kind != kinds.ListenerSet {
+		path := targetRefPath.Child("sectionName")
+		return []conditions.Condition{
+			conditions.NewPolicyInvalid(
+				field.Invalid(path, *csp.Spec.TargetRef.SectionName,
+					"sectionName can only be set when kind is Gateway or ListenerSet").Error(),
+			),
+		}
+	}
+
 	if err := v.validateSettings(csp.Spec); err != nil {
 		return []conditions.Condition{conditions.NewPolicyInvalid(err.Error())}
 	}

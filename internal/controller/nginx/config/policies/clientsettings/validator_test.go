@@ -83,6 +83,20 @@ func TestValidator_Validate(t *testing.T) {
 			},
 		},
 		{
+			name: "invalid target ref; sectionName set on HTTPRoute",
+			policy: createModifiedPolicy(func(p *ngfAPI.ClientSettingsPolicy) *ngfAPI.ClientSettingsPolicy {
+				p.Spec.TargetRef.Kind = kinds.HTTPRoute
+				p.Spec.TargetRef.SectionName = helpers.GetPointer[v1.SectionName]("section")
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid(
+					"spec.targetRef.sectionName: Invalid value: \"section\": " +
+						"sectionName can only be set when kind is Gateway or ListenerSet",
+				),
+			},
+		},
+		{
 			name: "invalid client max body size",
 			policy: createModifiedPolicy(func(p *ngfAPI.ClientSettingsPolicy) *ngfAPI.ClientSettingsPolicy {
 				p.Spec.Body.MaxSize = helpers.GetPointer[ngfAPI.Size]("invalid")
