@@ -54,4 +54,4 @@ Content is raw NGINX config by design, enabled by `--snippets` (Helm `nginxGatew
 - Never hand-edit generated files (see `ngf-structure`).
 - CRD validation can be bypassed: always validate in Go too.
 - `docs/api/content.md` is generated and gitignored; it is published elsewhere.
-- Update examples and the Gateway API compatibility docs (kept outside this repo) when behaviour changes.
+- Update `examples/<name>/` in this repo when behaviour changes. The Gateway API compatibility doc lives outside this repo (docs site); flag it in the PR.
