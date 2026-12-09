@@ -1129,17 +1129,6 @@ func NewGatewayUnusableAddress(msg string) Condition {
 	}
 }
 
-// NewGatewayAddressNotAssigned returns a Condition that indicates the Gateway is not programmed because it
-// has not assigned an address for the Gateway.
-func NewGatewayAddressNotAssigned(msg string) Condition {
-	return Condition{
-		Type:    string(v1.GatewayConditionProgrammed),
-		Status:  metav1.ConditionFalse,
-		Reason:  string(v1.GatewayReasonAddressNotAssigned),
-		Message: msg,
-	}
-}
-
 // NewGatewayProgrammed returns a Condition that indicates the Gateway is programmed.
 func NewGatewayProgrammed() Condition {
 	return Condition{

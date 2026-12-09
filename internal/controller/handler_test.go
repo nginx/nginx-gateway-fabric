@@ -1613,11 +1613,7 @@ var _ = Describe("getGatewayAddresses", func() {
 				Type: v1.ServiceTypeLoadBalancer,
 			},
 			Status: v1.ServiceStatus{
-				LoadBalancer: v1.LoadBalancerStatus{
-					Ingress: []v1.LoadBalancerIngress{
-						{IP: "34.35.36.37"},
-					},
-				},
+				LoadBalancer: v1.LoadBalancerStatus{},
 			},
 		}
 
@@ -1625,9 +1621,7 @@ var _ = Describe("getGatewayAddresses", func() {
 
 		addrs, err := getGatewayAddresses(context.Background(), fakeClient, nil, gateway, "nginx")
 		Expect(err).ToNot(HaveOccurred())
-		Expect(addrs).To(HaveLen(1))
-		Expect(addrs[0].Value).To(Equal("34.35.36.37"))
-		Expect(*addrs[0].Type).To(Equal(gatewayv1.IPAddressType))
+		Expect(addrs).To(BeEmpty())
 	})
 })
 
