@@ -1523,39 +1523,71 @@ func applyPatches(obj client.Object, patches []ngfAPIv1alpha2.Patch) error {
 			patchType = *patch.Type
 		}
 
-		patchData := patch.Value.Raw
-		var patchedData []byte
-
-		switch patchType {
-		case ngfAPIv1alpha2.PatchTypeStrategicMerge:
-			patchedData, err = strategicpatch.StrategicMergePatch(objData, patchData, obj)
-			if err != nil {
-				return fmt.Errorf("failed to apply %s patch %d: %w", patchType, i, err)
-			}
-		case ngfAPIv1alpha2.PatchTypeMerge:
-			patchedData, err = jsonpatch.MergePatch(objData, patchData)
-			if err != nil {
-				return fmt.Errorf("failed to apply %s patch %d: %w", patchType, i, err)
-			}
-		case ngfAPIv1alpha2.PatchTypeJSONPatch:
-			jsonPatch, err := jsonpatch.DecodePatch(patchData)
-			if err != nil {
-				return fmt.Errorf("failed to decode json patch %d: %w", i, err)
-			}
-			patchedData, err = jsonPatch.Apply(objData)
-			if err != nil {
-				return fmt.Errorf("failed to apply %s patch %d: %w", patchType, i, err)
-			}
-		default:
-			return fmt.Errorf("unsupported patch type: %s", patchType)
+		patchedData, applyErr := applyPatch(obj, objData, patch.Value.Raw, patchType, i)
+		if applyErr != nil {
+			return applyErr
 		}
 
 		objData = patchedData
 	}
 
-	// Unmarshal back to object
+	if err := validatePatchedIdentity(obj, objData); err != nil {
+		return err
+	}
+
 	if err := json.Unmarshal(objData, obj); err != nil {
 		return fmt.Errorf("failed to unmarshal patched object: %w", err)
+	}
+
+	return nil
+}
+
+// applyPatch applies a single patch of the given type to the JSON of an object and returns the patched JSON.
+func applyPatch(
+	obj client.Object,
+	objData, patchData []byte,
+	patchType ngfAPIv1alpha2.PatchType,
+	index int,
+) ([]byte, error) {
+	switch patchType {
+	case ngfAPIv1alpha2.PatchTypeStrategicMerge:
+		patchedData, err := strategicpatch.StrategicMergePatch(objData, patchData, obj)
+		if err != nil {
+			return nil, fmt.Errorf("failed to apply %s patch %d: %w", patchType, index, err)
+		}
+		return patchedData, nil
+	case ngfAPIv1alpha2.PatchTypeMerge:
+		patchedData, err := jsonpatch.MergePatch(objData, patchData)
+		if err != nil {
+			return nil, fmt.Errorf("failed to apply %s patch %d: %w", patchType, index, err)
+		}
+		return patchedData, nil
+	case ngfAPIv1alpha2.PatchTypeJSONPatch:
+		jsonPatch, err := jsonpatch.DecodePatch(patchData)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode json patch %d: %w", index, err)
+		}
+		patchedData, err := jsonPatch.Apply(objData)
+		if err != nil {
+			return nil, fmt.Errorf("failed to apply %s patch %d: %w", patchType, index, err)
+		}
+		return patchedData, nil
+	default:
+		return nil, fmt.Errorf("unsupported patch type: %s", patchType)
+	}
+}
+
+// validatePatchedIdentity ensures the patched object keeps the name and namespace NGF chose for it. Without it, a
+// patch could place a data plane object in a namespace the Gateway has no rights to and run it under the service
+// account of that namespace.
+func validatePatchedIdentity(obj client.Object, objData []byte) error {
+	var patchedIdentity metav1.PartialObjectMetadata
+	if err := json.Unmarshal(objData, &patchedIdentity); err != nil {
+		return fmt.Errorf("failed to unmarshal patched object metadata: %w", err)
+	}
+
+	if patchedIdentity.GetName() != obj.GetName() || patchedIdentity.GetNamespace() != obj.GetNamespace() {
+		return errors.New("patches must not change metadata.name or metadata.namespace")
 	}
 
 	return nil

@@ -2771,6 +2771,95 @@ func TestCreateLocations_PolicyLocationSignal(t *testing.T) {
 	}
 }
 
+func TestCreateLocations_UnsafeMirrorPathsAreDropped(t *testing.T) {
+	t.Parallel()
+
+	const (
+		safeTarget   = "/_ngf-internal-mirror-svc-test/route1-0"
+		unsafeTarget = "/_ngf-internal-mirror-svc;} b-test/route1-0"
+	)
+
+	tests := []struct {
+		name            string
+		target          string
+		expMirrorPaths  []string
+		expInternalLocs int
+	}{
+		{
+			name:            "safe target is kept",
+			target:          safeTarget,
+			expMirrorPaths:  []string{safeTarget},
+			expInternalLocs: 1,
+		},
+		{
+			name:            "unsafe target is dropped",
+			target:          unsafeTarget,
+			expMirrorPaths:  nil,
+			expInternalLocs: 0,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			server := dataplane.VirtualServer{
+				Hostname: "example.com",
+				Port:     80,
+				PathRules: []dataplane.PathRule{
+					{
+						Path:     "/",
+						PathType: dataplane.PathTypePrefix,
+						MatchRules: []dataplane.MatchRule{
+							{
+								Filters: dataplane.HTTPFilters{
+									RequestMirrors: []*dataplane.HTTPRequestMirrorFilter{
+										{Target: helpers.GetPointer(test.target)},
+									},
+								},
+							},
+						},
+					},
+					{
+						Path:     test.target,
+						PathType: dataplane.PathTypeExact,
+						MatchRules: []dataplane.MatchRule{
+							{},
+						},
+					},
+				},
+			}
+
+			locs, _, _ := createLocations(
+				&server,
+				"1",
+				&policiesfakes.GeneratorMock{
+					GenerateForLocationFunc: func(_ []policies.Policy, _ http.Location) policies.GenerateResultFiles {
+						return nil
+					},
+				},
+				alwaysFalseKeepAliveChecker,
+				nil,
+				nil,
+			)
+
+			var mirrorPaths []string
+			var internalLocs int
+			for _, loc := range locs {
+				mirrorPaths = append(mirrorPaths, loc.MirrorPaths...)
+				if strings.Contains(loc.Path, http.InternalMirrorRoutePathPrefix) {
+					internalLocs++
+				}
+			}
+
+			g.Expect(mirrorPaths).To(Equal(test.expMirrorPaths))
+			g.Expect(internalLocs).To(Equal(test.expInternalLocs))
+			g.Expect(extractMirrorTargetsWithPercentages(server.PathRules)).To(HaveLen(test.expInternalLocs))
+		})
+	}
+}
+
 //nolint:gosec // Tests with mock SSL/TLS configuration data, not real credentials.
 func TestCreateLocations_InferenceBackends(t *testing.T) {
 	t.Parallel()
@@ -4337,6 +4426,58 @@ func TestCreateRewritesValForRewriteFilter(t *testing.T) {
 			},
 			msg: "prefix path with dollar sign is escaped in regex",
 		},
+		{
+			pathRule: dataplane.PathRule{
+				Path:     "/api(",
+				PathType: dataplane.PathTypePrefix,
+			},
+			filter: &dataplane.HTTPURLRewriteFilter{
+				Path: &dataplane.HTTPPathModifier{
+					Type:        dataplane.ReplacePrefixMatch,
+					Replacement: "/",
+				},
+			},
+			expected: &rewriteConfig{
+				InternalRewrite: "^ $request_uri",
+				MainRewrite:     `^/api\((?:/([^?]*))? /$1?$args? break`,
+			},
+			msg: "prefix path with unbalanced parenthesis is escaped in regex",
+		},
+		{
+			pathRule: dataplane.PathRule{
+				Path:     "/a.b*+()/",
+				PathType: dataplane.PathTypePrefix,
+			},
+			filter: &dataplane.HTTPURLRewriteFilter{
+				Path: &dataplane.HTTPPathModifier{
+					Type:        dataplane.ReplacePrefixMatch,
+					Replacement: "/new/",
+				},
+			},
+			expected: &rewriteConfig{
+				InternalRewrite: "^ $request_uri",
+				MainRewrite:     `^/a\.b\*\+\(\)/([^?]*)? /new/$1?$args? break`,
+			},
+			msg: "prefix path with regex metacharacters is escaped in regex",
+		},
+		{
+			pathRule: dataplane.PathRule{
+				Path:     `/a\b`,
+				PathType: dataplane.PathTypePrefix,
+			},
+			filter: &dataplane.HTTPURLRewriteFilter{
+				Path: &dataplane.HTTPPathModifier{
+					Type:        dataplane.ReplacePrefixMatch,
+					Replacement: "/",
+				},
+			},
+			expected: &rewriteConfig{
+				InternalRewrite: "^ $request_uri",
+				// NGINX reads \\\\ as \\, which PCRE matches as a literal backslash.
+				MainRewrite: `^/a\\\\b(?:/([^?]*))? /$1?$args? break`,
+			},
+			msg: "prefix path with backslash is escaped for both NGINX and the regex",
+		},
 	}
 
 	for _, test := range tests {
@@ -5824,6 +5965,98 @@ func TestCreatePath_RegexShouldBeAnchored(t *testing.T) {
 	g.Expect(result).To(Equal("~ ^/api/.*"), "regex path should be anchored with ^")
 }
 
+// TestCreatePath_RegexNamedGroupsAreRemoved verifies that named capturing groups in a regex path are written
+// as unnamed groups, so NGINX does not register their names as variables shared across the http context.
+func TestCreatePath_RegexNamedGroupsAreRemoved(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		path     string
+		expected string
+	}{
+		{
+			name:     "group name that collides with a built-in variable",
+			path:     `/(?<uri>.*)`,
+			expected: `~ ^/(.*)`,
+		},
+		{
+			name:     "group name that collides with an NGF variable, with a named back reference",
+			path:     `/(?P<path>[a-z]+)/\k<path>`,
+			expected: `~ ^/([a-z]+)/(?:\g1)`,
+		},
+		{
+			name:     "path without named groups is unchanged",
+			path:     `/(a)/\1`,
+			expected: `~ ^/(a)/\1`,
+		},
+		{
+			name:     "path that cannot be rewritten never matches",
+			path:     `/(?<n>a)|(?<n>b)`,
+			expected: `~ ^(?!)`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := createPath(dataplane.PathRule{
+				Path:     test.path,
+				PathType: dataplane.PathTypeRegularExpression,
+			})
+
+			g.Expect(result).To(Equal(test.expected))
+		})
+	}
+}
+
+// TestCreateLocations_RegexPathWithUnsafeGroupsIsSkipped verifies that a regex path that cannot be written
+// without named capturing groups gets no location, so it can never reach NGINX even if validation was skipped.
+func TestCreateLocations_RegexPathWithUnsafeGroupsIsSkipped(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	group := dataplane.BackendGroup{
+		Source:   types.NamespacedName{Namespace: "test", Name: "route1"},
+		Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+	}
+
+	locs, _, _ := createLocations(
+		&dataplane.VirtualServer{
+			PathRules: []dataplane.PathRule{
+				{
+					Path:       `/(?<n>a)|(?<n>b)`,
+					PathType:   dataplane.PathTypeRegularExpression,
+					MatchRules: []dataplane.MatchRule{{BackendGroup: group}},
+				},
+				{
+					Path:       `/(?<id>[0-9]+)`,
+					PathType:   dataplane.PathTypeRegularExpression,
+					MatchRules: []dataplane.MatchRule{{BackendGroup: group}},
+				},
+			},
+			Port: 80,
+		},
+		"1",
+		newEmptyPolicyGenerator(),
+		alwaysFalseKeepAliveChecker,
+		nil,
+		nil,
+	)
+
+	paths := make([]string, 0, len(locs))
+	for _, loc := range locs {
+		paths = append(paths, loc.Path)
+	}
+
+	g.Expect(paths).To(ContainElement(`~ ^/([0-9]+)`))
+	for _, path := range paths {
+		g.Expect(path).ToNot(ContainSubstring("(?<"))
+	}
+}
+
 // TestCreateLocations_RegexCatchAllShouldSuppressDefault404 verifies that a regex catch-all pattern
 // that covers / at runtime should suppress the auto-generated = / { return 404; } location.
 // Reproduces https://github.com/nginx/nginx-gateway-fabric/issues/4761
@@ -5879,6 +6112,77 @@ func TestCreateLocations_RegexCatchAllShouldSuppressDefault404(t *testing.T) {
 // TestCreateLocations_RegexNonRootShouldNotSuppressDefault404 verifies that a regex pattern
 // that does not cover / at runtime should NOT suppress the auto-generated = / { return 404; } location.
 // Reproduces https://github.com/nginx/nginx-gateway-fabric/issues/4761
+// TestMatchesRootPath_RegexThatPanicsInRegexp2 verifies that a regex path on which regexp2 panics, which
+// validation rejects, does not crash config generation if it ever gets this far.
+func TestMatchesRootPath_RegexThatPanicsInRegexp2(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	rule := dataplane.PathRule{
+		Path:     `/((?(?P=0))(?<7>))`,
+		PathType: dataplane.PathTypeRegularExpression,
+	}
+
+	g.Expect(func() { g.Expect(matchesRootPath(rule)).To(BeFalse()) }).ToNot(Panic())
+}
+
+// TestMatchesRootPath_Regex checks root detection against the pattern NGINX compiles, which is the path as
+// NGINX reads it from the configuration file, after "^".
+func TestMatchesRootPath_Regex(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		path     string
+		expected bool
+	}{
+		{
+			name:     "catch-all",
+			path:     `/.*`,
+			expected: true,
+		},
+		{
+			name:     "non-root",
+			path:     `/api/.*`,
+			expected: false,
+		},
+		{
+			name:     "escaped backslash that NGINX reads as a single one",
+			path:     `/\\(?.*`,
+			expected: true,
+		},
+		{
+			name:     "escaped backslash before n that NGINX reads as an optional newline",
+			path:     `/\\n?`,
+			expected: true,
+		},
+		{
+			name:     "named group",
+			path:     `/(?<n>a)?`,
+			expected: true,
+		},
+		{
+			name:     "named back reference",
+			path:     `/(?<n>a?)\k<n>`,
+			expected: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			rule := dataplane.PathRule{
+				Path:     test.path,
+				PathType: dataplane.PathTypeRegularExpression,
+			}
+
+			g.Expect(matchesRootPath(rule)).To(Equal(test.expected))
+		})
+	}
+}
+
 func TestCreateLocations_RegexNonRootShouldNotSuppressDefault404(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
