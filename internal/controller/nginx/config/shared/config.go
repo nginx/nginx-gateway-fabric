@@ -1,5 +1,7 @@
 package shared //nolint:revive,nolintlint // ignoring meaningless package name
 
+import "strings"
+
 // Map defines an NGINX map.
 type Map struct {
 	Source       string
@@ -31,8 +33,27 @@ type RewriteClientIPSettings struct {
 
 const (
 	ProxyProtocolDirective = " proxy_protocol"
-	ProxyCacheZoneName     = "nginx_gateway_cache"
+
+	ProxyCacheRootPath        = "/var/cache/nginx"
+	proxyCacheZoneNamePrefix  = "nginx_gateway_cache"
+	proxyCacheDefaultZoneName = proxyCacheZoneNamePrefix + "_default"
 )
+
+// ProxyCacheZoneName returns the name of the proxy cache zone for the given cache levels.
+// Changing the levels creates a new, empty cache.
+func ProxyCacheZoneName(levels string) string {
+	if levels == "" {
+		return proxyCacheDefaultZoneName
+	}
+
+	return proxyCacheZoneNamePrefix + "_" + strings.ReplaceAll(levels, ":", "_")
+}
+
+// ProxyCachePath returns the directory of the proxy cache zone. Each zone has its own directory,
+// so a new zone never loads cache files written with different levels.
+func ProxyCachePath(zoneName string) string {
+	return ProxyCacheRootPath + "/" + zoneName
+}
 
 // Include defines a file that's included via the include directive.
 type Include struct {

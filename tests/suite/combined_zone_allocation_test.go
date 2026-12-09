@@ -171,10 +171,10 @@ var _ = Describe("CombinedZoneAllocation", Ordered, Label("functional", "combine
 			})
 
 			It("allocates both the large rate limit zone and the large cache zone with distinct names", func() {
-				// The cache keys_zone lives in the base http.conf; its name is fixed by NGF.
+				// The cache keys_zone lives in the base http.conf; NGF derives its name from the cache levels.
 				Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 					Directive:             "proxy_cache_path",
-					Value:                 fmt.Sprintf("keys_zone=nginx_gateway_cache:%s", cacheKeysZoneSize),
+					Value:                 fmt.Sprintf("keys_zone=nginx_gateway_cache_1_2:%s", cacheKeysZoneSize),
 					File:                  "http.conf",
 					ValueSubstringAllowed: true,
 				})).To(Succeed())
@@ -193,7 +193,7 @@ var _ = Describe("CombinedZoneAllocation", Ordered, Label("functional", "combine
 				cacheFilePrefix := fmt.Sprintf("/etc/nginx/includes/ProxySettingsPolicy_%s", namespace)
 				Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 					Directive: "proxy_cache",
-					Value:     "nginx_gateway_cache",
+					Value:     "nginx_gateway_cache_1_2",
 					File:      fmt.Sprintf("%s_combined-zone-caching.conf", cacheFilePrefix),
 				})).To(Succeed())
 			})

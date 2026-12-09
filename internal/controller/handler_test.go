@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -3486,3 +3487,112 @@ var _ = Describe("updateStatuses with empty upstreams", func() {
 		checkStatus(false)
 	})
 })
+
+func TestLogProxyCacheZoneChange(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gw"}
+	gateway := &graph.Gateway{
+		Source: &gatewayv1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: gwNsName.Namespace, Name: gwNsName.Name},
+		},
+	}
+
+	cfgWithZone := func(zone string) *dataplane.Configuration {
+		return &dataplane.Configuration{
+			BaseHTTPConfig: dataplane.BaseHTTPConfig{Cache: &dataplane.CacheConfig{ZoneName: zone}},
+		}
+	}
+
+	tests := []struct {
+		prevCfg   *dataplane.Configuration
+		newCfg    *dataplane.Configuration
+		gateway   *graph.Gateway
+		name      string
+		expectLog bool
+	}{
+		{
+			name:      "zone changed",
+			prevCfg:   cfgWithZone("nginx_gateway_cache_1_2"),
+			newCfg:    cfgWithZone("nginx_gateway_cache_2_2"),
+			gateway:   gateway,
+			expectLog: true,
+		},
+		{
+			name:      "zone changed from default",
+			prevCfg:   cfgWithZone("nginx_gateway_cache_default"),
+			newCfg:    cfgWithZone("nginx_gateway_cache_1_2"),
+			gateway:   gateway,
+			expectLog: true,
+		},
+		{
+			name:    "zone unchanged",
+			prevCfg: cfgWithZone("nginx_gateway_cache_1_2"),
+			newCfg:  cfgWithZone("nginx_gateway_cache_1_2"),
+			gateway: gateway,
+		},
+		{
+			name:    "no previous configuration",
+			newCfg:  cfgWithZone("nginx_gateway_cache_1_2"),
+			gateway: gateway,
+		},
+		{
+			name:    "cache added",
+			prevCfg: &dataplane.Configuration{},
+			newCfg:  cfgWithZone("nginx_gateway_cache_1_2"),
+			gateway: gateway,
+		},
+		{
+			name:    "cache removed",
+			prevCfg: cfgWithZone("nginx_gateway_cache_1_2"),
+			newCfg:  &dataplane.Configuration{},
+			gateway: gateway,
+		},
+		{
+			name:    "nil gateway",
+			prevCfg: cfgWithZone("nginx_gateway_cache_1_2"),
+			newCfg:  cfgWithZone("nginx_gateway_cache_2_2"),
+		},
+		{
+			name:    "nil new configuration",
+			prevCfg: cfgWithZone("nginx_gateway_cache_1_2"),
+			gateway: gateway,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			var logs []string
+			logger := funcr.New(func(_, args string) {
+				logs = append(logs, args)
+			}, funcr.Options{})
+
+			h := &eventHandlerImpl{
+				latestConfigurations: map[types.NamespacedName]*dataplane.Configuration{},
+			}
+			if test.prevCfg != nil {
+				h.latestConfigurations[gwNsName] = test.prevCfg
+			}
+
+			h.logProxyCacheZoneChange(logger, test.gateway, test.newCfg)
+
+			if !test.expectLog {
+				g.Expect(logs).To(BeEmpty())
+				return
+			}
+
+			g.Expect(logs).To(HaveLen(1))
+			g.Expect(logs[0]).To(ContainSubstring("Proxy cache levels changed; NGINX will use a new, empty cache"))
+			g.Expect(logs[0]).To(ContainSubstring(`"gateway"="test/gw"`))
+			g.Expect(logs[0]).To(ContainSubstring(
+				fmt.Sprintf(`"previousZone"=%q`, test.prevCfg.BaseHTTPConfig.Cache.ZoneName),
+			))
+			g.Expect(logs[0]).To(ContainSubstring(
+				fmt.Sprintf(`"newZone"=%q`, test.newCfg.BaseHTTPConfig.Cache.ZoneName),
+			))
+		})
+	}
+}

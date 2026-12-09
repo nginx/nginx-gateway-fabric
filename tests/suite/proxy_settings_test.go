@@ -748,7 +748,7 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 					return []framework.ExpectedNginxField{
 						{
 							Directive:             "proxy_cache_path",
-							Value:                 "keys_zone=nginx_gateway_cache:15m",
+							Value:                 "keys_zone=nginx_gateway_cache_1_2:15m",
 							File:                  "http.conf",
 							ValueSubstringAllowed: true,
 						},
@@ -759,7 +759,7 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 						},
 						{
 							Directive: "proxy_cache",
-							Value:     "nginx_gateway_cache",
+							Value:     "nginx_gateway_cache_1_2",
 							File:      fmt.Sprintf("%s_caching-proxy-settings.conf", filePrefix),
 						},
 						{

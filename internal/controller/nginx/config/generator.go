@@ -142,6 +142,15 @@ type executeResult struct {
 	data []byte
 }
 
+// proxyCacheZoneName returns the name of the proxy cache zone that ProxySettingsPolicies reference.
+func proxyCacheZoneName(conf dataplane.Configuration) string {
+	if conf.BaseHTTPConfig.Cache != nil {
+		return conf.BaseHTTPConfig.Cache.ZoneName
+	}
+
+	return ""
+}
+
 // executeFunc is a function that generates NGINX configuration from internal representation.
 type executeFunc func(configuration dataplane.Configuration) []executeResult
 
@@ -171,7 +180,7 @@ func (g GeneratorImpl) Generate(
 		clientsettings.NewGenerator(),
 		observability.NewGenerator(conf.Telemetry),
 		snippetspolicy.NewGenerator(),
-		proxysettings.NewGenerator(g.plus),
+		proxysettings.NewGenerator(g.plus, proxyCacheZoneName(conf)),
 		ratelimit.NewGenerator(),
 		waf.NewGenerator(),
 		accesspolicy.NewGenerator(),

@@ -93,7 +93,7 @@ proxy_ssl_certificate_key /etc/nginx/secrets/{{ $.GatewaySecretID }}.pem;
 {{- end }}
 
 {{- with .Cache }}
-proxy_cache_path /var/cache/nginx use_temp_path=off
+proxy_cache_path {{ .Path }} use_temp_path=off
     {{- if .Levels }} levels={{ .Levels }}{{ end }}
     {{- if and .ZoneName .ZoneSize }} keys_zone={{ .ZoneName }}:{{ .ZoneSize }}{{ end }}
     {{- if .Inactive }} inactive={{ .Inactive }}{{ end }}

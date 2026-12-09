@@ -257,7 +257,8 @@ type Cache struct {
 	Inactive *v1alpha1.Duration `json:"inactive,omitempty"`
 
 	// Levels defines the cache directory hierarchy levels for storing cached files. Must be in the format "X:Y" or
-	// "X:Y:Z" where X, Y, Z are either 1 or 2.
+	// "X:Y:Z" where X, Y, Z are either 1 or 2. Changing this field creates a new, empty cache, so the whole
+	// existing cache is invalidated. The previous cache files remain on disk until the NGINX Pods are replaced.
 	//
 	// +kubebuilder:validation:Pattern=`^[12](?::[12]){0,2}$`
 	// +optional

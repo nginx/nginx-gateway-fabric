@@ -8,7 +8,6 @@ import (
 	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
-	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
@@ -141,7 +140,7 @@ const (
 	internalContext
 )
 
-func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool) proxySettings {
+func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool, cacheZoneName string) proxySettings {
 	spec := psp.Spec
 	settings := proxySettings{Plus: plus}
 
@@ -154,7 +153,7 @@ func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool) proxySettings 
 	}
 
 	if spec.Caching != nil {
-		settings = getCachingSettings(psp, spec.Caching, settings)
+		settings = getCachingSettings(psp, spec.Caching, cacheZoneName, settings)
 	}
 
 	return settings
@@ -203,10 +202,11 @@ func getTimeoutSettings(timeout *ngfAPI.ProxyTimeout, settings proxySettings) pr
 func getCachingSettings(
 	psp *ngfAPI.ProxySettingsPolicy,
 	caching *ngfAPI.ProxyCache,
+	cacheZoneName string,
 	settings proxySettings,
 ) proxySettings {
 	settings.ProxyCache = &http.ProxyCache{}
-	settings.ProxyCache.ZoneName = shared.ProxyCacheZoneName
+	settings.ProxyCache.ZoneName = cacheZoneName
 
 	if caching.Enable != nil {
 		settings.ProxyCache.Enable = cacheEnableDirective(*caching.Enable, settings.ProxyCache.ZoneName)
@@ -311,12 +311,14 @@ func getCacheLockSettings(lock *ngfAPI.ProxyCacheLock, settings proxySettings) p
 // Generator generates nginx configuration based on a ProxySettingsPolicy.
 type Generator struct {
 	policies.UnimplementedGenerator
-	plus bool
+	cacheZoneName string
+	plus          bool
 }
 
-// NewGenerator returns a new instance of Generator.
-func NewGenerator(plus bool) *Generator {
-	return &Generator{plus: plus}
+// NewGenerator returns a new instance of Generator. cacheZoneName is the name of the proxy cache zone
+// that policies with caching enabled reference.
+func NewGenerator(plus bool, cacheZoneName string) *Generator {
+	return &Generator{plus: plus, cacheZoneName: cacheZoneName}
 }
 
 // GenerateForHTTP generates http context configuration for ProxySettingsPolicies.
@@ -341,7 +343,7 @@ func (g Generator) GenerateForHTTP(pols []policies.Policy) policies.GenerateResu
 			normalPolicies = append(normalPolicies, pol)
 		}
 	}
-	files = append(files, generate(normalPolicies, g.plus, externalContext)...)
+	files = append(files, generate(normalPolicies, g.plus, g.cacheZoneName, externalContext)...)
 
 	return files
 }
@@ -353,15 +355,20 @@ func isHTTPContextOnly(psp *ngfAPI.ProxySettingsPolicy) bool {
 
 // GenerateForLocation generates policy configuration for a normal location block.
 func (g Generator) GenerateForLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
-	return generate(pols, g.plus, externalContext)
+	return generate(pols, g.plus, g.cacheZoneName, externalContext)
 }
 
 // GenerateForInternalLocation generates policy configuration for an internal location block.
 func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
-	return generate(pols, g.plus, internalContext)
+	return generate(pols, g.plus, g.cacheZoneName, internalContext)
 }
 
-func generate(pols []policies.Policy, plus bool, context generationContext) policies.GenerateResultFiles {
+func generate(
+	pols []policies.Policy,
+	plus bool,
+	cacheZoneName string,
+	context generationContext,
+) policies.GenerateResultFiles {
 	files := make(policies.GenerateResultFiles, 0, len(pols))
 
 	for _, pol := range pols {
@@ -370,7 +377,7 @@ func generate(pols []policies.Policy, plus bool, context generationContext) poli
 			continue
 		}
 
-		settings := getProxySettings(psp, plus)
+		settings := getProxySettings(psp, plus, cacheZoneName)
 		filename := fmt.Sprintf("ProxySettingsPolicy_%s_%s.conf", psp.Namespace, psp.Name)
 		if context == internalContext {
 			filename = fmt.Sprintf("ProxySettingsPolicy_%s_%s_internal.conf", psp.Namespace, psp.Name)

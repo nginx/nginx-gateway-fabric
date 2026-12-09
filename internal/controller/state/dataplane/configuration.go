@@ -3501,9 +3501,7 @@ func buildCacheConfig(cache *ngfAPIv1alpha2.Cache) *CacheConfig {
 		return nil
 	}
 
-	settings := &CacheConfig{
-		ZoneName: shared.ProxyCacheZoneName,
-	}
+	settings := &CacheConfig{}
 
 	settings.MaxSize = "256m"
 	if cache.MaxSize != nil {
@@ -3518,6 +3516,9 @@ func buildCacheConfig(cache *ngfAPIv1alpha2.Cache) *CacheConfig {
 	if cache.Levels != nil {
 		settings.Levels = *cache.Levels
 	}
+
+	settings.ZoneName = shared.ProxyCacheZoneName(settings.Levels)
+	settings.Path = shared.ProxyCachePath(settings.ZoneName)
 
 	settings.ZoneSize = "10m"
 	if cache.ZoneSize != nil {

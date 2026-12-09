@@ -17,6 +17,9 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
+// testCacheZoneName is deliberately not a name NGF generates, so the tests show the generator uses the given name.
+const testCacheZoneName = "test_cache_zone"
+
 func TestGenerate(t *testing.T) {
 	t.Parallel()
 
@@ -208,7 +211,7 @@ func TestGenerate(t *testing.T) {
 				},
 			},
 			expStrings: []string{
-				"proxy_cache nginx_gateway_cache;",
+				"proxy_cache " + testCacheZoneName + ";",
 				"proxy_cache_valid 200 any 10s;",
 				"proxy_cache_key \"$scheme$proxy_host$request_uri\";",
 				"proxy_cache_use_stale error timeout;",
@@ -267,7 +270,7 @@ func TestGenerate(t *testing.T) {
 				},
 			},
 			expStrings: []string{
-				"proxy_cache nginx_gateway_cache;",
+				"proxy_cache " + testCacheZoneName + ";",
 			},
 			notStrings: []string{
 				"proxy_cache_key",
@@ -349,7 +352,7 @@ func TestGenerate(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			generator := proxysettings.NewGenerator(test.plus)
+			generator := proxysettings.NewGenerator(test.plus, testCacheZoneName)
 
 			resFiles := generator.GenerateForHTTP([]policies.Policy{test.policy})
 			checkResults(t, resFiles, test.expStrings, test.notStrings)
@@ -366,7 +369,7 @@ func TestGenerate(t *testing.T) {
 func TestGenerateCachePurgeAllowDistinctNames(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
-	generator := proxysettings.NewGenerator(true)
+	generator := proxysettings.NewGenerator(true, testCacheZoneName)
 
 	first := cachePurgePolicy([]string{"10.0.0.0/8"})
 	first.Name = "foo-bar"
@@ -413,7 +416,7 @@ func TestGenerateCachePurgeVariableNamesAvoidCollisions(t *testing.T) {
 		policiesToGenerate = append(policiesToGenerate, policy)
 	}
 
-	files := proxysettings.NewGenerator(true).GenerateForHTTP([]policies.Policy{
+	files := proxysettings.NewGenerator(true, testCacheZoneName).GenerateForHTTP([]policies.Policy{
 		policiesToGenerate[0], policiesToGenerate[1], policiesToGenerate[2], policiesToGenerate[3],
 	})
 	var contents []string
@@ -449,7 +452,7 @@ func TestGenerateForHTTPShadowOnlyGeneratesCachePurgeGeoBlock(t *testing.T) {
 		Disable: helpers.GetPointer(true),
 	}
 
-	files := proxysettings.NewGenerator(true).GenerateForHTTP([]policies.Policy{policy})
+	files := proxysettings.NewGenerator(true, testCacheZoneName).GenerateForHTTP([]policies.Policy{policy})
 
 	g := NewWithT(t)
 	g.Expect(files).To(HaveLen(1))
@@ -461,7 +464,7 @@ func TestGenerateForHTTPShadowOnlyGeneratesCachePurgeGeoBlock(t *testing.T) {
 func TestGeneratePolicyFileIsIndependentOfOtherPolicies(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
-	generator := proxysettings.NewGenerator(false)
+	generator := proxysettings.NewGenerator(false, testCacheZoneName)
 
 	enablePolicy := &ngfAPIv1alpha1.ProxySettingsPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "enable", Namespace: "test"},
@@ -497,7 +500,7 @@ func TestGenerateNoPolicies(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	generator := proxysettings.NewGenerator(false)
+	generator := proxysettings.NewGenerator(false, testCacheZoneName)
 
 	resFiles := generator.GenerateForHTTP([]policies.Policy{})
 	g.Expect(resFiles).To(BeEmpty())
@@ -578,7 +581,7 @@ func TestGenerateCachePurgeAllow(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
-			generator := proxysettings.NewGenerator(test.plus)
+			generator := proxysettings.NewGenerator(test.plus, testCacheZoneName)
 			policy := cachePurgePolicy(test.allow)
 
 			httpFiles := generator.GenerateForHTTP([]policies.Policy{policy})

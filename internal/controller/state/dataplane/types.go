@@ -855,8 +855,10 @@ type BaseStreamConfig struct {
 
 // CacheConfig defines the caching settings for NGINX.
 type CacheConfig struct {
-	// ZoneName is the name of the shared memory zone used for caching.
+	// ZoneName is the name of the shared memory zone used for caching. It is derived from Levels.
 	ZoneName string
+	// Path is the directory where the cached files are stored. It is derived from ZoneName.
+	Path string
 	// MaxSize sets the maximum cache size.
 	MaxSize string
 	// Inactive sets the time after which cached data that is not accessed gets removed.

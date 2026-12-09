@@ -12636,7 +12636,8 @@ func TestBuildCacheConfig(t *testing.T) {
 			name:  "empty cache",
 			cache: &ngfAPIv1alpha2.Cache{},
 			expected: &CacheConfig{
-				ZoneName: shared.ProxyCacheZoneName,
+				ZoneName: "nginx_gateway_cache_default",
+				Path:     "/var/cache/nginx/nginx_gateway_cache_default",
 				MaxSize:  "256m",
 				Inactive: "10m",
 				ZoneSize: "10m",
@@ -12657,7 +12658,8 @@ func TestBuildCacheConfig(t *testing.T) {
 				},
 			},
 			expected: &CacheConfig{
-				ZoneName: shared.ProxyCacheZoneName,
+				ZoneName: "nginx_gateway_cache_1_2",
+				Path:     "/var/cache/nginx/nginx_gateway_cache_1_2",
 				MaxSize:  "1g",
 				Inactive: "60m",
 				Levels:   "1:2",
@@ -12687,7 +12689,8 @@ func TestDefaultCacheConfig(t *testing.T) {
 	g := NewWithT(t)
 
 	g.Expect(defaultCacheConfig()).To(Equal(&CacheConfig{
-		ZoneName: shared.ProxyCacheZoneName,
+		ZoneName: "nginx_gateway_cache_default",
+		Path:     "/var/cache/nginx/nginx_gateway_cache_default",
 		MaxSize:  "256m",
 		Inactive: "10m",
 		ZoneSize: "10m",
