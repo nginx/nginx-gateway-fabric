@@ -2,8 +2,7 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>nginx/k8s-common",
-    "schedule:daily",
-    "group:allNonMajor"
+    "schedule:daily"
   ],
   "minimumReleaseAge": "3 days",
   "minimumReleaseAgeBehaviour": "timestamp-optional",
@@ -16,6 +15,60 @@
     ]
   },
   "packageRules": [
+    {
+      "groupName": "Go modules",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "description": "Re-apply the group:monorepos AWS group after the Go modules group so it is not swallowed by it",
+      "extends": [
+        "monorepo:aws-sdk-go-v2"
+      ],
+      "groupName": "aws-sdk-go-v2 monorepo",
+      "matchUpdateTypes": [
+        "digest",
+        "patch",
+        "minor",
+        "major"
+      ]
+    },
+    {
+      "groupName": "Rust crates",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "groupName": "CI and dev tools",
+      "matchManagers": [
+        "custom.regex",
+        "pre-commit"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
+    {
+      "groupName": "Docker images",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ]
+    },
     {
       "matchPackageNames": [
         "nginx/agent",
@@ -65,6 +118,9 @@
       "matchUpdateTypes": [
         "minor",
         "patch"
+      ],
+      "schedule": [
+        "before 3am on Monday"
       ]
     },
     {
@@ -117,6 +173,15 @@
       ],
       "schedule": [
         "before 3am on Monday"
+      ]
+    },
+    {
+      "description": "Go toolchain, golang images and Go-version-bound tools move together; last so it wins over ecosystem groups",
+      "groupName": "Golang",
+      "matchPackageNames": [
+        "go",
+        "golang",
+        "golangci/golangci-lint"
       ]
     },
     {
