@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
@@ -669,4 +670,93 @@ func TestGetPortAndIPFormat(t *testing.T) {
 			g.Expect(format).To(Equal(test.expFormat))
 		})
 	}
+}
+
+func TestUpdateConfig_NotAppliedDoesNotRecordVersion(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	fakeBroadcaster := &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool { return false },
+	}
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	deployment := &Deployment{
+		broadcaster: fakeBroadcaster,
+		podStatuses: make(map[string]error),
+	}
+
+	file := File{
+		Meta: &pb.FileMeta{
+			Name: "test.conf",
+			Hash: "12345",
+		},
+		Contents: []byte("test content"),
+	}
+
+	// First push returns false (e.g. timed out or no listeners acked), so configVersion is not recorded as applied.
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeFalse())
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
+
+	// A subsequent push with the same files must still attempt to send instead of skipping as unchanged.
+	fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return true }
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeTrue())
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
+}
+
+func TestSetMetricsCollector_NilFallsBackToNoop(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater.SetMetricsCollector(nil)
+	g.Expect(updater.CommandService.metrics).ToNot(BeNil())
+	updater.CommandService.metrics.ObserveConfigAckDuration(time.Millisecond)
+	updater.CommandService.metrics.IncConfigPushTimeout("broadcast")
+	updater.CommandService.metrics.IncSlowConfigAck("broadcast")
+}
+
+func TestUpdateConfig_PreservesTimeoutErrorAfterPodDisconnect(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	timeoutErr := errors.New("timed out waiting for agent configuration acknowledgment")
+	deployment := &Deployment{
+		podStatuses: make(map[string]error),
+	}
+
+	// Simulate multi-pod partial timeout: pod1 succeeds (applied=true), pod2 times out and disconnects
+	// (RemovePodStatus removes pod2 from podStatuses before Send returns).
+	deployment.broadcaster = &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool {
+			deployment.SetPodErrorStatus("pod1", nil)
+			deployment.SetPodErrorStatus("pod2", timeoutErr)
+			deployment.RecordPodPushTimeout("pod2", timeoutErr)
+			deployment.RemovePodStatus("pod2")
+			return true
+		},
+	}
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	file := File{
+		Meta:     &pb.FileMeta{Name: "test.conf", Hash: "12345"},
+		Contents: []byte("test content"),
+	}
+
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeTrue())
+	g.Expect(deployment.GetLatestConfigError()).To(MatchError(timeoutErr))
+
+	// Because the timeout error was preserved, appliedConfigVersion was NOT recorded, so retrying
+	// with the exact same files still pushes to agents.
+	retried := false
+	deployment.broadcaster = &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool {
+			retried = true
+			deployment.SetPodErrorStatus("pod1", nil)
+			return true
+		},
+	}
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeTrue())
+	g.Expect(retried).To(BeTrue())
+	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 }

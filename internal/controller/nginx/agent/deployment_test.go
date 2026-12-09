@@ -1215,3 +1215,38 @@ func TestDeploymentStore(t *testing.T) {
 	store.Remove(nsName)
 	g.Expect(store.Get(nsName)).To(BeNil())
 }
+
+func TestDeployment_GetFileConcurrentWithSetFiles(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	d := newDeployment(nil, "gateway")
+	fileA := File{
+		Meta:     &pb.FileMeta{Name: "a.conf", Hash: "h1"},
+		Contents: []byte("a"),
+	}
+	fileB := File{
+		Meta:     &pb.FileMeta{Name: "b.conf", Hash: "h2"},
+		Contents: []byte("b"),
+	}
+	d.SetFiles([]File{fileA}, nil, nil)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			d.SetFiles([]File{fileA, fileB}, nil, nil)
+			d.SetFiles([]File{fileA}, nil, nil)
+		}
+	}()
+
+	for range 50 {
+		_, _, _ = d.GetFile("a.conf", "h1")
+		_, _, _ = d.GetFile("b.conf", "h2")
+	}
+	<-done
+
+	contents, _, found := d.GetFile("a.conf", "h1")
+	g.Expect(found).To(BeTrue())
+	g.Expect(contents).To(Equal([]byte("a")))
+}

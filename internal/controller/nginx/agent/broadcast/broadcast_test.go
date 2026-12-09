@@ -254,3 +254,76 @@ func TestCancelSubscription_UnblocksPublisherListenerDidNotReceiveMessage(t *tes
 	// Returns false because listener context was canceled before message was received
 	g.Eventually(sendDone).Should(Receive(BeFalse()))
 }
+
+func TestSend_TimesOutStalledListenerOnResponse(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(100*time.Millisecond))
+
+	stalled := broadcaster.Subscribe()
+	healthy := broadcaster.Subscribe()
+	time.Sleep(30 * time.Millisecond)
+
+	// Healthy listener acknowledges every message; stalled listener reads ListenCh but never responds.
+	go func() {
+		for {
+			select {
+			case <-t.Context().Done():
+				return
+			case <-healthy.ListenCh:
+				healthy.ResponseCh <- struct{}{}
+			}
+		}
+	}()
+	go func() {
+		select {
+		case <-t.Context().Done():
+		case <-stalled.ListenCh:
+		}
+	}()
+
+	msg := broadcast.NginxAgentMessage{
+		ConfigVersion: "v1",
+		Type:          broadcast.ConfigApplyRequest,
+	}
+
+	sendDone := make(chan bool, 1)
+	go func() {
+		sendDone <- broadcaster.Send(msg)
+	}()
+
+	// Healthy listener acks while stalled listener times out and is evicted.
+	g.Eventually(sendDone, time.Second).Should(Receive(BeTrue()))
+
+	// Subsequent Send should complete immediately because the stalled listener was removed.
+	secondDone := make(chan bool, 1)
+	go func() {
+		secondDone <- broadcaster.Send(broadcast.NginxAgentMessage{
+			ConfigVersion: "v2",
+			Type:          broadcast.ConfigApplyRequest,
+		})
+	}()
+	g.Eventually(secondDone, time.Second).Should(Receive(BeTrue()))
+}
+
+func TestSend_TimesOutSoleStalledListenerReturnsFalse(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(100*time.Millisecond))
+
+	// Subscriber never reads ListenCh.
+	_ = broadcaster.Subscribe()
+	time.Sleep(30 * time.Millisecond)
+
+	sendDone := make(chan bool, 1)
+	go func() {
+		sendDone <- broadcaster.Send(broadcast.NginxAgentMessage{
+			ConfigVersion: "v1",
+			Type:          broadcast.ConfigApplyRequest,
+		})
+	}()
+
+	g.Eventually(sendDone, time.Second).Should(Receive(BeFalse()))
+}

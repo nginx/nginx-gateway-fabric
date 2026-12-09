@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
@@ -662,4 +663,57 @@ func TestUpdateFileStream(t *testing.T) {
 
 	fs := newFileService(logr.Discard(), nil, nil)
 	g.Expect(fs.UpdateFileStream(nil)).To(Succeed())
+}
+
+func TestUpdateOverview_DoesNotBlockOnFileLock(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
+		GetConnectionFunc: func(string) agentgrpc.Connection {
+			return agentgrpc.Connection{
+				ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
+				InstanceID: "nginx-id",
+			}
+		},
+	}
+
+	store := NewDeploymentStore(&connTracker)
+	deployment := store.StoreWithBroadcaster(
+		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
+		nil,
+		"gateway",
+	)
+
+	fs := newFileService(logr.Discard(), store, &connTracker)
+
+	// Hold the exclusive FileLock to simulate an in-flight config push.
+	deployment.FileLock.Lock()
+	defer deployment.FileLock.Unlock()
+
+	req := &pb.UpdateOverviewRequest{
+		Overview: &pb.FileOverview{
+			Files: []*pb.File{
+				{
+					FileMeta: &pb.FileMeta{
+						Name: "nginx.conf",
+						Hash: "abc123",
+					},
+				},
+			},
+		},
+	}
+
+	ctx := grpcContext.NewGrpcContext(t.Context(), grpcContext.GrpcInfo{
+		UUID: "1234567",
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := fs.UpdateOverview(ctx, req)
+		errCh <- err
+	}()
+
+	g.Eventually(errCh, time.Second).Should(Receive(Succeed()))
+	g.Expect(deployment.GetLatestFileNames()).To(ContainElement("nginx.conf"))
 }
