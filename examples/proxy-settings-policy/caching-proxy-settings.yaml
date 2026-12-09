@@ -25,7 +25,7 @@ spec:
     conditions:
       noCache: ["$cookie_nocache", "$arg_nocache"]
       bypass: ["$http_authorization"]
-    ignoreHeaders: ["X-Accel-Expires", "Set-Cookie"]
+    ignoreHeaders: ["X-Accel-Expires"]
 ---
 apiVersion: gateway.nginx.org/v1alpha2
 kind: NginxProxy
