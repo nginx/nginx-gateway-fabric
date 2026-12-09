@@ -10,6 +10,14 @@ func (p *ObservabilityPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetRefer
 	return p.Spec.TargetRefs
 }
 
+func (p *ObservabilityPolicy) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	refs := make([]gatewayv1.LocalPolicyTargetReferenceWithSectionName, len(p.Spec.TargetRefs))
+	for i, r := range p.Spec.TargetRefs {
+		refs[i] = gatewayv1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+	}
+	return refs
+}
+
 func (p *ObservabilityPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
 	return p.Status
 }

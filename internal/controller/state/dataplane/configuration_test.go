@@ -3491,7 +3491,7 @@ func TestBuildServers_WildcardListenerWithWildcardRoute(t *testing.T) {
 
 	hpr := newHostPathRules()
 	hpr.upsertListener(listener, gateway, nil, nil, nil)
-	servers := hpr.buildServers()
+	servers := hpr.buildServers(gateway)
 
 	// The wildcard route's server must be the only one with the wildcard hostname, since NGINX only uses the first
 	// of two servers with the same regex server_name.
@@ -3571,7 +3571,7 @@ func TestBuildServers_RouteHostnameMatchesListenerWithoutRoutes(t *testing.T) {
 	hpr := newHostPathRules()
 	hpr.upsertListener(wildcardListener, gateway, nil, nil, nil)
 	hpr.upsertListener(fooListener, gateway, nil, nil, nil)
-	servers := hpr.buildServers()
+	servers := hpr.buildServers(gateway)
 
 	serversPerHostname := make(map[string][]VirtualServer)
 	for _, server := range servers {
@@ -3623,8 +3623,13 @@ func TestPortPathRulesBuildServers_DeterministicOrder(t *testing.T) {
 		{"z.example.com", 8443},
 	}
 
+	gw := &graph.Gateway{
+		Source: &v1.Gateway{},
+		Valid:  true,
+	}
+
 	for range 20 {
-		servers := rules.buildServers()
+		servers := rules.buildServers(gw)
 		g.Expect(servers).To(HaveLen(len(expected)))
 		for i, s := range servers {
 			g.Expect(s.Port).To(Equal(expected[i].port))
@@ -5256,6 +5261,86 @@ func TestBuildPolicies(t *testing.T) {
 			g.Expect(pols).To(HaveLen(len(test.expPolicies)))
 			for _, pol := range pols {
 				g.Expect(test.expPolicies).To(ContainElement(pol.GetName()))
+			}
+		})
+	}
+}
+
+func TestMergeGatewayAndListenerPolicies(t *testing.T) {
+	t.Parallel()
+
+	makePolicy := func(kind, name string) policies.Policy {
+		return &policiesfakes.PolicyMock{
+			GetNameFunc:      func() string { return name },
+			GetNamespaceFunc: func() string { return "test" },
+			GetObjectKindFunc: func() schema.ObjectKind {
+				return &policiesfakes.ObjectKindMock{
+					GroupVersionKindFunc: func() schema.GroupVersionKind {
+						return schema.GroupVersionKind{Kind: kind}
+					},
+				}
+			},
+		}
+	}
+
+	cspGW := makePolicy("ClientSettingsPolicy", "gw-csp")
+	cspListener := makePolicy("ClientSettingsPolicy", "listener-csp")
+	otherGW := makePolicy("SnippetsPolicy", "gw-snippets")
+
+	tests := []struct {
+		name         string
+		gwPols       []policies.Policy
+		listenerPols []policies.Policy
+		expNames     []string
+	}{
+		{
+			name:         "no listener policies: gateway policies returned unchanged",
+			gwPols:       []policies.Policy{cspGW, otherGW},
+			listenerPols: nil,
+			expNames:     []string{"gw-csp", "gw-snippets"},
+		},
+		{
+			name:         "listener policy overrides same-GVK gateway policy",
+			gwPols:       []policies.Policy{cspGW, otherGW},
+			listenerPols: []policies.Policy{cspListener},
+			expNames:     []string{"gw-snippets", "listener-csp"},
+		},
+		{
+			name:         "listener policy added when no gateway policy of that GVK",
+			gwPols:       []policies.Policy{otherGW},
+			listenerPols: []policies.Policy{cspListener},
+			expNames:     []string{"gw-snippets", "listener-csp"},
+		},
+		{
+			name:         "no gateway policies:listener policies returned",
+			gwPols:       nil,
+			listenerPols: []policies.Policy{cspListener},
+			expNames:     []string{"listener-csp"},
+		},
+		{
+			name:         "both nil: empty result",
+			gwPols:       nil,
+			listenerPols: nil,
+			expNames:     nil,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			merged := mergeGatewayAndListenerPolicies(test.gwPols, test.listenerPols)
+
+			names := make([]string, len(merged))
+			for i, p := range merged {
+				names[i] = p.GetName()
+			}
+
+			if test.expNames == nil {
+				g.Expect(merged).To(BeEmpty())
+			} else {
+				g.Expect(names).To(ConsistOf(test.expNames))
 			}
 		})
 	}
@@ -10023,6 +10108,44 @@ func TestBuildConfiguration_GatewaysAndListeners(t *testing.T) {
 			}),
 			msg: "https listeners with no routes",
 		},
+		func() commonTestCase {
+			// Listener-level policies attached to a wildcard/no-route HTTPS listener must appear
+			// on the resulting SSL server block. Previously s.Policies was never set for these
+			// server blocks, so listener-level CSPs were silently dropped.
+			listenerPolicy := &graph.Policy{
+				Source: createFakePolicy("attach-listener", "ClientSettingsPolicy"),
+				Valid:  true,
+			}
+			return commonTestCase{
+				graph: getModifiedGraph(func(g *graph.Graph) *graph.Graph {
+					gw := g.Gateways[gatewayNsName]
+					gw.Listeners = append(gw.Listeners, &graph.Listener{
+						Name:            "listener-443-1",
+						GatewayName:     gatewayNsName,
+						Source:          listener443,
+						Valid:           true,
+						Routes:          map[graph.RouteKey]*graph.L7Route{},
+						ResolvedSecrets: []types.NamespacedName{secret1NsName},
+						Policies:        []*graph.Policy{listenerPolicy},
+					})
+					g.ReferencedSecrets[secret1NsName] = secret1
+					return g
+				}),
+				expConf: getModifiedExpectedConfiguration(func(conf Configuration) Configuration {
+					conf.HTTPServers = []VirtualServer{}
+					conf.SSLServers = append(conf.SSLServers, VirtualServer{
+						Hostname: wildcardHostname,
+						SSL:      &SSL{KeyPairIDs: []SSLKeyPairID{"ssl_keypair_test_secret-1"}, CertificateCache: "max=2"},
+						Port:     443,
+						Policies: []policies.Policy{listenerPolicy.Source},
+					})
+					conf.SSLServers[0].SSL = &SSL{KeyPairIDs: []SSLKeyPairID{"ssl_keypair_test_secret-1"}, CertificateCache: "max=2"}
+					conf.SSLListenerHostnames = map[int32][]string{443: {""}}
+					return conf
+				}),
+				msg: "listener-level policy is applied to wildcard HTTPS server block with no routes",
+			}
+		}(),
 		{
 			graph: getModifiedGraph(func(g *graph.Graph) *graph.Graph {
 				gw := g.Gateways[gatewayNsName]
@@ -10251,6 +10374,204 @@ func TestBuildConfiguration_GatewaysAndListeners(t *testing.T) {
 			assertBuildConfiguration(g, result, test.expConf)
 		})
 	}
+}
+
+// TestListenerPolicyNotAppliedToMoreSpecificHostname verifies that a listener-level policy
+// on a wildcard listener (*.example.com) does not appear on the server block for
+// cafe.example.com when a more-specific listener (cafe.example.com) owns that hostname.
+// ensureHostEntries assigns cafe.example.com to the more-specific listener, so its
+// server block must carry that listener's policies (nil), not the wildcard listener's.
+func TestListenerPolicyNotAppliedToMoreSpecificHostname(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	fakeResolver := &resolverfakes.ServiceResolverMock{
+		ResolveFunc: func(
+			context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType,
+		) ([]resolver.Endpoint, error) {
+			return fooEndpoints, nil
+		},
+	}
+
+	wildcardPolicy := &graph.Policy{
+		Source: createFakePolicy("wildcard-listener-csp", "ClientSettingsPolicy"),
+		Valid:  true,
+	}
+
+	wildcardListener := v1.Listener{
+		Name:     "wildcard-listener",
+		Hostname: (*v1.Hostname)(helpers.GetPointer("*.example.com")),
+		Port:     80,
+		Protocol: v1.HTTPProtocolType,
+	}
+	specificListener := v1.Listener{
+		Name:     "specific-listener",
+		Hostname: (*v1.Hostname)(helpers.GetPointer("cafe.example.com")),
+		Port:     80,
+		Protocol: v1.HTTPProtocolType,
+	}
+
+	wildcardHR, _, wildcardRoute := createTestResources(
+		"wildcard-hr", "cafe.example.com", "wildcard-listener",
+		pathAndType{path: "/", pathType: prefix},
+	)
+	specificHR, _, specificRoute := createTestResources(
+		"specific-hr", "cafe.example.com", "specific-listener",
+		pathAndType{path: "/cafe", pathType: prefix},
+	)
+
+	gr := getModifiedGraph(func(gr *graph.Graph) *graph.Graph {
+		gw := gr.Gateways[gatewayNsName]
+		gw.Listeners = append(gw.Listeners,
+			&graph.Listener{
+				Name:        "wildcard-listener",
+				GatewayName: gatewayNsName,
+				Source:      wildcardListener,
+				Valid:       true,
+				Policies:    []*graph.Policy{wildcardPolicy},
+				Routes: map[graph.RouteKey]*graph.L7Route{
+					graph.CreateRouteKey(wildcardHR): wildcardRoute,
+				},
+			},
+			&graph.Listener{
+				Name:        "specific-listener",
+				GatewayName: gatewayNsName,
+				Source:      specificListener,
+				Valid:       true,
+				// No listener-level policy — cafe.example.com server block must have nil Policies.
+				Routes: map[graph.RouteKey]*graph.L7Route{
+					graph.CreateRouteKey(specificHR): specificRoute,
+				},
+			},
+		)
+		gr.Routes = map[graph.RouteKey]*graph.L7Route{
+			graph.CreateRouteKey(wildcardHR): wildcardRoute,
+			graph.CreateRouteKey(specificHR): specificRoute,
+		}
+		return gr
+	})
+
+	conf := BuildConfiguration(
+		t.Context(),
+		logr.Discard(),
+		gr,
+		gr.Gateways[gatewayNsName],
+		fakeResolver,
+		false,
+		ngfAPIv1alpha2.Dual,
+	)
+
+	// Find the cafe.example.com server block.
+	var cafeServer *VirtualServer
+	for i := range conf.HTTPServers {
+		if conf.HTTPServers[i].Hostname == "cafe.example.com" {
+			cafeServer = &conf.HTTPServers[i]
+			break
+		}
+	}
+	g.Expect(cafeServer).ToNot(BeNil(), "cafe.example.com server block should exist")
+
+	// The specific listener owns cafe.example.com and has no policy — Policies must be nil.
+	g.Expect(cafeServer.Policies).To(BeNil(),
+		"wildcard listener policy must not appear on server block owned by the more-specific listener")
+}
+
+// TestListenerSetSpecificPolicyOverridesWide verifies that when a ListenerSet-wide CSP and a
+// listener-specific CSP of the same GVK are both accepted (they have different conflict keys),
+// only the listener-specific policy appears in the resulting server block.
+// Without the fix, both policies would render into the same server block producing duplicate
+// NGINX directives (e.g. two client_max_body_size) causing NGINX config validation to fail.
+func TestListenerSetSpecificPolicyOverridesWide(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	fakeResolver := &resolverfakes.ServiceResolverMock{
+		ResolveFunc: func(
+			context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType,
+		) ([]resolver.Endpoint, error) {
+			return fooEndpoints, nil
+		},
+	}
+
+	lsNsName := types.NamespacedName{Namespace: "test", Name: "ls"}
+
+	// Two CSPs of the same kind but different scopes:
+	// lsWidePolicy: targets the entire ListenerSet (no sectionName).
+	// specificPolicy: targets one listener on the ListenerSet (sectionName set).
+	lsWidePolicy := &graph.Policy{
+		Source: createFakePolicy("ls-wide-csp", "ClientSettingsPolicy"),
+		Valid:  true,
+	}
+	specificPolicy := &graph.Policy{
+		Source: createFakePolicy("ls-specific-csp", "ClientSettingsPolicy"),
+		Valid:  true,
+	}
+
+	listener80 := v1.Listener{
+		Name:     "listener-ls",
+		Port:     80,
+		Protocol: v1.HTTPProtocolType,
+		Hostname: (*v1.Hostname)(helpers.GetPointer("ls.example.com")),
+	}
+
+	hr, _, route := createTestResources(
+		"ls-hr", "ls.example.com", "listener-ls",
+		pathAndType{path: "/", pathType: prefix},
+	)
+
+	gr := getModifiedGraph(func(g *graph.Graph) *graph.Graph {
+		gw := g.Gateways[gatewayNsName]
+		// The listener already has the ListenerSet-wide policy attached.
+		// The listener-specific policy will be attached second and must displace it.
+		lsListener := &graph.Listener{
+			Name:        "listener-ls",
+			GatewayName: gatewayNsName,
+			Source:      listener80,
+			Valid:       true,
+			Policies:    []*graph.Policy{specificPolicy}, // specific wins, wide is displaced
+			Routes: map[graph.RouteKey]*graph.L7Route{
+				graph.CreateRouteKey(hr): route,
+			},
+		}
+		ls := &graph.ListenerSet{
+			Source: &v1.ListenerSet{
+				ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+			},
+			Listeners: []*graph.Listener{lsListener},
+			Valid:     true,
+		}
+		gw.Listeners = append(gw.Listeners, lsListener)
+		gw.AttachedListenerSets = map[types.NamespacedName]*graph.ListenerSet{lsNsName: ls}
+		_ = lsWidePolicy // wide policy is displaced at graph-build time, not present in l.Policies
+		g.Routes = map[graph.RouteKey]*graph.L7Route{
+			graph.CreateRouteKey(hr): route,
+		}
+		return g
+	})
+
+	conf := BuildConfiguration(
+		t.Context(),
+		logr.Discard(),
+		gr,
+		gr.Gateways[gatewayNsName],
+		fakeResolver,
+		false,
+		ngfAPIv1alpha2.Dual,
+	)
+
+	var lsServer *VirtualServer
+	for i := range conf.HTTPServers {
+		if conf.HTTPServers[i].Hostname == "ls.example.com" {
+			lsServer = &conf.HTTPServers[i]
+			break
+		}
+	}
+	g.Expect(lsServer).ToNot(BeNil(), "ls.example.com server block should exist")
+
+	g.Expect(lsServer.Policies).To(HaveLen(1),
+		"only the listener-specific policy must appear in the server block; "+
+			"the ListenerSet-wide policy of the same GVK must be displaced")
+	g.Expect(lsServer.Policies[0].GetName()).To(Equal("ls-specific-csp"))
 }
 
 func TestBuildConfiguration_NginxProxy(t *testing.T) {

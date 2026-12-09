@@ -72,6 +72,9 @@ import (
 //			GetTargetRefsFunc: func() []gatewayv1.LocalPolicyTargetReference {
 //				panic("mock out the GetTargetRefs method")
 //			},
+//			GetTargetRefsWithSectionNameFunc: func() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+//				panic("mock out the GetTargetRefsWithSectionName method")
+//			},
 //			GetUIDFunc: func() types.UID {
 //				panic("mock out the GetUID method")
 //			},
@@ -184,6 +187,9 @@ type PolicyMock struct {
 	// GetTargetRefsFunc mocks the GetTargetRefs method.
 	GetTargetRefsFunc func() []gatewayv1.LocalPolicyTargetReference
 
+	// GetTargetRefsWithSectionNameFunc mocks the GetTargetRefsWithSectionName method.
+	GetTargetRefsWithSectionNameFunc func() []gatewayv1.LocalPolicyTargetReferenceWithSectionName
+
 	// GetUIDFunc mocks the GetUID method.
 	GetUIDFunc func() types.UID
 
@@ -291,6 +297,9 @@ type PolicyMock struct {
 		// GetTargetRefs holds details about calls to the GetTargetRefs method.
 		GetTargetRefs []struct {
 		}
+		// GetTargetRefsWithSectionName holds details about calls to the GetTargetRefsWithSectionName method.
+		GetTargetRefsWithSectionName []struct {
+		}
 		// GetUID holds details about calls to the GetUID method.
 		GetUID []struct {
 		}
@@ -393,6 +402,7 @@ type PolicyMock struct {
 	lockGetResourceVersion            sync.RWMutex
 	lockGetSelfLink                   sync.RWMutex
 	lockGetTargetRefs                 sync.RWMutex
+	lockGetTargetRefsWithSectionName  sync.RWMutex
 	lockGetUID                        sync.RWMutex
 	lockSetAnnotations                sync.RWMutex
 	lockSetCreationTimestamp          sync.RWMutex
@@ -895,6 +905,33 @@ func (mock *PolicyMock) GetTargetRefsCalls() []struct {
 	mock.lockGetTargetRefs.RLock()
 	calls = mock.calls.GetTargetRefs
 	mock.lockGetTargetRefs.RUnlock()
+	return calls
+}
+
+// GetTargetRefsWithSectionName calls GetTargetRefsWithSectionNameFunc.
+func (mock *PolicyMock) GetTargetRefsWithSectionName() []gatewayv1.LocalPolicyTargetReferenceWithSectionName {
+	if mock.GetTargetRefsWithSectionNameFunc == nil {
+		panic("PolicyMock.GetTargetRefsWithSectionNameFunc: method is nil but Policy.GetTargetRefsWithSectionName was just called")
+	}
+	callInfo := struct {
+	}{}
+	mock.lockGetTargetRefsWithSectionName.Lock()
+	mock.calls.GetTargetRefsWithSectionName = append(mock.calls.GetTargetRefsWithSectionName, callInfo)
+	mock.lockGetTargetRefsWithSectionName.Unlock()
+	return mock.GetTargetRefsWithSectionNameFunc()
+}
+
+// GetTargetRefsWithSectionNameCalls gets all the calls that were made to GetTargetRefsWithSectionName.
+// Check the length with:
+//
+//	len(mockedPolicy.GetTargetRefsWithSectionNameCalls())
+func (mock *PolicyMock) GetTargetRefsWithSectionNameCalls() []struct {
+} {
+	var calls []struct {
+	}
+	mock.lockGetTargetRefsWithSectionName.RLock()
+	calls = mock.calls.GetTargetRefsWithSectionName
+	mock.lockGetTargetRefsWithSectionName.RUnlock()
 	return calls
 }
 

@@ -434,7 +434,7 @@ func TestAttachPolicyToRoute(t *testing.T) {
 			name:         "no attachment; max ancestors",
 			route:        createHTTPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
 			validator:    &policiesfakes.FakeValidator{},
-			policy:       &Policy{Source: createTestPolicyWithAncestors(16)},
+			policy:       &Policy{Source: createTestPolicyWithAncestors()},
 			expAncestors: nil,
 			expAttached:  false,
 		},
@@ -716,7 +716,7 @@ func TestAttachPolicyToGateway(t *testing.T) {
 		{
 			name: "not attached; max ancestors",
 			policy: &Policy{
-				Source: createTestPolicyWithAncestors(16),
+				Source: createTestPolicyWithAncestors(),
 				TargetRefs: []PolicyTargetRef{
 					{
 						Nsname: gatewayNsName,
@@ -814,6 +814,1152 @@ func TestAttachPolicyToGateway(t *testing.T) {
 			g.Expect(test.policy.Ancestors).To(BeEquivalentTo(test.expAncestors))
 		})
 	}
+}
+
+func TestAttachPolicyToListener(t *testing.T) {
+	t.Parallel()
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	listenerName := v1.SectionName("listener-a")
+	nonexistentListener := v1.SectionName("does-not-exist")
+
+	newGateway := func(valid bool, listeners ...*Listener) map[types.NamespacedName]*Gateway {
+		return map[types.NamespacedName]*Gateway{
+			gatewayNsName: {
+				Source: &v1.Gateway{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      gatewayNsName.Name,
+						Namespace: gatewayNsName.Namespace,
+					},
+				},
+				Valid:               valid,
+				Listeners:           listeners,
+				EffectiveNginxProxy: &EffectiveNginxProxy{},
+			},
+		}
+	}
+
+	newListener := func(name string) *Listener {
+		return &Listener{
+			Name:  name,
+			Valid: true,
+		}
+	}
+
+	newPolicy := func() *Policy {
+		return &Policy{
+			Source: &policiesfakes.PolicyMock{
+				GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+				GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+			},
+			TargetRefs: []PolicyTargetRef{
+				{
+					Nsname:      gatewayNsName,
+					Kind:        kinds.Gateway,
+					SectionName: &listenerName,
+				},
+			},
+			InvalidForGateways: map[types.NamespacedName]struct{}{},
+			Valid:              true,
+		}
+	}
+
+	expListenerAncestor := func(sn *v1.SectionName) v1.ParentReference {
+		return createParentReferenceWithSectionName(
+			kinds.Gateway, gatewayNsName, sn,
+		)
+	}
+
+	validatorError := &policiesfakes.FakeValidator{
+		ValidateGlobalSettingsStub: func(_ policies.Policy, _ *policies.GlobalSettings) []conditions.Condition {
+			return []conditions.Condition{
+				conditions.NewPolicyNotAcceptedNginxProxyNotSet(conditions.PolicyMessageTelemetryNotEnabled),
+			}
+		},
+	}
+	tests := []struct {
+		name            string
+		policy          *Policy
+		gws             map[types.NamespacedName]*Gateway
+		validator       validation.PolicyValidator // nil means use default no-error validator
+		expAncestors    []PolicyAncestor
+		expAttached     bool
+		expListenerPols int
+	}{
+		{
+			name:   "attaches to named listener",
+			policy: newPolicy(),
+			gws:    newGateway(true, newListener("listener-a")),
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expListenerAncestor(&listenerName)},
+			},
+			expAttached:     true,
+			expListenerPols: 1,
+		},
+		{
+			name: "SectionName not found on gateway",
+			policy: &Policy{
+				Source: &policiesfakes.PolicyMock{
+					GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+					GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+				},
+				TargetRefs: []PolicyTargetRef{
+					{
+						Nsname:      gatewayNsName,
+						Kind:        kinds.Gateway,
+						SectionName: &nonexistentListener,
+					},
+				},
+				InvalidForGateways: map[types.NamespacedName]struct{}{},
+			},
+			gws: newGateway(true, newListener("listener-a")),
+
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expListenerAncestor(&nonexistentListener),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound(
+							`SectionName "does-not-exist" not found on Gateway test/gateway`,
+						),
+					},
+				},
+			},
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+		{
+			name:   "gateway not found",
+			policy: newPolicy(),
+			gws:    map[types.NamespacedName]*Gateway{},
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expListenerAncestor(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound("The TargetRef is not found"),
+					},
+				},
+			},
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+		{
+			name:   "gateway is invalid",
+			policy: newPolicy(),
+			gws:    newGateway(false /*invalid*/, newListener("listener-a")),
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expListenerAncestor(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound("The TargetRef is invalid"),
+					},
+				},
+			},
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+		{
+			// mergeGatewayAndListenerSetListeners appends ListenerSet listeners into gw.Listeners
+			// with a non-empty ListenerSetName. Kind=Gateway+SectionName must not match them.
+			name:   "SectionName matches a ListenerSet listener merged into gw.Listeners — must return TargetNotFound",
+			policy: newPolicy(), // targets "listener-a" on the Gateway
+			gws: func() map[types.NamespacedName]*Gateway {
+				gws := newGateway(true /* valid */) // no own Gateway listener named "listener-a"
+				// Simulate mergeGatewayAndListenerSetListeners: ListenerSet listener appended
+				// to gw.Listeners with a non-empty ListenerSetName.
+				gws[gatewayNsName].Listeners = append(
+					gws[gatewayNsName].Listeners,
+					&Listener{
+						Name:            "listener-a",
+						Valid:           true,
+						ListenerSetName: types.NamespacedName{Namespace: testNs, Name: "ls"},
+					},
+				)
+				return gws
+			}(),
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expListenerAncestor(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound(
+							`SectionName "listener-a" not found on Gateway test/gateway`,
+						),
+					},
+				},
+			},
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+		{
+			name:   "gateway exists but Source is nil",
+			policy: newPolicy(),
+			gws: map[types.NamespacedName]*Gateway{
+				gatewayNsName: {
+					Source: nil, // nil Source means the gateway record is a placeholder
+					Valid:  true,
+				},
+			},
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expListenerAncestor(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound("The TargetRef is not found"),
+					},
+				},
+			},
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+		{
+			name:      "ValidateGlobalSettings fails — not attached, condition set",
+			policy:    newPolicy(),
+			gws:       newGateway(true, newListener("listener-a")),
+			validator: validatorError,
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expListenerAncestor(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyNotAcceptedNginxProxyNotSet(
+							conditions.PolicyMessageTelemetryNotEnabled,
+						),
+					},
+				},
+			},
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+		{
+			name: "already in InvalidForGateways — skipped without adding ancestor",
+			policy: &Policy{
+				Source: &policiesfakes.PolicyMock{
+					GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+					GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+				},
+				TargetRefs: []PolicyTargetRef{
+					{Nsname: gatewayNsName, Kind: kinds.Gateway, SectionName: &listenerName},
+				},
+				InvalidForGateways: map[types.NamespacedName]struct{}{
+					gatewayNsName: {}, // already marked invalid
+				},
+			},
+			gws:             newGateway(true, newListener("listener-a")),
+			expAncestors:    nil,
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+		{
+			name: "ancestor already recorded — skipped without adding duplicate",
+			policy: &Policy{
+				Source: &policiesfakes.PolicyMock{
+					GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+					GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+				},
+				TargetRefs: []PolicyTargetRef{
+					{Nsname: gatewayNsName, Kind: kinds.Gateway, SectionName: &listenerName},
+				},
+				InvalidForGateways: map[types.NamespacedName]struct{}{},
+				Ancestors: []PolicyAncestor{
+					{Ancestor: expListenerAncestor(&listenerName)},
+				},
+			},
+			gws: newGateway(true, newListener("listener-a")),
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expListenerAncestor(&listenerName)},
+			},
+			expAttached:     false, // not re-attached since ancestor already present
+			expListenerPols: 0,
+		},
+		{
+			name: "max ancestors reached — not attached",
+			policy: &Policy{
+				Source: createTestPolicyWithAncestors(),
+				TargetRefs: []PolicyTargetRef{
+					{Nsname: gatewayNsName, Kind: kinds.Gateway, SectionName: &listenerName},
+				},
+				InvalidForGateways: map[types.NamespacedName]struct{}{},
+			},
+			gws:             newGateway(true, newListener("listener-a")),
+			expAncestors:    nil,
+			expAttached:     false,
+			expListenerPols: 0,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			v := test.validator
+			if v == nil {
+				v = &policiesfakes.FakeValidator{}
+			}
+			attachPolicyToListener(
+				test.policy,
+				test.policy.TargetRefs[0],
+				test.gws,
+				"nginx-gateway",
+				logr.Discard(),
+				v,
+			)
+
+			listenerPols := 0
+			for _, gw := range test.gws {
+				for _, l := range gw.Listeners {
+					listenerPols += len(l.Policies)
+				}
+			}
+			g.Expect(listenerPols).To(Equal(test.expListenerPols))
+			g.Expect(test.policy.Ancestors).To(BeEquivalentTo(test.expAncestors))
+		})
+	}
+}
+
+func TestAttachPolicyToListener_ListenerNotFoundSetsInvalidForGateways(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	// When a listener is not found, InvalidForGateways must be set so that subsequent calls
+	// for the same gateway are short-circuited by the dedup guard. Without the fix a second
+	// call would append a duplicate ancestor entry.
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	missingListener := v1.SectionName("missing")
+
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      gatewayNsName.Name,
+					Namespace: gatewayNsName.Namespace,
+				},
+			},
+			Valid:               true,
+			Listeners:           []*Listener{{Name: "other", Valid: true}},
+			EffectiveNginxProxy: &EffectiveNginxProxy{},
+		},
+	}
+
+	policy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: gatewayNsName, Kind: kinds.Gateway, SectionName: &missingListener},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+	}
+
+	// First call: listener not found — should record one ancestor with TargetNotFound.
+	attachPolicyToListener(
+		policy, policy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+	g.Expect(policy.Ancestors).To(HaveLen(1))
+	g.Expect(policy.InvalidForGateways).To(HaveKey(gatewayNsName))
+
+	// Second call: InvalidForGateways is now set — dedup guard must fire and not add another ancestor.
+	attachPolicyToListener(
+		policy, policy.TargetRefs[0], gws, "nginx-gateway", logr.Discard(), &policiesfakes.FakeValidator{},
+	)
+	g.Expect(policy.Ancestors).To(HaveLen(1), "duplicate ancestor must not be appended after listener-not-found")
+}
+
+func TestAttachPolicyToListenerSet(t *testing.T) {
+	t.Parallel()
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls-extra"}
+	listenerName := v1.SectionName("listener-ls")
+	nonexistentListener := v1.SectionName("does-not-exist")
+
+	newListener := func(name string) *Listener {
+		return &Listener{Name: name, Valid: true}
+	}
+
+	newListenerSet := func(listeners ...*Listener) *ListenerSet {
+		return &ListenerSet{
+			Source: &v1.ListenerSet{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      lsNsName.Name,
+					Namespace: lsNsName.Namespace,
+				},
+			},
+			Listeners: listeners,
+			Valid:     true,
+		}
+	}
+
+	newGateway := func(valid bool, ls *ListenerSet) map[types.NamespacedName]*Gateway {
+		gw := &Gateway{
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      gatewayNsName.Name,
+					Namespace: gatewayNsName.Namespace,
+				},
+			},
+			Valid:               valid,
+			EffectiveNginxProxy: &EffectiveNginxProxy{},
+		}
+		if ls != nil {
+			gw.AttachedListenerSets = map[types.NamespacedName]*ListenerSet{lsNsName: ls}
+		}
+		return map[types.NamespacedName]*Gateway{gatewayNsName: gw}
+	}
+
+	newPolicy := func(sn *v1.SectionName) *Policy {
+		return &Policy{
+			Source: &policiesfakes.PolicyMock{
+				GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+				GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+			},
+			TargetRefs: []PolicyTargetRef{
+				{
+					Nsname:      lsNsName,
+					Kind:        kinds.ListenerSet,
+					SectionName: sn,
+				},
+			},
+			InvalidForGateways: map[types.NamespacedName]struct{}{},
+			Valid:              true,
+		}
+	}
+
+	expAncestorRef := func(sn *v1.SectionName) v1.ParentReference {
+		return createParentReferenceWithSectionName(
+			kinds.ListenerSet, lsNsName, sn,
+		)
+	}
+
+	validatorError := &policiesfakes.FakeValidator{
+		ValidateGlobalSettingsStub: func(_ policies.Policy, _ *policies.GlobalSettings) []conditions.Condition {
+			return []conditions.Condition{
+				conditions.NewPolicyNotAcceptedNginxProxyNotSet(conditions.PolicyMessageTelemetryNotEnabled),
+			}
+		},
+	}
+
+	tests := []struct {
+		name            string
+		policy          *Policy
+		gws             map[types.NamespacedName]*Gateway
+		validator       validation.PolicyValidator
+		expAncestors    []PolicyAncestor
+		expListenerPols int // total policies summed across all listeners in the ListenerSet
+	}{
+		{
+			name:   "attaches to named listener via SectionName",
+			policy: newPolicy(&listenerName),
+			gws:    newGateway(true, newListenerSet(newListener("listener-ls"), newListener("other"))),
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expAncestorRef(&listenerName)},
+			},
+			expListenerPols: 1,
+		},
+		{
+			name:   "attaches to all listeners when no SectionName",
+			policy: newPolicy(nil),
+			gws:    newGateway(true, newListenerSet(newListener("listener-ls"), newListener("other"))),
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expAncestorRef(nil)},
+			},
+			expListenerPols: 2,
+		},
+		{
+			name:   "SectionName not found on ListenerSet",
+			policy: newPolicy(&nonexistentListener),
+			gws:    newGateway(true, newListenerSet(newListener("listener-ls"))),
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expAncestorRef(&nonexistentListener),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound(
+							`SectionName "does-not-exist" not found on ListenerSet test/ls-extra`,
+						),
+					},
+				},
+			},
+			expListenerPols: 0,
+		},
+		{
+			name:   "ListenerSet not attached to any gateway",
+			policy: newPolicy(&listenerName),
+			gws:    map[types.NamespacedName]*Gateway{}, // no gateways
+
+			expAncestors:    nil,
+			expListenerPols: 0,
+		},
+		{
+			name:   "parent gateway is invalid",
+			policy: newPolicy(&listenerName),
+			gws:    newGateway(false /*invalid*/, newListenerSet(newListener("listener-ls"))),
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expAncestorRef(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound("The Parent Gateway is invalid"),
+					},
+				},
+			},
+			expListenerPols: 0,
+		},
+		{
+			name: "already in InvalidForGateways — skipped without adding ancestor",
+			policy: &Policy{
+				Source: &policiesfakes.PolicyMock{
+					GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+					GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+				},
+				TargetRefs: []PolicyTargetRef{
+					{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+				},
+				InvalidForGateways: map[types.NamespacedName]struct{}{
+					gatewayNsName: {}, // owning gateway already marked invalid
+				},
+			},
+			gws:             newGateway(true, newListenerSet(newListener("listener-ls"))),
+			expAncestors:    nil,
+			expListenerPols: 0,
+		},
+		{
+			name: "ancestor already recorded — skipped without adding duplicate",
+			policy: &Policy{
+				Source: &policiesfakes.PolicyMock{
+					GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+					GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+				},
+				TargetRefs: []PolicyTargetRef{
+					{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+				},
+				InvalidForGateways: map[types.NamespacedName]struct{}{},
+				Ancestors: []PolicyAncestor{
+					{Ancestor: expAncestorRef(&listenerName)},
+				},
+			},
+			gws: newGateway(true, newListenerSet(newListener("listener-ls"))),
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expAncestorRef(&listenerName)},
+			},
+			expListenerPols: 0,
+		},
+		{
+			name: "max ancestors reached — not attached",
+			policy: &Policy{
+				Source: createTestPolicyWithAncestors(),
+				TargetRefs: []PolicyTargetRef{
+					{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+				},
+				InvalidForGateways: map[types.NamespacedName]struct{}{},
+			},
+			gws:             newGateway(true, newListenerSet(newListener("listener-ls"))),
+			expAncestors:    nil,
+			expListenerPols: 0,
+		},
+		{
+			name:      "ValidateGlobalSettings fails with SectionName — not attached, condition set",
+			policy:    newPolicy(&listenerName),
+			gws:       newGateway(true, newListenerSet(newListener("listener-ls"))),
+			validator: validatorError,
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expAncestorRef(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyNotAcceptedNginxProxyNotSet(
+							conditions.PolicyMessageTelemetryNotEnabled,
+						),
+					},
+				},
+			},
+			expListenerPols: 0,
+		},
+		{
+			name:      "ValidateGlobalSettings fails with no SectionName — not attached, condition set",
+			policy:    newPolicy(nil),
+			gws:       newGateway(true, newListenerSet(newListener("listener-ls"))),
+			validator: validatorError,
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expAncestorRef(nil),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyNotAcceptedNginxProxyNotSet(
+							conditions.PolicyMessageTelemetryNotEnabled,
+						),
+					},
+				},
+			},
+			expListenerPols: 0,
+		},
+		{
+			// AttachedListenerSets may contain a nil value if a ListenerSet key is registered
+			// but its value was never populated. The function must not panic in this case.
+			name:   "AttachedListenerSets entry is nil — no panic, TargetNotFound condition set",
+			policy: newPolicy(&listenerName),
+			gws: func() map[types.NamespacedName]*Gateway {
+				gw := &Gateway{
+					Source: &v1.Gateway{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:      gatewayNsName.Name,
+							Namespace: gatewayNsName.Namespace,
+						},
+					},
+					Valid:                true,
+					EffectiveNginxProxy:  &EffectiveNginxProxy{},
+					AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: nil},
+				}
+				return map[types.NamespacedName]*Gateway{gatewayNsName: gw}
+			}(),
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor: expAncestorRef(&listenerName),
+					Conditions: []conditions.Condition{
+						conditions.NewPolicyTargetNotFound(
+							"ListenerSet test/ls-extra is not attached to any Gateway",
+						),
+					},
+				},
+			},
+			expListenerPols: 0,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			v := test.validator
+			if v == nil {
+				v = &policiesfakes.FakeValidator{}
+			}
+			attachPolicyToListenerSet(
+				test.policy,
+				test.policy.TargetRefs[0],
+				test.gws,
+				"nginx-gateway",
+				logr.Discard(),
+				v,
+			)
+
+			listenerPols := 0
+			for _, gw := range test.gws {
+				for _, ls := range gw.AttachedListenerSets {
+					if ls == nil {
+						continue
+					}
+					for _, l := range ls.Listeners {
+						listenerPols += len(l.Policies)
+					}
+				}
+			}
+			g.Expect(listenerPols).To(Equal(test.expListenerPols))
+			g.Expect(test.policy.Ancestors).To(BeEquivalentTo(test.expAncestors))
+		})
+	}
+}
+
+// TestAttachPolicyToListenerSet_SameNameAsGatewayListener verifies that when a Gateway has its own
+// listener named "foo" and an attached ListenerSet also has a listener named "foo", a CSP targeting
+// the ListenerSet's "foo" via sectionName attaches only to the ListenerSet's listener, the
+// Gateway's own "foo" listener is not affected.
+func TestAttachPolicyToListenerSet_SameNameAsGatewayListener(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	sharedName := v1.SectionName("foo")
+
+	// Gateway's own listener named "foo".
+	gwOwnListener := &Listener{
+		Name:  "foo",
+		Valid: true,
+	}
+	// ListenerSet listener also named "foo".
+	lsListener := &Listener{
+		Name:            "foo",
+		Valid:           true,
+		ListenerSetName: lsNsName,
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{lsListener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			Listeners:            []*Listener{gwOwnListener},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	policy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   func() schema.ObjectKind { return nil },
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &sharedName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		policy,
+		policy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(lsListener.Policies).To(HaveLen(1),
+		"CSP must be attached to the ListenerSet's 'foo' listener")
+	g.Expect(gwOwnListener.Policies).To(BeEmpty(),
+		"Gateway's own 'foo' listener must not be affected by a CSP targeting the ListenerSet's listener")
+}
+
+// TestAttachPolicyToListenerSet_ListenerSpecificOverridesWide verifies that when a
+// listener-specific policy (sectionName set) is attached after a ListenerSet-wide policy
+// of the same GVK already exists on the listener, the wide policy is removed and only
+// the listener-specific policy remains — preventing duplicate NGINX directives.
+func TestAttachPolicyToListenerSet_ListenerSpecificOverridesWide(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	// ListenerSet-wide policy (SectionName nil) already attached to the listener.
+	lsWidePolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listener := &Listener{
+		Name:     string(listenerName),
+		Valid:    true,
+		Policies: []*Policy{lsWidePolicy},
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	// Listener-specific policy with same GVK and Valid: true — should displace the wide one.
+	specificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		specificPolicy,
+		specificPolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listener.Policies).To(HaveLen(1),
+		"ListenerSet-wide policy must be replaced by the listener-specific policy")
+	g.Expect(listener.Policies[0]).To(BeIdenticalTo(specificPolicy),
+		"the surviving policy must be the listener-specific one")
+}
+
+// TestAttachPolicyToListenerSet_ConflictedPolicyDoesNotDisplaceValid verifies that a conflicted
+// (Valid=false) listener-specific policy does not evict an already-attached valid ListenerSet-wide
+// policy.
+func TestAttachPolicyToListenerSet_ConflictedPolicyDoesNotDisplaceValid(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	// Valid ListenerSet-wide policy (SectionName nil) pre-attached to the listener.
+	validWidePolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listener := &Listener{
+		Name:     string(listenerName),
+		Valid:    true,
+		Policies: []*Policy{validWidePolicy},
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	// Conflicted listener-specific policy (Valid=false, marked by markConflictedPolicies).
+	conflictedPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              false, // marked invalid by conflict detection
+	}
+
+	attachPolicyToListenerSet(
+		conflictedPolicy,
+		conflictedPolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listener.Policies).To(HaveLen(1),
+		"conflicted (Valid=false) policy must not be appended to the listener — only the valid wide policy remains")
+	g.Expect(listener.Policies[0]).To(BeIdenticalTo(validWidePolicy),
+		"the valid wide policy must not have been displaced")
+}
+
+// TestAttachPolicyToListenerSet_DisjointListenerSpecificPoliciesCoexist verifies that two valid
+// listener-specific policies of the same GVK but with disjoint settings (e.g. body.maxSize and
+// keepAlive.requests) both survive on the listener. Displacement must only target ListenerSet-wide
+// policies, never other listener-specific ones.
+func TestAttachPolicyToListenerSet_DisjointListenerSpecificPoliciesCoexist(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	// First listener-specific policy already on the listener (e.g. sets body.maxSize).
+	firstSpecificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listener := &Listener{
+		Name:     string(listenerName),
+		Valid:    true,
+		Policies: []*Policy{firstSpecificPolicy},
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	// Second listener-specific policy, same GVK, same listener, disjoint settings (e.g. keepAlive.requests).
+	secondSpecificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		secondSpecificPolicy,
+		secondSpecificPolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listener.Policies).To(HaveLen(2),
+		"both listener-specific policies must coexist — displacement only targets ListenerSet-wide policies")
+	g.Expect(listener.Policies[0]).To(BeIdenticalTo(firstSpecificPolicy),
+		"first listener-specific policy must not have been displaced by the second")
+}
+
+// TestAttachPolicyToListenerSet_WideAfterSpecificIsSkipped verifies that when a ListenerSet-wide
+// policy attaches after a listener-specific policy of the same GVK is already on the listener,
+// the wide policy is skipped for that listener — making precedence independent of attachment order.
+// Without this, map iteration could attach the wide policy after the specific one, causing both
+// to render and NGINX to reject the duplicate directive.
+func TestAttachPolicyToListenerSet_WideAfterSpecificIsSkipped(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	// Listener-specific policy already attached to the listener.
+	specificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listener := &Listener{
+		Name:     string(listenerName),
+		Valid:    true,
+		Policies: []*Policy{specificPolicy},
+	}
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listener},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	// ListenerSet-wide policy (no SectionName) attaches after the specific one.
+	widePolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		widePolicy,
+		widePolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listener.Policies).To(HaveLen(1),
+		"wide policy must be skipped for listeners that already have a valid same-GVK listener-specific policy")
+	g.Expect(listener.Policies[0]).To(BeIdenticalTo(specificPolicy),
+		"the listener-specific policy must remain as the sole policy on this listener")
+}
+
+// TestAttachPolicyToListenerSet_WidePolicyPartialAttachMixedListeners covers a ListenerSet with
+// two listeners: one already has a valid listener-specific policy, the other is empty.
+// A ListenerSet-wide policy attaches — it must be skipped for the listener with a specific policy
+// but must attach to the empty listener.
+func TestAttachPolicyToListenerSet_WidePolicyPartialAttachMixedListeners(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	lsNsName := types.NamespacedName{Namespace: testNs, Name: "ls"}
+	listenerAName := v1.SectionName("listener-a")
+
+	cspGVK := schema.GroupVersionKind{
+		Group:   "gateway.nginx.org",
+		Version: "v1alpha1",
+		Kind:    "ClientSettingsPolicy",
+	}
+	makeObjKind := func() schema.ObjectKind {
+		return &policiesfakes.ObjectKindMock{
+			GroupVersionKindFunc: func() schema.GroupVersionKind { return cspGVK },
+		}
+	}
+
+	specificPolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: &listenerAName},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	listenerA := &Listener{Name: "listener-a", Valid: true, Policies: []*Policy{specificPolicy}}
+	listenerB := &Listener{Name: "listener-b", Valid: true}
+
+	ls := &ListenerSet{
+		Source: &v1.ListenerSet{
+			ObjectMeta: metav1.ObjectMeta{Name: lsNsName.Name, Namespace: lsNsName.Namespace},
+		},
+		Listeners: []*Listener{listenerA, listenerB},
+		Valid:     true,
+	}
+	gws := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gatewayNsName.Name, Namespace: gatewayNsName.Namespace},
+			},
+			Valid:                true,
+			EffectiveNginxProxy:  &EffectiveNginxProxy{},
+			AttachedListenerSets: map[types.NamespacedName]*ListenerSet{lsNsName: ls},
+		},
+	}
+
+	widePolicy := &Policy{
+		Source: &policiesfakes.PolicyMock{
+			GetObjectKindFunc:   makeObjKind,
+			GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
+		},
+		TargetRefs: []PolicyTargetRef{
+			{Nsname: lsNsName, Kind: kinds.ListenerSet, SectionName: nil},
+		},
+		InvalidForGateways: map[types.NamespacedName]struct{}{},
+		Valid:              true,
+	}
+
+	attachPolicyToListenerSet(
+		widePolicy,
+		widePolicy.TargetRefs[0],
+		gws,
+		"nginx-gateway",
+		logr.Discard(),
+		&policiesfakes.FakeValidator{},
+	)
+
+	g.Expect(listenerA.Policies).To(HaveLen(1),
+		"listener-a already has a specific policy — wide policy must be skipped")
+	g.Expect(listenerA.Policies[0]).To(BeIdenticalTo(specificPolicy))
+
+	g.Expect(listenerB.Policies).To(HaveLen(1),
+		"listener-b has no specific policy — wide policy must be attached")
+	g.Expect(listenerB.Policies[0]).To(BeIdenticalTo(widePolicy))
 }
 
 func TestAttachPolicyToService(t *testing.T) {
@@ -978,7 +2124,7 @@ func TestAttachPolicyToService(t *testing.T) {
 		},
 		{
 			name:   "no attachment; max ancestor",
-			policy: &Policy{Source: createTestPolicyWithAncestors(16), InvalidForGateways: map[types.NamespacedName]struct{}{}},
+			policy: &Policy{Source: createTestPolicyWithAncestors(), InvalidForGateways: map[types.NamespacedName]struct{}{}},
 			svc: &ReferencedService{
 				GatewayNsNames: map[types.NamespacedName]struct{}{
 					gwNsname: {},
@@ -1815,6 +2961,85 @@ func TestMarkConflictedPolicies(t *testing.T) {
 			conflictedNames:       []string{"orange3-conflicts-with-1", "orange5-conflicts-with-4"},
 			expConflictToBeCalled: true,
 		},
+		{
+			// Two policies of the same type targeting the same listener (same kind, gateway,
+			// and sectionName) must be detected as conflicting.
+			// Use separately allocated SectionName pointers with the same value to prove
+			// conflict detection keys on the string value, not the pointer address.
+			name: "two listener-level policies targeting the same sectionName conflict",
+			policies: func() map[PolicyKey]*Policy {
+				gwRef := createTestRef(kinds.Gateway, v1.GroupName, "gw")
+				listenerA1 := v1.SectionName("listener-a")
+				listenerA2 := v1.SectionName("listener-a")
+				return map[PolicyKey]*Policy{
+					createTestPolicyKey(orangeGVK, "listener-csp-1"): {
+						Source: createTestPolicy(orangeGVK, "listener-csp-1", gwRef),
+						TargetRefs: []PolicyTargetRef{
+							{
+								Kind:        gwRef.Kind,
+								Group:       gwRef.Group,
+								Nsname:      types.NamespacedName{Namespace: testNs, Name: string(gwRef.Name)},
+								SectionName: &listenerA1,
+							},
+						},
+						Valid: true,
+					},
+					createTestPolicyKey(orangeGVK, "listener-csp-2"): {
+						Source: createTestPolicy(orangeGVK, "listener-csp-2", gwRef),
+						TargetRefs: []PolicyTargetRef{
+							{
+								Kind:        gwRef.Kind,
+								Group:       gwRef.Group,
+								Nsname:      types.NamespacedName{Namespace: testNs, Name: string(gwRef.Name)},
+								SectionName: &listenerA2,
+							},
+						},
+						Valid: true,
+					},
+				}
+			}(),
+			fakeValidator: &policiesfakes.FakeValidator{
+				ConflictsStub: func(_, _ policies.Policy) bool { return true },
+			},
+			conflictedNames:       []string{"listener-csp-2"},
+			expConflictToBeCalled: true,
+		},
+		{
+			// A gateway-wide policy (sectionName nil) and a listener-level policy (sectionName set)
+			// on the same gateway must NOT be detected as conflicting — they target different scopes
+			// and are designed to coexist via NGINX directive inheritance.
+			name: "gateway-wide policy and listener-level policy on the same gateway do not conflict",
+			policies: func() map[PolicyKey]*Policy {
+				gwRef := createTestRef(kinds.Gateway, v1.GroupName, "gw")
+				listenerA := v1.SectionName("listener-a")
+				gwTargetRef := PolicyTargetRef{
+					Kind:   gwRef.Kind,
+					Group:  gwRef.Group,
+					Nsname: types.NamespacedName{Namespace: testNs, Name: string(gwRef.Name)},
+					// SectionName is nil — gateway-wide
+				}
+				listenerTargetRef := PolicyTargetRef{
+					Kind:        gwRef.Kind,
+					Group:       gwRef.Group,
+					Nsname:      types.NamespacedName{Namespace: testNs, Name: string(gwRef.Name)},
+					SectionName: &listenerA,
+				}
+				return map[PolicyKey]*Policy{
+					createTestPolicyKey(orangeGVK, "gw-csp"): {
+						Source:     createTestPolicy(orangeGVK, "gw-csp", gwRef),
+						TargetRefs: []PolicyTargetRef{gwTargetRef},
+						Valid:      true,
+					},
+					createTestPolicyKey(orangeGVK, "listener-csp"): {
+						Source:     createTestPolicy(orangeGVK, "listener-csp", gwRef),
+						TargetRefs: []PolicyTargetRef{listenerTargetRef},
+						Valid:      true,
+					},
+				}
+			}(),
+			fakeValidator:         &policiesfakes.FakeValidator{},
+			expConflictToBeCalled: false,
+		},
 	}
 
 	for _, test := range tests {
@@ -1883,16 +3108,20 @@ func TestRefGroupKind(t *testing.T) {
 	}
 }
 
-func createTestPolicyWithAncestors(numAncestors int) policies.Policy {
+// createTestPolicyWithAncestors creates a policy with the maximum number of ancestors (16),
+// used to test the ancestor limit guard in policy attachment functions.
+func createTestPolicyWithAncestors() policies.Policy {
+	const maxAncestors = 16
+
 	policy := &policiesfakes.PolicyMock{
 		GetNameFunc:       func() string { return "policy" },
 		GetNamespaceFunc:  func() string { return testNs },
 		GetObjectKindFunc: func() schema.ObjectKind { return nil },
 	}
 
-	ancestors := make([]v1.PolicyAncestorStatus, numAncestors)
+	ancestors := make([]v1.PolicyAncestorStatus, maxAncestors)
 
-	for i := range numAncestors {
+	for i := range maxAncestors {
 		ancestors[i] = v1.PolicyAncestorStatus{ControllerName: "some-other-controller"}
 	}
 
@@ -1927,6 +3156,13 @@ func createTestPolicy(
 		},
 		GetTargetRefsFunc: func() []v1.LocalPolicyTargetReference {
 			return refs
+		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			out := make([]v1.LocalPolicyTargetReferenceWithSectionName, len(refs))
+			for i, r := range refs {
+				out[i] = v1.LocalPolicyTargetReferenceWithSectionName{LocalPolicyTargetReference: r}
+			}
+			return out
 		},
 		GetPolicyStatusFunc: func() v1.PolicyStatus {
 			return v1.PolicyStatus{}
@@ -2213,6 +3449,7 @@ func TestAddPolicyAffectedStatusOnTargetRefs(t *testing.T) {
 		policies           map[PolicyKey]*Policy
 		gws                map[types.NamespacedName]*Gateway
 		routes             map[RouteKey]*L7Route
+		listenerSets       map[types.NamespacedName]*ListenerSet
 		expectedConditions map[types.NamespacedName][]conditions.Condition
 		name               string
 		missingKeys        bool
@@ -2511,6 +3748,60 @@ func TestAddPolicyAffectedStatusOnTargetRefs(t *testing.T) {
 			},
 			missingKeys: true,
 		},
+		{
+			name: "csp policy targeting a ListenerSet sets condition on the ListenerSet",
+			policies: map[PolicyKey]*Policy{
+				createTestPolicyKey(cspGVK, "csp-ls"): {
+					Source: createTestPolicy(
+						cspGVK, "csp-ls",
+						createTestRef(kinds.ListenerSet, v1.GroupName, "ls1"),
+					),
+					TargetRefs: []PolicyTargetRef{
+						createTestPolicyTargetRef(
+							kinds.ListenerSet,
+							types.NamespacedName{Namespace: testNs, Name: "ls1"},
+						),
+					},
+					Valid: true,
+				},
+			},
+			listenerSets: map[types.NamespacedName]*ListenerSet{
+				{Namespace: testNs, Name: "ls1"}: {
+					Source: &v1.ListenerSet{
+						ObjectMeta: metav1.ObjectMeta{Name: "ls1", Namespace: testNs},
+					},
+				},
+			},
+			routes: nil,
+			expectedConditions: map[types.NamespacedName][]conditions.Condition{
+				{Namespace: testNs, Name: "ls1"}: {
+					conditions.NewClientSettingsPolicyAffected(),
+				},
+			},
+		},
+		{
+			name: "no condition added when ListenerSet is not in the graph",
+			policies: map[PolicyKey]*Policy{
+				createTestPolicyKey(cspGVK, "csp-ls"): {
+					Source: createTestPolicy(
+						cspGVK, "csp-ls",
+						createTestRef(kinds.ListenerSet, v1.GroupName, "ls-unknown"),
+					),
+					TargetRefs: []PolicyTargetRef{
+						createTestPolicyTargetRef(
+							kinds.ListenerSet,
+							types.NamespacedName{Namespace: testNs, Name: "ls-unknown"},
+						),
+					},
+					Valid: true,
+				},
+			},
+			listenerSets: map[types.NamespacedName]*ListenerSet{},
+			expectedConditions: map[types.NamespacedName][]conditions.Condition{
+				{Namespace: testNs, Name: "ls-unknown"}: {},
+			},
+			missingKeys: true,
+		},
 	}
 
 	for _, test := range tests {
@@ -2518,7 +3809,7 @@ func TestAddPolicyAffectedStatusOnTargetRefs(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			addPolicyAffectedStatusToTargetRefs(test.policies, test.routes, test.gws)
+			addPolicyAffectedStatusToTargetRefs(test.policies, test.routes, test.gws, test.listenerSets)
 
 			for _, pols := range test.policies {
 				for _, targetRefs := range pols.TargetRefs {
@@ -2530,6 +3821,15 @@ func TestAddPolicyAffectedStatusOnTargetRefs(t *testing.T) {
 							g.Expect(gateway.Conditions).To(ContainElements(test.expectedConditions[targetRefs.Nsname]))
 						} else {
 							g.Expect(test.expectedConditions[types.NamespacedName{Namespace: testNs, Name: "gw1"}]).To(BeEmpty())
+						}
+
+					case kinds.ListenerSet:
+						if !test.missingKeys {
+							ls, exists := test.listenerSets[targetRefs.Nsname]
+							g.Expect(exists).To(BeTrue())
+							g.Expect(ls.Conditions).To(ContainElements(test.expectedConditions[targetRefs.Nsname]))
+						} else {
+							g.Expect(test.expectedConditions[targetRefs.Nsname]).To(BeEmpty())
 						}
 
 					case kinds.HTTPRoute, kinds.GRPCRoute:
@@ -2757,6 +4057,15 @@ func TestNGFPolicyAncestorLimitHandling(t *testing.T) {
 				},
 			}
 		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			return []v1.LocalPolicyTargetReferenceWithSectionName{
+				{LocalPolicyTargetReference: v1.LocalPolicyTargetReference{
+					Group: v1.GroupName,
+					Kind:  kinds.Gateway,
+					Name:  v1.ObjectName("gateway1"),
+				}},
+			}
+		},
 	}
 
 	// Create a policy with fewer ancestors (normal case)
@@ -2786,6 +4095,15 @@ func TestNGFPolicyAncestorLimitHandling(t *testing.T) {
 					Kind:  kinds.Gateway,
 					Name:  v1.ObjectName("gateway2"),
 				},
+			}
+		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			return []v1.LocalPolicyTargetReferenceWithSectionName{
+				{LocalPolicyTargetReference: v1.LocalPolicyTargetReference{
+					Group: v1.GroupName,
+					Kind:  kinds.Gateway,
+					Name:  v1.ObjectName("gateway2"),
+				}},
 			}
 		},
 	}
@@ -2953,6 +4271,9 @@ func createFakePolicy(name, namespace string) *policiesfakes.PolicyMock {
 		},
 		GetTargetRefsFunc: func() []v1.LocalPolicyTargetReference {
 			return []v1.LocalPolicyTargetReference{}
+		},
+		GetTargetRefsWithSectionNameFunc: func() []v1.LocalPolicyTargetReferenceWithSectionName {
+			return []v1.LocalPolicyTargetReferenceWithSectionName{}
 		},
 	}
 }
