@@ -20,6 +20,8 @@ const (
 	HTTPRoute = "HTTPRoute"
 	// GRPCRoute is the GRPCRoute kind.
 	GRPCRoute = "GRPCRoute"
+	// MCPRoute is the MCPRoute kind (gateway.nginx.org).
+	MCPRoute = "MCPRoute"
 	// TLSRoute is the TLSRoute kind.
 	TLSRoute = "TLSRoute"
 	// TCPRoute is the TCPRoute kind.
