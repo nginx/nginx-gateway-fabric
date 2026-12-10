@@ -1055,6 +1055,9 @@ certGenerator:
   # -- extraVolumeMounts are the additional volume mounts for the cert-generator container.
   extraVolumeMounts: []
 
+  # -- The resource requests and/or limits of the cert-generator container.
+  resources: {}
+
 # @schema
 # type: [array, object]
 # @schema
