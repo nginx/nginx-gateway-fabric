@@ -828,10 +828,41 @@ func TestBuildNginxResourceObjects_ExposeHealthcheck(t *testing.T) {
 				TargetPort: intstr.FromInt(9091),
 			}
 
+			dep := findDeployment(objects)
+			g.Expect(dep).ToNot(BeNil())
+			containerPorts := dep.Spec.Template.Spec.Containers[0].Ports
+
+			readinessContainerPort := corev1.ContainerPort{
+				Name:          "port-9091",
+				ContainerPort: 9091,
+				Protocol:      corev1.ProtocolTCP,
+			}
+
 			if test.expectHealthcheckPortInSvc {
 				g.Expect(svc.Spec.Ports).To(ContainElement(healthcheckPort))
+				g.Expect(containerPorts).To(ContainElement(readinessContainerPort))
+				g.Expect(containerPorts).ToNot(ContainElement(HaveField("ContainerPort", int32(80))))
+
+				gatewayWithExtraListeners := gateway.DeepCopy()
+				gatewayWithExtraListeners.Spec.Listeners = append(
+					gatewayWithExtraListeners.Spec.Listeners,
+					gatewayv1.Listener{Name: "https", Port: 443, Protocol: gatewayv1.HTTPSProtocolType},
+					gatewayv1.Listener{Name: "udp-same-port", Port: 9091, Protocol: gatewayv1.UDPProtocolType},
+				)
+				updatedObjects, err := provisioner.buildNginxResourceObjects(
+					resourceName,
+					gatewayWithExtraListeners,
+					test.nProxyCfg,
+					graphListenersFromGateway(gatewayWithExtraListeners),
+					nil,
+				)
+				g.Expect(err).ToNot(HaveOccurred())
+				updatedDep := findDeployment(updatedObjects)
+				g.Expect(updatedDep).ToNot(BeNil())
+				g.Expect(updatedDep.Spec.Template).To(Equal(dep.Spec.Template))
 			} else {
 				g.Expect(svc.Spec.Ports).ToNot(ContainElement(healthcheckPort))
+				g.Expect(containerPorts).ToNot(ContainElement(HaveField("ContainerPort", int32(9091))))
 			}
 		})
 	}

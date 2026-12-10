@@ -1623,17 +1623,30 @@ func (p *NginxProvisioner) buildContainerPortsAndAnnotations(
 	baseAnnotations map[string]string,
 ) ([]corev1.ContainerPort, map[string]string) {
 	hostPorts := configuredHostPorts(nProxyCfg)
-	// Determine which port numbers have multiple protocols for naming.
+	var exposedReadinessPort int32
+	if isNginxReadinessProbeExposed(nProxyCfg) {
+		exposedReadinessPort = dataplane.GetNginxReadinessProbePort(nProxyCfg)
+	}
+
+	// Keep only ports with hostPort mappings and the exposed readiness port,
+	// and count protocols only across retained entries so omitted listeners
+	// cannot change declared port names.
+	declaredPorts := make([]portProtoEntry, 0, len(ports))
 	protocolsPerPort := make(map[int32]int)
 	for _, entry := range ports {
-		protocolsPerPort[entry.Port]++
-	}
-	containerPorts := make([]corev1.ContainerPort, 0, len(ports))
-	for _, entry := range ports {
-		hostPort, bound := hostPorts[entry.Port]
-		if !bound {
+		_, bound := hostPorts[entry.Port]
+		isExposedReadiness := exposedReadinessPort != 0 &&
+			entry.Port == exposedReadinessPort &&
+			entry.Protocol == corev1.ProtocolTCP
+		if !bound && !isExposedReadiness {
 			continue
 		}
+		declaredPorts = append(declaredPorts, entry)
+		protocolsPerPort[entry.Port]++
+	}
+
+	containerPorts := make([]corev1.ContainerPort, 0, len(declaredPorts))
+	for _, entry := range declaredPorts {
 		name := fmt.Sprintf("port-%d", entry.Port)
 		if protocolsPerPort[entry.Port] > 1 {
 			name = fmt.Sprintf("port-%d-%s", entry.Port, strings.ToLower(string(entry.Protocol)))
@@ -1642,7 +1655,7 @@ func (p *NginxProvisioner) buildContainerPortsAndAnnotations(
 			Name:          name,
 			ContainerPort: entry.Port,
 			Protocol:      entry.Protocol,
-			HostPort:      hostPort,
+			HostPort:      hostPorts[entry.Port],
 		}
 		containerPorts = append(containerPorts, containerPort)
 	}
