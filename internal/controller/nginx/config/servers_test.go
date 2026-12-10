@@ -8909,6 +8909,8 @@ func TestExecuteServers_ExternalAuth(t *testing.T) {
 												InternalPath: "/_ngf-internal-ext-auth-test_route1_rule0",
 												ForwardBody:  true,
 												MaxBodySize:  512,
+
+												AllowedResponseHeaders: []string{"X-Auth-User"},
 											},
 										},
 									},
@@ -8920,8 +8922,12 @@ func TestExecuteServers_ExternalAuth(t *testing.T) {
 			},
 			expPresent: []string{
 				"client_max_body_size 512;",
+				"ext_auth_body_request /_ngf-internal-ext-auth-test_route1_rule0;",
+				"proxy_set_header X-Auth-User $ext_auth_body_header_x_auth_user;",
 			},
 			expAbsent: []string{
+				"auth_request ",
+				"auth_request_set",
 				`proxy_set_header Content-Length "";`,
 				"proxy_pass_request_body",
 			},
