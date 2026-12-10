@@ -12,7 +12,6 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::task::{Context, Poll, Waker};
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
@@ -245,18 +244,28 @@ unsafe fn get_ctx(r: *mut ngx_http_request_t) -> Option<NonNull<RequestCtx>> {
 
 /// HTTP cleanup handler — cancels the async task before access logging.
 ///
-/// Takes (and drops) only the task; the Box itself stays alive until pool cleanup.
+/// Takes (and drops) the task, closes the body channel and aborts a detached
+/// reporter still waiting for upstream headers. The Box itself stays alive
+/// until pool cleanup.
 unsafe extern "C" fn request_ctx_cancel_task(data: *mut c_void) {
     if !data.is_null() {
-        let task = {
+        let (task, signal, body_sender) = {
             let ctx = unsafe { &mut *(data as *mut RequestCtx) };
             ctx.response_failed = true;
             if ctx.response_event.posted() != 0 {
                 unsafe { nginx_sys::ngx_delete_posted_event(&mut ctx.response_event) };
             }
-            ctx.task.take()
+            (
+                ctx.task.take(),
+                ctx.notify_signal.take(),
+                ctx.body_sender.take(),
+            )
         };
-        // Cancellation can execute future destructors; do not retain a ctx borrow.
+        // Cancellation and wakes can execute future code; do not retain a ctx borrow.
+        drop(body_sender);
+        if let Some(signal) = signal {
+            signal.abort();
+        }
         drop(task);
     }
 }
@@ -427,9 +436,10 @@ unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
 
             // The detached task is NOT stored in ctx.task — it runs to
             // completion on the worker event loop, cancelled only on
-            // worker shutdown (global task scheduler drop).
+            // worker shutdown (global task scheduler drop). It may outlive
+            // the client connection, so it must log to the cycle log.
             ngx::async_::spawn(response_reporter(
-                log,
+                ngx::log::ngx_cycle_log().as_ptr(),
                 endpoint_for_report,
                 stream,
                 conn,
@@ -647,6 +657,7 @@ async fn ssl_handshake(
 /// reporter task. Single-threaded (nginx worker), so `Cell` is sufficient.
 struct NotifySignal {
     ready: Cell<bool>,
+    aborted: Cell<bool>,
     waker: Cell<Option<Waker>>,
 }
 
@@ -654,6 +665,7 @@ impl NotifySignal {
     fn new() -> Self {
         Self {
             ready: Cell::new(false),
+            aborted: Cell::new(false),
             waker: Cell::new(None),
         }
     }
@@ -667,10 +679,25 @@ impl NotifySignal {
         }
     }
 
-    /// Poll until fired. Returns `Ready` when the upstream has responded.
-    fn poll_ready(&self, cx: &mut core::task::Context<'_>) -> Poll<()> {
+    /// Called by HTTP cleanup. If the request terminated before upstream
+    /// headers arrived (e.g. client disconnect), wakes the detached reporter
+    /// so it cancels the EPP stream instead of waiting forever.
+    fn abort(&self) {
+        if !self.ready.get() {
+            self.aborted.set(true);
+            if let Some(w) = self.waker.take() {
+                w.wake();
+            }
+        }
+    }
+
+    /// Poll until fired (`Ready(true)`) or aborted (`Ready(false)`).
+    fn poll_ready(&self, cx: &mut core::task::Context<'_>) -> Poll<bool> {
         if self.ready.get() {
-            return Poll::Ready(());
+            return Poll::Ready(true);
+        }
+        if self.aborted.get() {
+            return Poll::Ready(false);
         }
         self.waker.set(Some(cx.waker().clone()));
         Poll::Pending
@@ -678,54 +705,106 @@ impl NotifySignal {
 }
 
 // ---------------------------------------------------------------------------
-// Body channel: single-threaded SPSC queue for response body streaming
+// Body channel: single-threaded coalescing buffer for response body streaming
 // ---------------------------------------------------------------------------
 
-/// Bounded body-chunk channel for streaming upstream response data to the
-/// detached EPP response task.
-///
-/// Both ends share an `Rc<RefCell<BodyChannelInner>>`. The body filter pushes
-/// chunks (data + is-last flag); the async task polls them. The channel is
-/// bounded by total bytes to prevent runaway buffering if the EPP is slow.
+/// Maximum buffered response bytes queued for the EPP (`256 KiB`).
 const BODY_CHANNEL_CAP: usize = 256 * 1024;
 
+/// Number of initial non-empty deliveries handed to the EPP without coalescing.
+/// OpenAI-compatible servers emit a `delta: {"role": "assistant"}` event before
+/// the first content token, so delivering the first few chunks eagerly lets
+/// stateful EPPs observe time-to-first-token without waiting on coalescing.
+const EAGER_TTFT_FLUSHES: u8 = 3;
+
+/// Coalesce threshold for subsequent body data, reducing per-token wakeups and
+/// gRPC `ResponseBody` messages.
+const BODY_COALESCE_BYTES: usize = 8 * 1024;
+
+/// Maximum time coalesced body data waits before being delivered, so EPPs that
+/// track decode progress still see regular updates on slow token streams.
+const BODY_FLUSH_INTERVAL: core::time::Duration = core::time::Duration::from_millis(20);
+
+type FlushTimer = Pin<Box<dyn core::future::Future<Output = ()>>>;
+
 struct BodyChannelInner {
-    queue: VecDeque<(Vec<u8>, bool)>,
+    buf: Vec<u8>,
+    eos: bool,
+    eos_delivered: bool,
+    eager_flushes: u8,
     waker: Option<Waker>,
-    total_bytes: usize,
     sender_alive: bool,
+}
+
+impl BodyChannelInner {
+    /// Whether buffered data is deliverable without waiting for the flush timer.
+    fn flush_ready(&self) -> bool {
+        self.eos
+            || !self.sender_alive
+            || (!self.buf.is_empty()
+                && (self.eager_flushes < EAGER_TTFT_FLUSHES
+                    || self.buf.len() >= BODY_COALESCE_BYTES))
+    }
 }
 
 /// Sender half — stored in `RequestCtx`, used by the body filter.
 struct BodySender(Rc<RefCell<BodyChannelInner>>);
 
 /// Receiver half — moved into the async response task.
-struct BodyReceiver(Rc<RefCell<BodyChannelInner>>);
+struct BodyReceiver {
+    inner: Rc<RefCell<BodyChannelInner>>,
+    make_flush_timer: Box<dyn Fn() -> FlushTimer>,
+    /// Armed while coalesced data is buffered; reset on every delivery.
+    flush_timer: RefCell<Option<FlushTimer>>,
+}
 
 fn body_channel() -> (BodySender, BodyReceiver) {
+    body_channel_with_timer(|| Box::pin(ngx::async_::sleep(BODY_FLUSH_INTERVAL)))
+}
+
+fn body_channel_with_timer(
+    make_flush_timer: impl Fn() -> FlushTimer + 'static,
+) -> (BodySender, BodyReceiver) {
     let inner = Rc::new(RefCell::new(BodyChannelInner {
-        queue: VecDeque::new(),
+        buf: Vec::new(),
+        eos: false,
+        eos_delivered: false,
+        eager_flushes: 0,
         waker: None,
-        total_bytes: 0,
         sender_alive: true,
     }));
-    (BodySender(Rc::clone(&inner)), BodyReceiver(inner))
+    (
+        BodySender(Rc::clone(&inner)),
+        BodyReceiver {
+            inner,
+            make_flush_timer: Box::new(make_flush_timer),
+            flush_timer: RefCell::new(None),
+        },
+    )
 }
 
 impl BodySender {
-    /// Push a body chunk. Returns `false` if the channel is at capacity
-    /// (the chunk is dropped). `last` should be true for the final chunk.
-    fn send(&self, data: Vec<u8>, last: bool) -> bool {
+    /// Append a body slice. Returns `false` if the channel is at capacity
+    /// (the data is dropped); the final (`last`) chunk is always accepted so
+    /// the EOS is never lost.
+    ///
+    /// Wakes the receiver only when data is deliverable without waiting: the
+    /// first [`EAGER_TTFT_FLUSHES`] deliveries, once [`BODY_COALESCE_BYTES`]
+    /// have accumulated, or on the final chunk. Otherwise the receiver's
+    /// flush timer delivers the data.
+    fn send(&self, data: &[u8], last: bool) -> bool {
         let waker = {
             let mut inner = self.0.borrow_mut();
-            if inner.total_bytes + data.len() > BODY_CHANNEL_CAP && !data.is_empty() && !last {
-                // Drop non-final chunks that would exceed capacity.
-                // Final chunks are always accepted so the EOS is never lost.
+            if !last && !data.is_empty() && inner.buf.len() + data.len() > BODY_CHANNEL_CAP {
                 return false;
             }
-            inner.total_bytes += data.len();
-            inner.queue.push_back((data, last));
-            inner.waker.take()
+            inner.buf.extend_from_slice(data);
+            inner.eos |= last;
+            if inner.flush_ready() {
+                inner.waker.take()
+            } else {
+                None
+            }
         };
         // Wake AFTER releasing the borrow — wake() can immediately re-enter
         // the task's poll, which calls borrow_mut() on the same RefCell.
@@ -754,19 +833,43 @@ impl BodyReceiver {
     /// Poll for the next body chunk.
     ///
     /// Returns `Ready(Some((data, is_last)))` when a chunk is available,
-    /// `Ready(None)` when the sender was dropped without sending a final chunk,
-    /// and `Pending` while waiting.
+    /// `Ready(None)` once the stream is complete, and `Pending` while waiting.
+    /// A sender dropped without a final chunk delivers any remaining data as
+    /// the last chunk.
     fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Option<(Vec<u8>, bool)>> {
-        let mut inner = self.0.borrow_mut();
-        if let Some(chunk) = inner.queue.pop_front() {
-            inner.total_bytes -= chunk.0.len();
-            Poll::Ready(Some(chunk))
-        } else if !inner.sender_alive {
-            Poll::Ready(None)
-        } else {
-            inner.waker = Some(cx.waker().clone());
-            Poll::Pending
+        let mut inner = self.inner.borrow_mut();
+        if inner.eos_delivered {
+            return Poll::Ready(None);
         }
+        let deliver = if inner.flush_ready() {
+            true
+        } else if inner.buf.is_empty() {
+            false
+        } else {
+            let mut timer = self.flush_timer.borrow_mut();
+            timer
+                .get_or_insert_with(|| (self.make_flush_timer)())
+                .as_mut()
+                .poll(cx)
+                .is_ready()
+        };
+        if !deliver {
+            inner.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+
+        *self.flush_timer.borrow_mut() = None;
+        let last = inner.eos || !inner.sender_alive;
+        let data = core::mem::take(&mut inner.buf);
+        if last {
+            inner.eos_delivered = true;
+            if data.is_empty() && !inner.eos {
+                return Poll::Ready(None);
+            }
+        } else if inner.eager_flushes < EAGER_TTFT_FLUSHES {
+            inner.eager_flushes += 1;
+        }
+        Poll::Ready(Some((data, last)))
     }
 }
 
@@ -794,8 +897,11 @@ async fn response_reporter(
     signal: Rc<NotifySignal>,
     body_rx: BodyReceiver,
 ) {
-    // Wait for the header filter to signal that the upstream responded.
-    core::future::poll_fn(|cx| signal.poll_ready(cx)).await;
+    // Wait for upstream headers, or abort immediately if the request closed early.
+    if !core::future::poll_fn(|cx| signal.poll_ready(cx)).await {
+        stream.cancel();
+        return;
+    }
 
     let headers = match endpoint.as_deref().map(notify::encode_response_headers) {
         Some(Ok(h)) => h,
@@ -809,14 +915,21 @@ async fn response_reporter(
             );
             return;
         }
-        None => return,
+        None => {
+            stream.cancel();
+            return;
+        }
     };
 
-    let phase_fut = async {
-        let headers = Bytes::from(headers);
-        client::send_response_phase(&mut stream, &mut conn, headers, &body_rx).await
-    };
-    match with_timeout(timeout, phase_fut).await.and_then(|r| r) {
+    match client::send_response_phase_with_epp_timeout(
+        &mut stream,
+        &mut conn,
+        Bytes::from(headers),
+        &body_rx,
+        || ngx::async_::sleep(timeout),
+    )
+    .await
+    {
         Ok(_) => {}
         Err(e) => {
             stream.cancel();
@@ -1593,7 +1706,7 @@ unsafe fn feed_body_channel(ctx: &mut RequestCtx, mut link: *mut ngx_chain_t) {
             &[]
         };
         let last = b.last_buf() != 0;
-        sender.send(data.to_vec(), last);
+        sender.send(data, last);
         if last {
             // Drop the sender so the receiver sees completion even if nginx
             // doesn't call the body filter again.
@@ -2446,7 +2559,8 @@ mod header_mutation_tests {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use super::*;
 
@@ -2887,5 +3001,191 @@ mod tests {
     #[test]
     fn parse_endpoint_addr_rejects_missing_port() {
         assert!(parse_endpoint_addr("10.96.0.42").is_err());
+    }
+
+    #[test]
+    fn notify_signal_abort_wakes_pending_reporter_unless_already_fired() {
+        let sig = NotifySignal::new();
+        let waker = core::task::Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert_eq!(sig.poll_ready(&mut cx), Poll::Pending);
+        sig.abort();
+        assert_eq!(sig.poll_ready(&mut cx), Poll::Ready(false));
+
+        let sig2 = NotifySignal::new();
+        sig2.fire();
+        sig2.abort();
+        assert_eq!(sig2.poll_ready(&mut cx), Poll::Ready(true));
+    }
+
+    #[test]
+    fn http_cleanup_aborts_reporter_waiting_for_headers_and_closes_body_channel() {
+        let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+
+        let signal = Rc::new(NotifySignal::new());
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        assert_eq!(signal.poll_ready(&mut cx), Poll::Pending);
+
+        let mut ctx = Box::new(RequestCtx::new(ResponsePhase::Notify));
+        ctx.notify_signal = Some(Rc::clone(&signal));
+        ctx.body_sender = Some(tx);
+        let raw = Box::into_raw(ctx);
+        unsafe {
+            request_ctx_cancel_task(raw.cast());
+            let ctx = &*raw;
+            assert!(ctx.notify_signal.is_none());
+            assert!(ctx.body_sender.is_none());
+        }
+        assert!(woken.0.load(Ordering::Relaxed));
+        assert_eq!(signal.poll_ready(&mut cx), Poll::Ready(false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+        unsafe { request_ctx_pool_cleanup(raw.cast()) };
+    }
+
+    /// Flush timer that completes once the shared flag is set.
+    fn test_flush_timer(fired: &Rc<Cell<bool>>) -> impl Fn() -> FlushTimer + 'static {
+        let fired = Rc::clone(fired);
+        move || {
+            let fired = Rc::clone(&fired);
+            Box::pin(core::future::poll_fn(move |_| {
+                if fired.get() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }))
+        }
+    }
+
+    #[test]
+    fn body_channel_flushes_ttft_chunks_immediately_and_coalesces_decode_tokens() {
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        let mut cx = Context::from_waker(Waker::noop());
+
+        // The first EAGER_TTFT_FLUSHES chunks (role + first content tokens) are
+        // delivered immediately.
+        for chunk in [
+            b"data: {\"role\":\"assistant\"}\n\n".as_slice(),
+            b"data: token1\n\n".as_slice(),
+            b"data: token2\n\n".as_slice(),
+        ] {
+            assert!(tx.send(chunk, false));
+            assert_eq!(
+                rx.poll_recv(&mut cx),
+                Poll::Ready(Some((chunk.to_vec(), false)))
+            );
+        }
+
+        // Subsequent tokens coalesce until the threshold, flush timer, or EOS.
+        assert!(tx.send(b"data: token3\n\n", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        assert!(tx.send(b"data: token4\n\n", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // The final chunk flushes all coalesced data with `is_last = true`.
+        assert!(tx.send(b"data: [DONE]\n\n", true));
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((
+                b"data: token3\n\ndata: token4\n\ndata: [DONE]\n\n".to_vec(),
+                true
+            )))
+        );
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn body_channel_flushes_coalesced_data_on_timer_and_threshold() {
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+
+        // Small data is held until the flush timer fires.
+        assert!(tx.send(b"token", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        fired.set(true);
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((b"token".to_vec(), false)))
+        );
+        fired.set(false);
+
+        // A new timer is armed for the next batch.
+        assert!(tx.send(b"next", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // Reaching the coalesce threshold delivers without the timer.
+        assert!(tx.send(&vec![b'a'; BODY_COALESCE_BYTES], false));
+        let Poll::Ready(Some((data, false))) = rx.poll_recv(&mut cx) else {
+            panic!("expected threshold flush");
+        };
+        assert_eq!(data.len(), 4 + BODY_COALESCE_BYTES);
+    }
+
+    #[test]
+    fn body_channel_sender_drop_delivers_remaining_data_as_last() {
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+        assert!(tx.send(b"tail", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        drop(tx);
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((b"tail".to_vec(), true)))
+        );
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+
+        // Dropped without data or a final chunk: completes with no chunk.
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        drop(tx);
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn body_channel_rejects_over_capacity_without_waking_but_keeps_eos() {
+        let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+        assert!(tx.send(b"small", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // Over-capacity data is dropped and does not consume the receiver's waker.
+        assert!(!tx.send(&vec![0; BODY_CHANNEL_CAP], false));
+        assert!(!woken.0.load(Ordering::Relaxed));
+
+        // The final chunk is always accepted and wakes the receiver.
+        assert!(tx.send(&vec![0; BODY_CHANNEL_CAP], true));
+        assert!(woken.0.load(Ordering::Relaxed));
+        let Poll::Ready(Some((data, true))) = rx.poll_recv(&mut cx) else {
+            panic!("expected final chunk");
+        };
+        assert_eq!(data.len(), 5 + BODY_CHANNEL_CAP);
+    }
+
+    struct WakeFlag(AtomicBool);
+
+    impl std::task::Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
     }
 }
