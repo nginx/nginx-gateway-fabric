@@ -13,9 +13,11 @@ import (
 	inference "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/ngfsort"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
 
@@ -95,6 +97,8 @@ const (
 	RouteTypeHTTP RouteType = "http"
 	// RouteTypeGRPC indicates that the RouteType of the L7Route is gRPC.
 	RouteTypeGRPC RouteType = "grpc"
+	// RouteTypeMCP indicates that the RouteType of the L7Route is MCP (MCPRoute).
+	RouteTypeMCP RouteType = "mcp"
 	// RouteTypeTLS indicates that the RouteType of the L4Route is TLS.
 	RouteTypeTLS RouteType = "tls"
 	// RouteTypeTCP indicates that the RouteType of the L4Route is TCP.
@@ -239,6 +243,8 @@ func CreateRouteKey(obj client.Object) RouteKey {
 		routeType = RouteTypeHTTP
 	case *v1.GRPCRoute:
 		routeType = RouteTypeGRPC
+	case *ngfAPI.MCPRoute:
+		routeType = RouteTypeMCP
 	default:
 		panic(fmt.Sprintf("Unknown type: %T", obj))
 	}
@@ -361,11 +367,12 @@ func buildL4RoutesForGateways(
 	return routes
 }
 
-// buildRoutesForGateways builds routes from HTTP/GRPCRoutes that reference any of the specified Gateways.
+// buildRoutesForGateways builds routes from HTTP/GRPC/MCPRoutes that reference any of the specified Gateways.
 func buildRoutesForGateways(
 	validator validation.HTTPFieldsValidator,
 	httpRoutes map[types.NamespacedName]*v1.HTTPRoute,
 	grpcRoutes map[types.NamespacedName]*v1.GRPCRoute,
+	mcpRoutes map[types.NamespacedName]*ngfAPI.MCPRoute,
 	gateways map[types.NamespacedName]*Gateway,
 	snippetsFilters map[types.NamespacedName]*SnippetsFilter,
 	authenticationFilters map[types.NamespacedName]*AuthenticationFilter,
@@ -410,6 +417,15 @@ func buildRoutesForGateways(
 
 		// if this route has a RequestMirror filter, build a duplicate route for the mirror
 		buildGRPCMirrorRoutes(routes, r, route, gateways, snippetsFilters, featureFlags, listenerSets)
+	}
+
+	for _, route := range mcpRoutes {
+		r := buildMCPRoute(validator, route, gateways, listenerSets)
+		if r == nil {
+			continue
+		}
+
+		routes[CreateRouteKey(route)] = r
 	}
 
 	return routes
@@ -972,7 +988,8 @@ func bindToListenerL4(
 	}
 
 	routeKind := getL4RouteKind(route)
-	if !isRouteTypeAllowedByListener(l, routeKind) {
+	routeGroupKind := v1.RouteGroupKind{Group: helpers.GetPointer[v1.Group](v1.GroupName), Kind: routeKind}
+	if !isRouteTypeAllowedByListener(l, routeGroupKind) {
 		return false, false, false
 	}
 
@@ -1138,7 +1155,7 @@ func tryToAttachL7RouteToListeners(
 			return false, false
 		}
 
-		if !isRouteTypeAllowedByListener(l, convertRouteType(route.RouteType)) {
+		if !isRouteTypeAllowedByListener(l, routeGroupKindForType(route.RouteType)) {
 			return false, false
 		}
 
@@ -1336,14 +1353,24 @@ func isRouteNamespaceAllowedByListener(
 	return true
 }
 
-// isRouteKindAllowedByListener checks if the route is allowed to attach to the listener.
-func isRouteTypeAllowedByListener(listener *Listener, kind v1.Kind) bool {
+// isRouteTypeAllowedByListener checks if the route's group and kind are allowed by the listener.
+func isRouteTypeAllowedByListener(listener *Listener, routeKind v1.RouteGroupKind) bool {
 	for _, supportedKind := range listener.SupportedKinds {
-		if supportedKind.Kind == kind {
+		if routeGroupKindEqual(supportedKind, routeKind) {
 			return true
 		}
 	}
 	return false
+}
+
+// routeGroupKindForType returns the API group and kind of the route type.
+func routeGroupKindForType(routeType RouteType) v1.RouteGroupKind {
+	group := v1.Group(v1.GroupName)
+	if routeType == RouteTypeMCP {
+		group = ngfAPI.GroupName
+	}
+
+	return v1.RouteGroupKind{Group: &group, Kind: convertRouteType(routeType)}
 }
 
 func convertRouteType(routeType RouteType) v1.Kind {
@@ -1352,6 +1379,8 @@ func convertRouteType(routeType RouteType) v1.Kind {
 		return kinds.HTTPRoute
 	case RouteTypeGRPC:
 		return kinds.GRPCRoute
+	case RouteTypeMCP:
+		return kinds.MCPRoute
 	default:
 		panic(fmt.Sprintf("unsupported route type: %s", routeType))
 	}
@@ -1444,6 +1473,8 @@ func routeKeyForKind(kind v1.Kind, nsname types.NamespacedName) RouteKey {
 		key.RouteType = RouteTypeHTTP
 	case kinds.GRPCRoute:
 		key.RouteType = RouteTypeGRPC
+	case kinds.MCPRoute:
+		key.RouteType = RouteTypeMCP
 	default:
 		panic(fmt.Sprintf("unsupported route kind: %s", kind))
 	}

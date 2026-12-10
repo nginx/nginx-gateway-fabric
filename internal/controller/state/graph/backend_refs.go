@@ -873,19 +873,19 @@ func validateRouteBackendRefAppProtocol(
 	// Currently we only support recognition of the Kubernetes Standard Application Protocols defined in KEP-3726.
 	switch appProtocol {
 	case AppProtocolTypeH2C:
-		if routeType == RouteTypeGRPC || routeType == RouteTypeHTTP {
+		if routeType == RouteTypeGRPC || routeType == RouteTypeHTTP || routeType == RouteTypeMCP {
 			return nil
 		}
 
 		return err
 	case AppProtocolTypeWS:
-		if routeType == RouteTypeHTTP {
+		if routeType == RouteTypeHTTP || routeType == RouteTypeMCP {
 			return nil
 		}
 
 		return err
 	case AppProtocolTypeWSS:
-		if routeType == RouteTypeHTTP {
+		if routeType == RouteTypeHTTP || routeType == RouteTypeMCP {
 			if backendTLSPolicy != nil {
 				return nil
 			}
@@ -932,6 +932,8 @@ func getRefGrantFromResourceForRoute(routeType RouteType, routeNs string) fromRe
 		return fromHTTPRoute(routeNs)
 	case RouteTypeGRPC:
 		return fromGRPCRoute(routeNs)
+	case RouteTypeMCP:
+		return fromMCPRoute(routeNs)
 	default:
 		panic(fmt.Errorf("unknown route type %s", routeType))
 	}

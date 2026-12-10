@@ -1202,6 +1202,7 @@ var _ = Describe("ChangeProcessor", func() {
 											SupportedKinds: []v1.RouteGroupKind{
 												{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 												{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+												{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 											},
 										},
 									},
@@ -1221,6 +1222,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -1235,6 +1237,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -1265,6 +1268,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 							},
@@ -1311,6 +1315,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 							},
@@ -1349,6 +1354,7 @@ var _ = Describe("ChangeProcessor", func() {
 											SupportedKinds: []v1.RouteGroupKind{
 												{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 												{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+												{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 											},
 										},
 									},
@@ -1368,6 +1374,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -1382,6 +1389,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -1412,6 +1420,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 							},
@@ -1436,6 +1445,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -1450,6 +1460,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -1516,6 +1527,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 							},
@@ -2187,6 +2199,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -2201,6 +2214,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -2309,6 +2323,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -2323,6 +2338,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -2424,6 +2440,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -2438,6 +2455,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -2528,6 +2546,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -2542,6 +2561,7 @@ var _ = Describe("ChangeProcessor", func() {
 									SupportedKinds: []v1.RouteGroupKind{
 										{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 										{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+										{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 									},
 								},
 								{
@@ -3851,6 +3871,83 @@ var _ = Describe("ChangeProcessor", func() {
 				Expect(graph).ToNot(BeNil())
 				Expect(graph.SnippetsFilters).To(BeEmpty())
 			})
+		})
+	})
+	Describe("MCPRoute resource changes", Ordered, func() {
+		var processor ChangeProcessor
+
+		gc := &v1.GatewayClass{
+			ObjectMeta: metav1.ObjectMeta{Name: gcName, Generation: 1},
+			Spec:       v1.GatewayClassSpec{ControllerName: controllerName},
+		}
+		gw := createGateway(
+			"gateway-1",
+			v1.AllowedListeners{},
+			v1.Listener{Name: httpListenerName, Port: 80, Protocol: v1.HTTPProtocolType},
+		)
+		mcpRoute := &ngfAPIv1alpha1.MCPRoute{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "mcp-route", Generation: 1},
+			Spec: ngfAPIv1alpha1.MCPRouteSpec{
+				ParentRefs: []v1.ParentReference{{
+					Name:        "gateway-1",
+					SectionName: helpers.GetPointer[v1.SectionName](httpListenerName),
+				}},
+				Rules: []ngfAPIv1alpha1.MCPRouteRule{{
+					Name: "default",
+					Matches: []ngfAPIv1alpha1.MCPRouteMatch{{
+						Path: &v1.HTTPPathMatch{
+							Type:  helpers.GetPointer(v1.PathMatchExact),
+							Value: helpers.GetPointer("/mcp"),
+						},
+					}},
+					BackendRefs: []ngfAPIv1alpha1.MCPRouteBackendRef{{
+						BackendObjectReference: v1.BackendObjectReference{
+							Name: "mcp-a",
+							Port: helpers.GetPointer[v1.PortNumber](80),
+						},
+					}},
+				}},
+			},
+		}
+		mcpRouteKey := graph.CreateRouteKey(mcpRoute)
+
+		BeforeAll(func() {
+			processor = NewChangeProcessorImpl(ChangeProcessorConfig{
+				GatewayCtlrName:  controllerName,
+				GatewayClassName: gcName,
+				Validators:       createAlwaysValidValidators(),
+				MustExtractGVK:   kinds.NewMustExtractGKV(createScheme()),
+			})
+		})
+
+		It("keeps an MCPRoute that has no parent Gateway out of the graph", func() {
+			Expect(processor.Process(context.Background(), logr.Discard(), upsertEventBatch(gc, mcpRoute))).ToNot(BeNil())
+			Expect(processor.GetLatestGraph().Routes).ToNot(HaveKey(mcpRouteKey))
+		})
+		It("adds the MCPRoute to the graph, attached to the Gateway", func() {
+			g := processor.Process(context.Background(), logr.Discard(), upsertEventBatch(gw))
+			Expect(g).ToNot(BeNil())
+			Expect(g.Routes).To(HaveKey(mcpRouteKey))
+			Expect(g.Routes[mcpRouteKey].RouteType).To(Equal(graph.RouteTypeMCP))
+			Expect(g.Routes[mcpRouteKey].Valid).To(BeTrue())
+		})
+		It("rebuilds the graph when the MCPRoute changes", func() {
+			updated := mcpRoute.DeepCopy()
+			updated.Generation++
+			updated.Spec.Hostnames = []v1.Hostname{"a.example.com"}
+
+			g := processor.Process(context.Background(), logr.Discard(), upsertEventBatch(updated))
+			Expect(g).ToNot(BeNil())
+			Expect(g.Routes[mcpRouteKey].Spec.Hostnames).To(Equal([]v1.Hostname{"a.example.com"}))
+		})
+		It("rebuilds the graph when the MCPRoute is deleted", func() {
+			g := processor.Process(
+				context.Background(),
+				logr.Discard(),
+				deleteEventBatch(deleteBatchEntry{obj: mcpRoute, nsname: client.ObjectKeyFromObject(mcpRoute)}),
+			)
+			Expect(g).ToNot(BeNil())
+			Expect(g.Routes).ToNot(HaveKey(mcpRouteKey))
 		})
 	})
 	Describe("Ensuring non-changing changes don't override previously changing changes", func() {

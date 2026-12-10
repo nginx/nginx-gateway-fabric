@@ -52,6 +52,7 @@ type ClusterState struct {
 	ClusterTrustBundles   map[types.NamespacedName]*certificatesv1.ClusterTrustBundle
 	NginxProxies          map[types.NamespacedName]*ngfAPIv1alpha2.NginxProxy
 	GRPCRoutes            map[types.NamespacedName]*gatewayv1.GRPCRoute
+	MCPRoutes             map[types.NamespacedName]*ngfAPIv1alpha1.MCPRoute
 	NGFPolicies           map[PolicyKey]policies.Policy
 	SnippetsFilters       map[types.NamespacedName]*ngfAPIv1alpha1.SnippetsFilter
 	AuthenticationFilters map[types.NamespacedName]*ngfAPIv1alpha1.AuthenticationFilter
@@ -409,7 +410,7 @@ func (g *Graph) gatewayAPIResourceExist(ref gatewayv1.LocalPolicyTargetReference
 		}
 
 		return gatewayExists(refNsName, g.Gateways)
-	case kinds.HTTPRoute, kinds.GRPCRoute:
+	case kinds.HTTPRoute, kinds.GRPCRoute, kinds.MCPRoute:
 		_, exists := g.Routes[routeKeyForKind(kind, refNsName)]
 		return exists
 
@@ -501,6 +502,7 @@ func BuildGraph(
 		validators.HTTPFieldsValidator,
 		state.HTTPRoutes,
 		state.GRPCRoutes,
+		state.MCPRoutes,
 		gws,
 		processedSnippetsFilters,
 		processedAuthenticationFilters,

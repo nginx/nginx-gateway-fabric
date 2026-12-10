@@ -1,0 +1,150 @@
+# MCP test servers (tests/mcp-mock); each identifies itself by SERVER_NAME.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-a
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-a
+  template:
+    metadata:
+      labels:
+        app: mcp-a
+    spec:
+      containers:
+      - name: mcp
+        image: mcp-mock:latest
+        imagePullPolicy: Never
+        env:
+        - name: SERVER_NAME
+          value: mcp-a
+        ports:
+        - name: mcp
+          containerPort: 8080
+        - name: admin
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 9090
+---
+# Port 80 is the MCP endpoint referenced by MCPRoutes. Port 9090 (admin) exposes the request
+# counter and is read by the test through the API server Service proxy, never through NGINX.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-a
+spec:
+  selector:
+    app: mcp-a
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+  - name: admin
+    port: 9090
+    targetPort: 9090
+    protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-b
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-b
+  template:
+    metadata:
+      labels:
+        app: mcp-b
+    spec:
+      containers:
+      - name: mcp
+        image: mcp-mock:latest
+        imagePullPolicy: Never
+        env:
+        - name: SERVER_NAME
+          value: mcp-b
+        ports:
+        - name: mcp
+          containerPort: 8080
+        - name: admin
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 9090
+---
+# Port 80 is the MCP endpoint referenced by MCPRoutes. Port 9090 (admin) exposes the request
+# counter and is read by the test through the API server Service proxy, never through NGINX.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-b
+spec:
+  selector:
+    app: mcp-b
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+  - name: admin
+    port: 9090
+    targetPort: 9090
+    protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-c
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-c
+  template:
+    metadata:
+      labels:
+        app: mcp-c
+    spec:
+      containers:
+      - name: mcp
+        image: mcp-mock:latest
+        imagePullPolicy: Never
+        env:
+        - name: SERVER_NAME
+          value: mcp-c
+        ports:
+        - name: mcp
+          containerPort: 8080
+        - name: admin
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 9090
+---
+# Port 80 is the MCP endpoint referenced by MCPRoutes. Port 9090 (admin) exposes the request
+# counter and is read by the test through the API server Service proxy, never through NGINX.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-c
+spec:
+  selector:
+    app: mcp-c
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+  - name: admin
+    port: 9090
+    targetPort: 9090
+    protocol: TCP

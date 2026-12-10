@@ -1,0 +1,50 @@
+# MCP server in a second namespace, referenced cross-namespace by the cross-namespace route.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-x
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-x
+  template:
+    metadata:
+      labels:
+        app: mcp-x
+    spec:
+      containers:
+      - name: mcp
+        image: mcp-mock:latest
+        imagePullPolicy: Never
+        env:
+        - name: SERVER_NAME
+          value: mcp-x
+        ports:
+        - name: mcp
+          containerPort: 8080
+        - name: admin
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 9090
+---
+# Port 80 is the MCP endpoint referenced by MCPRoutes. Port 9090 (admin) exposes the request
+# counter and is read by the test through the API server Service proxy, never through NGINX.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-x
+spec:
+  selector:
+    app: mcp-x
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+  - name: admin
+    port: 9090
+    targetPort: 9090
+    protocol: TCP

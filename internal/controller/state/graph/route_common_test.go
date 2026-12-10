@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation/validationfakes"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
@@ -584,6 +585,7 @@ func TestBindRouteToListeners(t *testing.T) {
 			SupportedKinds: []gatewayv1.RouteGroupKind{
 				{Kind: gatewayv1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
 				{Kind: gatewayv1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
+				{Kind: gatewayv1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[gatewayv1.Group](ngfAPIv1alpha1.GroupName)},
 			},
 		}
 	}
@@ -2051,6 +2053,9 @@ func TestRouteKeyForKind(t *testing.T) {
 	key = routeKeyForKind(kinds.GRPCRoute, nsname)
 	g.Expect(key).To(Equal(RouteKey{RouteType: RouteTypeGRPC, NamespacedName: nsname}))
 
+	key = routeKeyForKind(kinds.MCPRoute, nsname)
+	g.Expect(key).To(Equal(RouteKey{RouteType: RouteTypeMCP, NamespacedName: nsname}))
+
 	rk := func() {
 		_ = routeKeyForKind(kinds.Gateway, nsname)
 	}
@@ -2107,13 +2112,60 @@ func TestAllowedRouteType(t *testing.T) {
 			},
 			expResult: false,
 		},
+		{
+			name:      "mcpRoute is allowed when listener supports gateway.nginx.org MCPRoute",
+			routeType: RouteTypeMCP,
+			listener: &Listener{
+				SupportedKinds: []gatewayv1.RouteGroupKind{
+					{Kind: kinds.MCPRoute, Group: helpers.GetPointer[gatewayv1.Group](ngfAPIv1alpha1.GroupName)},
+				},
+			},
+			expResult: true,
+		},
+		{
+			name:      "mcpRoute is not allowed when listener supports MCPRoute in the Gateway API group",
+			routeType: RouteTypeMCP,
+			listener: &Listener{
+				SupportedKinds: []gatewayv1.RouteGroupKind{
+					{Kind: kinds.MCPRoute, Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
+				},
+			},
+			expResult: false,
+		},
+		{
+			name:      "mcpRoute is not allowed when listener supports MCPRoute with an omitted group",
+			routeType: RouteTypeMCP,
+			listener: &Listener{
+				SupportedKinds: []gatewayv1.RouteGroupKind{{Kind: kinds.MCPRoute}},
+			},
+			expResult: false,
+		},
+		{
+			name:      "httpRoute is allowed when listener supports HTTPRoute with an omitted group",
+			routeType: RouteTypeHTTP,
+			listener: &Listener{
+				SupportedKinds: []gatewayv1.RouteGroupKind{{Kind: kinds.HTTPRoute}},
+			},
+			expResult: true,
+		},
+		{
+			name:      "httpRoute is not allowed when listener supports HTTPRoute in the gateway.nginx.org group",
+			routeType: RouteTypeHTTP,
+			listener: &Listener{
+				SupportedKinds: []gatewayv1.RouteGroupKind{
+					{Kind: kinds.HTTPRoute, Group: helpers.GetPointer[gatewayv1.Group](ngfAPIv1alpha1.GroupName)},
+				},
+			},
+			expResult: false,
+		},
 	}
 
 	for _, test := range test {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
-			g.Expect(isRouteTypeAllowedByListener(test.listener, convertRouteType(test.routeType))).To(Equal(test.expResult))
+			routeKind := routeGroupKindForType(test.routeType)
+			g.Expect(isRouteTypeAllowedByListener(test.listener, routeKind)).To(Equal(test.expResult))
 		})
 	}
 }

@@ -240,7 +240,7 @@ func countPolicyTargetRefs(policy *graph.Policy) (gatewayTargetRefCount int64, r
 		switch targetRef.Kind {
 		case kinds.Gateway:
 			gatewayTargetRefCount++
-		case kinds.HTTPRoute, kinds.GRPCRoute:
+		case kinds.HTTPRoute, kinds.GRPCRoute, kinds.MCPRoute:
 			routeTargetRefCount++
 		}
 	}

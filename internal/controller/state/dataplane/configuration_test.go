@@ -3650,7 +3650,9 @@ func TestNewBackendGroup_Mirror(t *testing.T) {
 		IsMirrorBackend: true,
 	}
 
-	group, _ := newBackendGroup([]graph.BackendRef{backendRef}, types.NamespacedName{}, types.NamespacedName{}, 0, nil)
+	group, _ := newBackendGroup(
+		[]graph.BackendRef{backendRef}, types.NamespacedName{}, types.NamespacedName{}, graph.RouteTypeHTTP, 0, nil,
+	)
 
 	g.Expect(group.Backends).To(BeEmpty())
 }
@@ -3698,6 +3700,7 @@ func TestNewBackendGroup_AppProtocol(t *testing.T) {
 				[]graph.BackendRef{backendRef},
 				types.NamespacedName{Name: "gateway", Namespace: "default"},
 				types.NamespacedName{Name: "gateway", Namespace: "default"},
+				graph.RouteTypeHTTP,
 				0,
 				nil,
 			)

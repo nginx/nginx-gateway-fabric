@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
@@ -377,11 +378,8 @@ func getAndValidateListenerSupportedKinds(listener v1.Listener) (
 	validKinds := getValidKindsForProtocol(listener)
 
 	validProtocolRouteKind := func(kind v1.RouteGroupKind) bool {
-		if kind.Group != nil && *kind.Group != v1.GroupName {
-			return false
-		}
 		for _, k := range validKinds {
-			if k.Kind == kind.Kind {
+			if routeGroupKindEqual(k, kind) {
 				return true
 			}
 		}
@@ -394,19 +392,17 @@ func getAndValidateListenerSupportedKinds(listener v1.Listener) (
 		supportedKinds = make([]v1.RouteGroupKind, 0)
 		for _, kind := range listener.AllowedRoutes.Kinds {
 			if !validProtocolRouteKind(kind) {
-				group := v1.GroupName
-				if kind.Group != nil {
-					group = string(*kind.Group)
-				}
-				msg := fmt.Sprintf("Unsupported route kind for protocol %s \"%s/%s\"", listener.Protocol, group, kind.Kind)
+				msg := fmt.Sprintf(
+					"Unsupported route kind for protocol %s \"%s/%s\"",
+					listener.Protocol,
+					routeGroupOrDefault(kind.Group),
+					kind.Kind,
+				)
 				conds = append(conds, conditions.NewListenerInvalidRouteKinds(msg)...)
 				continue
 			}
-			// Use group/kind as key for uniqueness
-			key := string(kind.Kind)
-			if kind.Group != nil {
-				key = string(*kind.Group) + "/" + key
-			}
+			// Use the normalized group/kind as key for uniqueness
+			key := string(routeGroupOrDefault(kind.Group)) + "/" + string(kind.Kind)
 			if _, exists := unique[key]; !exists {
 				unique[key] = struct{}{}
 				supportedKinds = append(supportedKinds, kind)
@@ -418,6 +414,21 @@ func getAndValidateListenerSupportedKinds(listener v1.Listener) (
 	return conds, validKinds
 }
 
+// routeGroupOrDefault returns the group of a RouteGroupKind, normalizing an omitted group to the Gateway API group,
+// which is the upstream default.
+func routeGroupOrDefault(group *v1.Group) v1.Group {
+	if group == nil {
+		return v1.GroupName
+	}
+
+	return *group
+}
+
+// routeGroupKindEqual compares two RouteGroupKinds by group and kind, normalizing omitted groups.
+func routeGroupKindEqual(a, b v1.RouteGroupKind) bool {
+	return a.Kind == b.Kind && routeGroupOrDefault(a.Group) == routeGroupOrDefault(b.Group)
+}
+
 // getValidKindsForProtocol returns the valid route kinds for a given protocol.
 func getValidKindsForProtocol(listener v1.Listener) []v1.RouteGroupKind {
 	switch listener.Protocol {
@@ -425,6 +436,7 @@ func getValidKindsForProtocol(listener v1.Listener) []v1.RouteGroupKind {
 		return []v1.RouteGroupKind{
 			{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 			{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+			{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 		}
 	case v1.TLSProtocolType:
 		if listener.TLS != nil &&

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver/resolverfakes"
@@ -243,6 +244,10 @@ func TestGetAndValidateListenerSupportedKinds(t *testing.T) {
 		Kind:  kinds.GRPCRoute,
 		Group: helpers.GetPointer[v1.Group](v1.GroupName),
 	}
+	MCPRouteGroupKind := v1.RouteGroupKind{
+		Kind:  kinds.MCPRoute,
+		Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName),
+	}
 	TCPRouteGroupKind := []v1.RouteGroupKind{
 		{
 			Kind:  "TCPRoute",
@@ -328,8 +333,67 @@ func TestGetAndValidateListenerSupportedKinds(t *testing.T) {
 			expectErr: false,
 			name:      "valid HTTPS no kind specified",
 			expected: []v1.RouteGroupKind{
-				HTTPRouteGroupKind, GRPCRouteGroupKind,
+				HTTPRouteGroupKind, GRPCRouteGroupKind, MCPRouteGroupKind,
 			},
+		},
+		{
+			protocol:  v1.HTTPProtocolType,
+			kind:      []v1.RouteGroupKind{MCPRouteGroupKind},
+			expectErr: false,
+			name:      "valid MCPRoute in the gateway.nginx.org group",
+			expected:  []v1.RouteGroupKind{MCPRouteGroupKind},
+		},
+		{
+			protocol: v1.HTTPProtocolType,
+			kind: []v1.RouteGroupKind{
+				{Kind: kinds.MCPRoute, Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+			},
+			expectErr: true,
+			name:      "MCPRoute in the Gateway API group is invalid",
+			expected:  []v1.RouteGroupKind{},
+		},
+		{
+			protocol:  v1.HTTPProtocolType,
+			kind:      []v1.RouteGroupKind{{Kind: kinds.MCPRoute}},
+			expectErr: true,
+			name:      "MCPRoute with an omitted group is invalid (omitted group is the Gateway API group)",
+			expected:  []v1.RouteGroupKind{},
+		},
+		{
+			protocol: v1.HTTPProtocolType,
+			kind: []v1.RouteGroupKind{
+				{Kind: kinds.HTTPRoute, Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
+			},
+			expectErr: true,
+			name:      "HTTPRoute in the gateway.nginx.org group is invalid",
+			expected:  []v1.RouteGroupKind{},
+		},
+		{
+			protocol:  v1.HTTPProtocolType,
+			kind:      []v1.RouteGroupKind{{Kind: kinds.HTTPRoute}},
+			expectErr: false,
+			name:      "HTTPRoute with an omitted group is valid",
+			expected:  []v1.RouteGroupKind{{Kind: kinds.HTTPRoute}},
+		},
+		{
+			protocol: v1.HTTPProtocolType,
+			kind: []v1.RouteGroupKind{
+				{Kind: kinds.HTTPRoute},
+				HTTPRouteGroupKind,
+			},
+			expectErr: false,
+			name:      "omitted group and explicit Gateway API group are the same kind",
+			expected:  []v1.RouteGroupKind{{Kind: kinds.HTTPRoute}},
+		},
+		{
+			protocol: v1.TLSProtocolType,
+			kind:     []v1.RouteGroupKind{MCPRouteGroupKind},
+			tls: &v1.ListenerTLSConfig{
+				Mode: helpers.GetPointer(v1.TLSModePassthrough),
+			},
+			expectErr: true,
+			name:      "MCPRoute is invalid for TLS protocol",
+			expected:  []v1.RouteGroupKind{},
 		},
 
 		{

@@ -1019,6 +1019,12 @@ func registerControllers(
 			},
 		},
 		{
+			objectType: &ngfAPIv1alpha1.MCPRoute{},
+			options: []controller.Option{
+				controller.WithK8sPredicate(k8spredicate.GenerationChangedPredicate{}),
+			},
+		},
+		{
 			objectType: &gatewayv1.TCPRoute{},
 			options: []controller.Option{
 				controller.WithK8sPredicate(k8spredicate.GenerationChangedPredicate{}),
@@ -1513,6 +1519,7 @@ func prepareFirstEventBatchPreparerArgs(
 		&apiv1.ConfigMapList{},
 		&ngfAPIv1alpha2.NginxProxyList{},
 		&gatewayv1.GRPCRouteList{},
+		&ngfAPIv1alpha1.MCPRouteList{},
 		&ngfAPIv1alpha1.ClientSettingsPolicyList{},
 		&ngfAPIv1alpha2.ObservabilityPolicyList{},
 		&ngfAPIv1alpha1.ProxySettingsPolicyList{},

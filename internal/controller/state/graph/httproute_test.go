@@ -652,6 +652,7 @@ func TestBuildHTTPRoutes(t *testing.T) {
 				createAllValidValidator(),
 				hrRoutes,
 				map[types.NamespacedName]*gatewayv1.GRPCRoute{},
+				map[types.NamespacedName]*ngfAPI.MCPRoute{},
 				test.gateways,
 				snippetsFilters,
 				authtenticationFilters,

@@ -555,7 +555,7 @@ func gatewayHasPendingWAFBundle(gr *graph.Graph, gw *graph.Gateway) bool {
 				if ref.Nsname == gwNsName {
 					return true
 				}
-			case kinds.HTTPRoute, kinds.GRPCRoute:
+			case kinds.HTTPRoute, kinds.GRPCRoute, kinds.MCPRoute:
 				routeKey := graph.RouteKey{
 					NamespacedName: ref.Nsname,
 					RouteType:      routeTypeForKind(ref.Kind),
@@ -606,7 +606,7 @@ func collectPolicyTargetDeployments(
 		switch targetRef.Kind {
 		case kinds.Gateway:
 			addGateway(targetRef.Nsname)
-		case kinds.HTTPRoute, kinds.GRPCRoute:
+		case kinds.HTTPRoute, kinds.GRPCRoute, kinds.MCPRoute:
 			routeKey := graph.RouteKey{
 				NamespacedName: targetRef.Nsname,
 				RouteType:      routeTypeForKind(targetRef.Kind),
@@ -631,6 +631,8 @@ func routeTypeForKind(kind gatewayv1.Kind) graph.RouteType {
 		return graph.RouteTypeHTTP
 	case kinds.GRPCRoute:
 		return graph.RouteTypeGRPC
+	case kinds.MCPRoute:
+		return graph.RouteTypeMCP
 	default:
 		return ""
 	}

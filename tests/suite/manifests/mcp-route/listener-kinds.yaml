@@ -1,0 +1,53 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: on-restricted
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: restricted
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-a
+      port: 80
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: on-mcp
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: mcp
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-a
+      port: 80
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: on-default
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: default
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-a
+      port: 80

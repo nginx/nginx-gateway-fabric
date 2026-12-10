@@ -29,6 +29,7 @@ const unusableGatewayIPAddress = "198.51.100.0"
 type HandledStatusResources struct {
 	HTTPRoutes         map[types.NamespacedName]struct{}
 	GRPCRoutes         map[types.NamespacedName]struct{}
+	MCPRoutes          map[types.NamespacedName]struct{}
 	TLSRoutes          map[types.NamespacedName]struct{}
 	TCPRoutes          map[types.NamespacedName]struct{}
 	UDPRoutes          map[types.NamespacedName]struct{}
@@ -46,6 +47,7 @@ func EmptyHandledStatusResources() HandledStatusResources {
 	return HandledStatusResources{
 		HTTPRoutes:            make(map[types.NamespacedName]struct{}),
 		GRPCRoutes:            make(map[types.NamespacedName]struct{}),
+		MCPRoutes:             make(map[types.NamespacedName]struct{}),
 		TLSRoutes:             make(map[types.NamespacedName]struct{}),
 		TCPRoutes:             make(map[types.NamespacedName]struct{}),
 		UDPRoutes:             make(map[types.NamespacedName]struct{}),
@@ -95,6 +97,10 @@ func collectHandledRoutes(
 		droppedResources.GRPCRoutes[nsname] = struct{}{}
 	}
 
+	for nsname := range previousResources.MCPRoutes {
+		droppedResources.MCPRoutes[nsname] = struct{}{}
+	}
+
 	for routeKey := range gr.Routes {
 		switch routeKey.RouteType {
 		case graph.RouteTypeHTTP:
@@ -103,6 +109,9 @@ func collectHandledRoutes(
 		case graph.RouteTypeGRPC:
 			handledResources.GRPCRoutes[routeKey.NamespacedName] = struct{}{}
 			delete(droppedResources.GRPCRoutes, routeKey.NamespacedName)
+		case graph.RouteTypeMCP:
+			handledResources.MCPRoutes[routeKey.NamespacedName] = struct{}{}
+			delete(droppedResources.MCPRoutes, routeKey.NamespacedName)
 		}
 	}
 
@@ -236,6 +245,9 @@ func PrepareDroppedRequests(dropped HandledStatusResources, gatewayCtlrName stri
 	reqs = appendRouteCleanupRequests(reqs, dropped.GRPCRoutes, func(nsname types.NamespacedName) UpdateRequest {
 		return newGRPCRouteUpdateRequest(nsname, v1.GRPCRouteStatus{}, gatewayCtlrName)
 	})
+	reqs = appendRouteCleanupRequests(reqs, dropped.MCPRoutes, func(nsname types.NamespacedName) UpdateRequest {
+		return newMCPRouteUpdateRequest(nsname, ngfAPI.MCPRouteStatus{}, gatewayCtlrName)
+	})
 	reqs = appendRouteCleanupRequests(reqs, dropped.TLSRoutes, func(nsname types.NamespacedName) UpdateRequest {
 		return newTLSRouteUpdateRequest(nsname, v1.TLSRouteStatus{}, gatewayCtlrName)
 	})
@@ -330,6 +342,18 @@ func newGRPCRouteUpdateRequest(
 		NsName:       nsname,
 		ResourceType: &v1.GRPCRoute{},
 		Setter:       newGRPCRouteStatusSetter(status, gatewayCtlrName),
+	}
+}
+
+func newMCPRouteUpdateRequest(
+	nsname types.NamespacedName,
+	status ngfAPI.MCPRouteStatus,
+	gatewayCtlrName string,
+) UpdateRequest {
+	return UpdateRequest{
+		NsName:       nsname,
+		ResourceType: &ngfAPI.MCPRoute{},
+		Setter:       newMCPRouteStatusSetter(status, gatewayCtlrName),
 	}
 }
 
@@ -432,6 +456,10 @@ func PrepareActiveRouteRequests(
 
 		case graph.RouteTypeGRPC:
 			reqs = append(reqs, newGRPCRouteUpdateRequest(nsname, v1.GRPCRouteStatus{RouteStatus: routeStatus}, gatewayCtlrName))
+
+		case graph.RouteTypeMCP:
+			mcpStatus := ngfAPI.MCPRouteStatus{RouteStatus: routeStatus}
+			reqs = append(reqs, newMCPRouteUpdateRequest(nsname, mcpStatus, gatewayCtlrName))
 
 		default:
 			panic(fmt.Sprintf("Unknown route type: %s", r.RouteType))

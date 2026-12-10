@@ -170,6 +170,32 @@ func newHTTPRouteStatusSetter(status gatewayv1.HTTPRouteStatus, gatewayCtlrName 
 	}
 }
 
+func newMCPRouteStatusSetter(status ngfAPI.MCPRouteStatus, gatewayCtlrName string) Setter {
+	return func(object client.Object) (wasSet bool) {
+		mr := helpers.MustCastObject[*ngfAPI.MCPRoute](object)
+
+		// keep all the parent statuses that belong to other controllers
+		newParents := make([]gatewayv1.RouteParentStatus, 0, len(status.Parents))
+		newParents = append(newParents, status.Parents...)
+		for _, os := range mr.Status.Parents {
+			if string(os.ControllerName) != gatewayCtlrName {
+				newParents = append(newParents, os)
+			}
+		}
+
+		fullStatus := status
+		fullStatus.Parents = newParents
+
+		if routeStatusEqual(gatewayCtlrName, mr.Status.Parents, fullStatus.Parents) {
+			return false
+		}
+
+		mr.Status = fullStatus
+
+		return true
+	}
+}
+
 func newTLSRouteStatusSetter(status gatewayv1.TLSRouteStatus, gatewayCtlrName string) Setter {
 	return func(object client.Object) (wasSet bool) {
 		tr := helpers.MustCastObject[*gatewayv1.TLSRoute](object)

@@ -1469,6 +1469,7 @@ func regexEscape(value string) string {
 func buildBackendGroups(servers []VirtualServer) []BackendGroup {
 	type key struct {
 		nsname      types.NamespacedName
+		mcp         bool // keeps MCPRoute groups apart from same-named HTTPRoute groups
 		ruleIdx     int
 		pathRuleIdx int
 	}
@@ -1484,6 +1485,7 @@ func buildBackendGroups(servers []VirtualServer) []BackendGroup {
 
 				k := key{
 					nsname:      group.Source,
+					mcp:         group.MCP,
 					ruleIdx:     group.RuleIdx,
 					pathRuleIdx: group.PathRuleIdx,
 				}
@@ -1509,6 +1511,7 @@ func newBackendGroup(
 	refs []graph.BackendRef,
 	gatewayName types.NamespacedName,
 	sourceNsName types.NamespacedName,
+	routeType graph.RouteType,
 	ruleIdx int,
 	referencedServices map[types.NamespacedName]*graph.ReferencedService,
 ) (BackendGroup, bool) {
@@ -1571,6 +1574,7 @@ func newBackendGroup(
 	return BackendGroup{
 		Backends: backends,
 		Source:   sourceNsName,
+		MCP:      routeType == graph.RouteTypeMCP,
 		RuleIdx:  ruleIdx,
 	}, inferencePoolBackendExists
 }
@@ -1732,8 +1736,7 @@ func (hpr *hostPathRules) upsertRoute(
 ) {
 	routeNsName := client.ObjectKeyFromObject(route.Source)
 	hostnames := acceptedHostnamesForListener(route, listener)
-	grpc := route.RouteType == graph.RouteTypeGRPC
-	objectSrc := routeObjectMeta(route, grpc)
+	objectSrc := routeObjectMeta(route)
 
 	hpr.ensureHostEntries(hostnames, listener)
 
@@ -1767,7 +1770,7 @@ func (hpr *hostPathRules) upsertRoute(
 			hostnames,
 			rule,
 			idx,
-			grpc,
+			route.RouteType,
 			objectSrc,
 			filters,
 			guardrails,
@@ -1800,13 +1803,16 @@ func acceptedHostnamesForListener(route *graph.L7Route, listener *graph.Listener
 }
 
 // routeObjectMeta returns the concrete route ObjectMeta for use in emitted match rules, selecting
-// the underlying HTTPRoute or GRPCRoute object based on the route type.
-func routeObjectMeta(route *graph.L7Route, grpc bool) *metav1.ObjectMeta {
-	if grpc {
+// the underlying HTTPRoute, GRPCRoute or MCPRoute object based on the route type.
+func routeObjectMeta(route *graph.L7Route) *metav1.ObjectMeta {
+	switch route.RouteType {
+	case graph.RouteTypeGRPC:
 		return &helpers.MustCastObject[*v1.GRPCRoute](route.Source).ObjectMeta
+	case graph.RouteTypeMCP:
+		return &helpers.MustCastObject[*ngfAPIv1alpha1.MCPRoute](route.Source).ObjectMeta
+	default:
+		return &helpers.MustCastObject[*v1.HTTPRoute](route.Source).ObjectMeta
 	}
-
-	return &helpers.MustCastObject[*v1.HTTPRoute](route.Source).ObjectMeta
 }
 
 // ensureHostEntries initializes per-host rule storage and records the most specific listener seen
@@ -1833,7 +1839,7 @@ func (hpr *hostPathRules) upsertRuleMatches(
 	hostnames []string,
 	rule graph.RouteRule,
 	ruleIdx int,
-	grpc bool,
+	routeType graph.RouteType,
 	objectSrc *metav1.ObjectMeta,
 	filters HTTPFilters,
 	guardrails *GuardrailsConfig,
@@ -1849,7 +1855,7 @@ func (hpr *hostPathRules) upsertRuleMatches(
 				match,
 				rule,
 				ruleIdx,
-				grpc,
+				routeType,
 				objectSrc,
 				filters,
 				guardrails,
@@ -1869,7 +1875,7 @@ func (hpr *hostPathRules) upsertMatchRule(
 	match v1.HTTPRouteMatch,
 	rule graph.RouteRule,
 	ruleIdx int,
-	grpc bool,
+	routeType graph.RouteType,
 	objectSrc *metav1.ObjectMeta,
 	filters HTTPFilters,
 	guardrails *GuardrailsConfig,
@@ -1891,11 +1897,12 @@ func (hpr *hostPathRules) upsertMatchRule(
 		hostRule.Policies = append(hostRule.Policies, pols...)
 	}
 
-	hostRule.GRPC = grpc
+	hostRule.GRPC = routeType == graph.RouteTypeGRPC
 	backendGroup, inferencePoolBackendExists := newBackendGroup(
 		rule.BackendRefs,
 		gatewayName,
 		routeNsName,
+		routeType,
 		ruleIdx,
 		referencedServices,
 	)

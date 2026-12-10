@@ -1,0 +1,37 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: hostname-a
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - a.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-a
+      port: 80
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: no-hostnames
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /other
+    backendRefs:
+    - name: mcp-b
+      port: 80

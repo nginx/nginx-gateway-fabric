@@ -710,15 +710,11 @@ type Match struct {
 
 // BackendGroup represents a group of Backends for a routing rule in an HTTPRoute.
 type BackendGroup struct {
-	// Source is the NamespacedName of the HTTPRoute the group belongs to.
-	Source types.NamespacedName
-	// Backends is a list of Backends in the Group.
-	Backends []Backend
-	// RuleIdx is the index of the corresponding rule in the HTTPRoute.
-	RuleIdx int
-	// PathRuleIdx is the index of the corresponding path rule when attached to a VirtualServer.
-	// BackendGroups attached to a MatchRule that have the same Path match will have the same PathRuleIdx.
+	Source      types.NamespacedName
+	Backends    []Backend
+	RuleIdx     int
 	PathRuleIdx int
+	MCP         bool
 }
 
 // Name returns the name of the backend group.
@@ -728,7 +724,15 @@ type BackendGroup struct {
 // The RuleIdx is used to make the name unique across all rules within the same HTTPRoute.
 // The RuleIdx may change for a given rule if an update is made to the HTTPRoute, but it will always match the index
 // of the rule in the stored HTTPRoute.
+// Groups of MCPRoutes use the `group_mcp_` prefix so they can't collide with the groups of an HTTPRoute with
+// the same name (a namespace name can't contain an underscore).
 func (bg *BackendGroup) Name() string {
+	if bg.MCP {
+		return fmt.Sprintf(
+			"group_mcp_%s__%s_rule%d_pathRule%d", bg.Source.Namespace, bg.Source.Name, bg.RuleIdx, bg.PathRuleIdx,
+		)
+	}
+
 	return fmt.Sprintf("group_%s__%s_rule%d_pathRule%d", bg.Source.Namespace, bg.Source.Name, bg.RuleIdx, bg.PathRuleIdx)
 }
 

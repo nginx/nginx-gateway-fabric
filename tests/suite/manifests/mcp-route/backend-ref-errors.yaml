@@ -1,0 +1,61 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: missing-service
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - missing-service.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: does-not-exist
+      port: 80
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: invalid-kind
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - invalid-kind.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - group: ""
+      kind: ConfigMap
+      name: mcp-a
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: cross-namespace
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - cross-namespace.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-x
+      namespace: MCP_OTHER_NAMESPACE
+      port: 80

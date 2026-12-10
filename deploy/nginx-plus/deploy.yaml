@@ -245,6 +245,7 @@ rules:
   - accesspolicies
   - ratelimitpolicies
   - wafpolicies
+  - mcproutes
   verbs:
   - list
   - watch
@@ -260,6 +261,7 @@ rules:
   - accesspolicies/status
   - ratelimitpolicies/status
   - wafpolicies/status
+  - mcproutes/status
   verbs:
   - update
 - apiGroups:

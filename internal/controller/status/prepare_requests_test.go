@@ -50,6 +50,8 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 
 	httpRouteNsName := types.NamespacedName{Namespace: "test", Name: "http-route"}
 	grpcRouteNsName := types.NamespacedName{Namespace: "test", Name: "grpc-route"}
+	mcpRouteNsName := types.NamespacedName{Namespace: "test", Name: "mcp-route"}
+	mcpDroppedNsName := types.NamespacedName{Namespace: "test", Name: "mcp-dropped"}
 	tcpRouteNsName := types.NamespacedName{Namespace: "test", Name: "tcp-route"}
 	btPolicyNsName := types.NamespacedName{Namespace: "test", Name: "backend-tls"}
 	ngfPolicyKey := graph.PolicyKey{
@@ -80,6 +82,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			previous: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -95,6 +98,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			expectedDropped: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -111,6 +115,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			previous: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}, mcpDroppedNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -124,6 +129,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			gr: &graph.Graph{
 				Routes: map[graph.RouteKey]*graph.L7Route{
 					{NamespacedName: httpRouteNsName, RouteType: graph.RouteTypeHTTP}: {},
+					{NamespacedName: mcpRouteNsName, RouteType: graph.RouteTypeMCP}:   {},
 				},
 				L4Routes: map[graph.L4RouteKey]*graph.L4Route{},
 				BackendTLSPolicies: map[types.NamespacedName]*graph.BackendTLSPolicy{
@@ -144,6 +150,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			expectedHandled: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -157,6 +164,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			expectedDropped: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpDroppedNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},

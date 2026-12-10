@@ -1,0 +1,21 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: two-backends
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - two-backends.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-a
+      port: 80
+    - name: mcp-b
+      port: 80

@@ -496,6 +496,7 @@ func TestBuildGateway(t *testing.T) {
 	supportedKindsForListeners := []v1.RouteGroupKind{
 		{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 		{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+		{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName)},
 	}
 
 	tests := []struct {
