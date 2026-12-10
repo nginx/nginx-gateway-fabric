@@ -1,0 +1,13 @@
+apiVersion: gateway.nginx.org/v1alpha2
+kind: NginxProxy
+metadata:
+  name: ext-auth-proxy
+spec:
+  rewriteClientIP:
+    mode: XForwardedFor
+    trustedAddresses:
+    - type: CIDR
+      value: "0.0.0.0/0"
+  logging:
+    accessLog:
+      format: "$request_uri $status auth_user=$ext_auth_body_header_x_auth_user"

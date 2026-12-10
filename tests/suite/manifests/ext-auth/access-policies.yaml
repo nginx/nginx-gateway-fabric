@@ -1,0 +1,50 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: cors-allow-net1
+spec:
+  action: Allow
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: ext-auth-cors
+  rules:
+  - name: test-net-1
+    source:
+      type: IPAddress
+      ipAddress:
+        address: "192.0.2.0/24"
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: cors-allow-net1-low
+spec:
+  action: Allow
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: ext-auth-cors
+  rules:
+  - name: test-net-1-low
+    source:
+      type: IPAddress
+      ipAddress:
+        address: "192.0.2.0/25"
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: route-deny
+spec:
+  action: Deny
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: ext-auth-ap-deny
+  rules:
+  - name: test-net-3
+    source:
+      type: IPAddress
+      ipAddress:
+        address: "203.0.113.10"
