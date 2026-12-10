@@ -171,7 +171,6 @@ var _ = Describe("CombinedZoneAllocation", Ordered, Label("functional", "combine
 			})
 
 			It("allocates both the large rate limit zone and the large cache zone with distinct names", func() {
-				// The cache keys_zone lives in the base http.conf; NGF derives its name from the cache levels.
 				Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 					Directive:             "proxy_cache_path",
 					Value:                 fmt.Sprintf("keys_zone=nginx_gateway_cache_1_2:%s", cacheKeysZoneSize),
@@ -179,7 +178,6 @@ var _ = Describe("CombinedZoneAllocation", Ordered, Label("functional", "combine
 					ValueSubstringAllowed: true,
 				})).To(Succeed())
 
-				// The rate limit zone lives in the policy include file; its name is namespaced.
 				Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 					Directive: "limit_req_zone",
 					Value: fmt.Sprintf(
@@ -189,7 +187,6 @@ var _ = Describe("CombinedZoneAllocation", Ordered, Label("functional", "combine
 					File: fmt.Sprintf("%s_combined-zone-rate-limit_internal_http.conf", filePrefix),
 				})).To(Succeed())
 
-				// The cache zone is actually referenced (not just defined), so NGINX validates it.
 				cacheFilePrefix := fmt.Sprintf("/etc/nginx/includes/ProxySettingsPolicy_%s", namespace)
 				Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 					Directive: "proxy_cache",

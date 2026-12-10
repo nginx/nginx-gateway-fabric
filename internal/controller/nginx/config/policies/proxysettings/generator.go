@@ -128,18 +128,6 @@ type proxySettings struct {
 	Plus                    bool
 }
 
-// generationContext identifies whether proxy settings target an external or internal location.
-// It only affects the generated include filename; caching is generated in both contexts because
-// internal match/inference locations perform the real proxy_pass to the backend.
-type generationContext int
-
-const (
-	// Generate settings for an external location block.
-	externalContext generationContext = iota
-	// Generate settings for an application-routing internal location block.
-	internalContext
-)
-
 func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool, cacheZoneName string) proxySettings {
 	spec := psp.Spec
 	settings := proxySettings{Plus: plus}
@@ -315,8 +303,7 @@ type Generator struct {
 	plus          bool
 }
 
-// NewGenerator returns a new instance of Generator. cacheZoneName is the name of the proxy cache zone
-// that policies with caching enabled reference.
+// NewGenerator returns a new instance of Generator.
 func NewGenerator(plus bool, cacheZoneName string) *Generator {
 	return &Generator{plus: plus, cacheZoneName: cacheZoneName}
 }
@@ -343,7 +330,7 @@ func (g Generator) GenerateForHTTP(pols []policies.Policy) policies.GenerateResu
 			normalPolicies = append(normalPolicies, pol)
 		}
 	}
-	files = append(files, generate(normalPolicies, g.plus, g.cacheZoneName, externalContext)...)
+	files = append(files, generate(normalPolicies, g.plus, g.cacheZoneName)...)
 
 	return files
 }
@@ -355,19 +342,18 @@ func isHTTPContextOnly(psp *ngfAPI.ProxySettingsPolicy) bool {
 
 // GenerateForLocation generates policy configuration for a normal location block.
 func (g Generator) GenerateForLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
-	return generate(pols, g.plus, g.cacheZoneName, externalContext)
+	return generate(pols, g.plus, g.cacheZoneName)
 }
 
 // GenerateForInternalLocation generates policy configuration for an internal location block.
 func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
-	return generate(pols, g.plus, g.cacheZoneName, internalContext)
+	return generate(pols, g.plus, g.cacheZoneName)
 }
 
 func generate(
 	pols []policies.Policy,
 	plus bool,
 	cacheZoneName string,
-	context generationContext,
 ) policies.GenerateResultFiles {
 	files := make(policies.GenerateResultFiles, 0, len(pols))
 
@@ -379,9 +365,6 @@ func generate(
 
 		settings := getProxySettings(psp, plus, cacheZoneName)
 		filename := fmt.Sprintf("ProxySettingsPolicy_%s_%s.conf", psp.Namespace, psp.Name)
-		if context == internalContext {
-			filename = fmt.Sprintf("ProxySettingsPolicy_%s_%s_internal.conf", psp.Namespace, psp.Name)
-		}
 
 		files = append(files, policies.File{
 			Name:    filename,

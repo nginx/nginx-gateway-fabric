@@ -10284,7 +10284,7 @@ func TestExecuteServers_InternalLocationCaching(t *testing.T) {
 	g := NewWithT(t)
 
 	cachingInclude := shared.Include{
-		Name:    "ProxySettingsPolicy_default_cache_internal.conf",
+		Name:    "ProxySettingsPolicy_default_cache.conf",
 		Content: []byte("proxy_cache nginx_gateway_cache;"),
 	}
 

@@ -411,7 +411,6 @@ func validateIPFamily(npCfg ngfAPIv1alpha2.NginxProxy) field.ErrorList {
 	return allErrs
 }
 
-// validateCaching performs re-validation on NginxProxySpec.Cache in the case of CRD validation failure.
 func validateCaching(
 	validator validation.GenericValidator,
 	npCfg *ngfAPIv1alpha2.NginxProxy,
@@ -504,8 +503,6 @@ func validateCacheManager(
 	return allErrs
 }
 
-// validateZoneSize performs re-validation on NginxProxySpec.ZoneSize and ZoneSizeMaxSize in the
-// case of CRD validation failure.
 func validateZoneSize(
 	validator validation.GenericValidator,
 	npCfg *ngfAPIv1alpha2.NginxProxy,

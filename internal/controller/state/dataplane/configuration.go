@@ -74,7 +74,7 @@ const (
 	InternalPSPAnnotationKey = "nginx.org/internal-proxy-settings-http-context-only"
 	// InternalPSPAnnotationValue is the value used to mark internally generated ProxySettingsPolicies.
 	InternalPSPAnnotationValue = "true"
-	// DefaultProxyCacheKey is the proxy_cache_key used when caching is enabled but no Gateway-level
+	// DefaultProxyCacheKey is the proxy_cache_key set in the http context when caching is enabled but no Gateway-level
 	// ProxySettingsPolicy sets a key.
 	DefaultProxyCacheKey = "$scheme://$host|$proxy_host|$request_uri"
 )

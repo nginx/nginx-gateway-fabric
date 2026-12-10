@@ -144,8 +144,8 @@ type ProxyCache struct {
 	// +optional
 	Enable *bool `json:"enable,omitempty"`
 
-	// Key defines a key used to identify cached responses. If not specified, NGINX uses a value close
-	// to "$scheme$proxy_host$uri$is_args$args".
+	// Key defines a key used to identify cached responses. If not specified, NGINX uses
+	// "$scheme://$host|$proxy_host|$request_uri".
 	// Directive: https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_key
 	//
 	// +kubebuilder:validation:MaxLength=1024

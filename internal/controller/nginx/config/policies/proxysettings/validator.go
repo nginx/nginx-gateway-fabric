@@ -226,7 +226,6 @@ func (v *Validator) validateCaching(caching ngfAPI.ProxyCache, fieldPath *field.
 	return allErrs
 }
 
-// validateCachePurgeAllow validates that every cachePurgeAllow entry is a valid IP address or CIDR range.
 func (v *Validator) validateCachePurgeAllow(entries []string, fieldPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
