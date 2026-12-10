@@ -423,9 +423,6 @@ func TestSetAndGetFiles_VolumeIgnoreFiles(t *testing.T) {
 	g.Expect(newFileOverviews).To(Equal(fileOverviews))
 }
 
-// TestSetAndGetFiles_MountedFileNames verifies that files resolved by the control plane from
-// user volume mounts are marked unmanaged even when latestFileNames is empty, which is the case
-// on the first config apply after a control-plane restart.
 func TestSetAndGetFiles_MountedFileNames(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
