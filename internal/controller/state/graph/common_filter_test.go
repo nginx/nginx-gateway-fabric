@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -14,6 +15,33 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
+
+// mirrorRuleID is the identity of the route rule used by the tests that validate mirror filters, which
+// contribute to the name and location path of the internal route NGF creates for mirroring.
+var mirrorRuleID = routeRuleID{
+	ruleIdx: 0,
+	routeNsName: types.NamespacedName{
+		Namespace: "test-ns",
+		Name:      "test-route",
+	},
+}
+
+// createAcceptAllPathsValidator returns a validator that accepts every location path, including the one NGF
+// derives from a mirror backendRef, so tests can exercise the backendRef checks on their own.
+func createAcceptAllPathsValidator() *validationfakes.HTTPFieldsValidatorMock {
+	return &validationfakes.HTTPFieldsValidatorMock{
+		ValidatePathInMatchFunc: func(string) error { return nil },
+	}
+}
+
+// mirrorBackendRef returns the backendRef used by the RequestMirror filters in these tests. The service
+// lives in a namespace other than the route's, which is what makes the derived location path interesting.
+func mirrorBackendRef() gatewayv1.BackendObjectReference {
+	return gatewayv1.BackendObjectReference{
+		Name:      gatewayv1.ObjectName("mirror-svc"),
+		Namespace: helpers.GetPointer(gatewayv1.Namespace("test-ns")),
+	}
+}
 
 func TestValidateFilter(t *testing.T) {
 	t.Parallel()
@@ -162,7 +190,7 @@ func TestValidateFilter(t *testing.T) {
 			t.Parallel()
 
 			g := NewWithT(t)
-			allErrs := validateFilter(&validationfakes.HTTPFieldsValidatorMock{}, test.filter, filterPath)
+			allErrs := validateFilter(&validationfakes.HTTPFieldsValidatorMock{}, test.filter, filterPath, routeRuleID{})
 			g.Expect(allErrs).To(HaveLen(test.expectErrCount))
 		})
 	}
@@ -180,7 +208,7 @@ func TestValidateFilterMirror(t *testing.T) {
 			filter: Filter{
 				RouteType:     RouteTypeHTTP,
 				FilterType:    FilterRequestMirror,
-				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{},
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{BackendRef: mirrorBackendRef()},
 			},
 			expectErrCount: 0,
 			name:           "valid HTTP mirror filter",
@@ -190,7 +218,8 @@ func TestValidateFilterMirror(t *testing.T) {
 				RouteType:  RouteTypeHTTP,
 				FilterType: FilterRequestMirror,
 				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
-					Percent: helpers.GetPointer(int32(50)),
+					BackendRef: mirrorBackendRef(),
+					Percent:    helpers.GetPointer(int32(50)),
 				},
 			},
 			expectErrCount: 0,
@@ -201,6 +230,7 @@ func TestValidateFilterMirror(t *testing.T) {
 				RouteType:  RouteTypeHTTP,
 				FilterType: FilterRequestMirror,
 				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: mirrorBackendRef(),
 					Fraction: &gatewayv1.Fraction{
 						Numerator:   1,
 						Denominator: helpers.GetPointer(int32(2)),
@@ -278,9 +308,86 @@ func TestValidateFilterMirror(t *testing.T) {
 		},
 		{
 			filter: Filter{
-				RouteType:     RouteTypeGRPC,
+				RouteType:  RouteTypeHTTP,
+				FilterType: FilterRequestMirror,
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: gatewayv1.BackendObjectReference{
+						Name: "mirror-svc.remote.example.com",
+					},
+				},
+			},
+			expectErrCount: 0,
+			name:           "valid HTTP mirror filter with fully qualified service name",
+		},
+		{
+			filter: Filter{
+				RouteType:  RouteTypeHTTP,
+				FilterType: FilterRequestMirror,
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: gatewayv1.BackendObjectReference{
+						Name: "svc { a; } b",
+					},
+				},
+			},
+			expectErrCount: 1,
+			name:           "invalid HTTP mirror filter with braces in the service name",
+		},
+		{
+			filter: Filter{
+				RouteType:  RouteTypeHTTP,
+				FilterType: FilterRequestMirror,
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: gatewayv1.BackendObjectReference{
+						Name:      "mirror-svc",
+						Namespace: helpers.GetPointer(gatewayv1.Namespace("ns { a; }")),
+					},
+				},
+			},
+			expectErrCount: 1,
+			name:           "invalid HTTP mirror filter with braces in the namespace",
+		},
+		{
+			filter: Filter{
+				RouteType:  RouteTypeHTTP,
+				FilterType: FilterRequestMirror,
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: gatewayv1.BackendObjectReference{
+						Name: `mirror-svc"; a #`,
+					},
+				},
+			},
+			expectErrCount: 1,
+			name:           "invalid HTTP mirror filter with quotes and semicolons in the service name",
+		},
+		{
+			filter: Filter{
+				RouteType:  RouteTypeHTTP,
+				FilterType: FilterRequestMirror,
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: gatewayv1.BackendObjectReference{
+						Name: "mirror_svc/../svc",
+					},
+				},
+			},
+			expectErrCount: 1,
+			name:           "invalid HTTP mirror filter with a path separator in the service name",
+		},
+		{
+			filter: Filter{
+				RouteType:     RouteTypeHTTP,
 				FilterType:    FilterRequestMirror,
 				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{},
+			},
+			expectErrCount: 1,
+			name:           "invalid HTTP mirror filter with an empty service name",
+		},
+		{
+			filter: Filter{
+				RouteType:  RouteTypeGRPC,
+				FilterType: FilterRequestMirror,
+				RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+					BackendRef: mirrorBackendRef(),
+				},
 			},
 			expectErrCount: 0,
 			name:           "valid GRPC mirror filter",
@@ -288,16 +395,46 @@ func TestValidateFilterMirror(t *testing.T) {
 	}
 
 	filterPath := field.NewPath("test")
+	validator := createAcceptAllPathsValidator()
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
 			g := NewWithT(t)
-			allErrs := validateFilter(&validationfakes.HTTPFieldsValidatorMock{}, test.filter, filterPath)
+			allErrs := validateFilter(validator, test.filter, filterPath, mirrorRuleID)
 			g.Expect(allErrs).To(HaveLen(test.expectErrCount))
 		})
 	}
+}
+
+func TestValidateFilterMirrorPathInMatch(t *testing.T) {
+	t.Parallel()
+
+	filter := Filter{
+		RouteType:  RouteTypeHTTP,
+		FilterType: FilterRequestMirror,
+		RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+			BackendRef: mirrorBackendRef(),
+		},
+	}
+
+	filterPath := field.NewPath("test")
+
+	// The location path of the internal route is derived from the backendRef, so the same location path
+	// check used for other locations is applied to it.
+	var pathChecked string
+	validator := createAcceptAllPathsValidator()
+	validator.ValidatePathInMatchFunc = func(path string) error {
+		pathChecked = path
+		return errors.New("cannot contain '}'")
+	}
+
+	g := NewWithT(t)
+	allErrs := validateFilter(validator, filter, filterPath, mirrorRuleID)
+	g.Expect(allErrs).To(HaveLen(1))
+	g.Expect(pathChecked).To(Equal("/_ngf-internal-mirror-test-ns/mirror-svc-test-ns/test-route-0"))
+	g.Expect(allErrs[0].Field).To(Equal("test.requestMirror.backendRef.name"))
 }
 
 func TestValidateFilterResponseHeaderModifier(t *testing.T) {
@@ -886,7 +1023,7 @@ func TestProcessRouteRuleFiltersDuplicateExternalAuth(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			result, errs := processRouteRuleFilters(test.filters, path, validator, nil)
+			result, errs := processRouteRuleFilters(test.filters, path, validator, nil, routeRuleID{})
 			g.Expect(result.Valid).To(Equal(test.expectValid))
 			g.Expect(errs.warn).To(HaveLen(test.expectWarnCount))
 		})

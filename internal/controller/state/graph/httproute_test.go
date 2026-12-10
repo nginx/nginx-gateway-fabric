@@ -14,6 +14,7 @@ import (
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
+	ngfvalidation "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/mirror"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
@@ -2424,6 +2425,61 @@ func TestBuildHTTPRouteWithMirrorRoutes(t *testing.T) {
 			g.Expect(helpers.Diff(expectedMirrorRoute, routes[mirrorRouteKey])).To(BeEmpty())
 		})
 	}
+}
+
+func TestBuildHTTPRouteWithInvalidMirrorBackendName(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	gateways := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &gatewayv1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+			},
+			Valid: true,
+		},
+	}
+
+	hr := createHTTPRoute("hr", gatewayNsName.Name, "example.com", gatewayv1.Kind(kinds.Gateway), "/mirror")
+	addElementsToPath(
+		hr,
+		"/mirror",
+		gatewayv1.HTTPRouteFilter{
+			Type: gatewayv1.HTTPRouteFilterRequestMirror,
+			RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+				BackendRef: gatewayv1.BackendObjectReference{
+					Name: "svc;} b",
+				},
+			},
+		},
+		nil,
+	)
+
+	snippetsFilters := map[types.NamespacedName]*SnippetsFilter{}
+	featureFlags := FeatureFlags{}
+
+	l7route := buildHTTPRoute(
+		ngfvalidation.HTTPValidator{},
+		hr,
+		gateways,
+		snippetsFilters,
+		nil,
+		nil,
+		featureFlags,
+		nil,
+	)
+	g.Expect(l7route).NotTo(BeNil())
+	g.Expect(l7route.Valid).To(BeFalse())
+	g.Expect(l7route.Spec.Rules).To(HaveLen(1))
+	g.Expect(l7route.Spec.Rules[0].Filters.Valid).To(BeFalse())
+	g.Expect(l7route.Conditions).To(HaveLen(1))
+	g.Expect(l7route.Conditions[0].Reason).To(Equal(string(gatewayv1.RouteReasonUnsupportedValue)))
+	g.Expect(l7route.Conditions[0].Message).To(ContainSubstring("requestMirror.backendRef.name"))
+
+	routes := map[RouteKey]*L7Route{}
+	buildHTTPMirrorRoutes(routes, l7route, hr, gateways, snippetsFilters, featureFlags, nil)
+	g.Expect(routes).To(BeEmpty())
 }
 
 func TestProcessHTTPRouteRule_InferencePoolWithMultipleBackendRefs(t *testing.T) {

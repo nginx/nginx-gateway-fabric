@@ -3645,6 +3645,156 @@ func TestBuildNginxResourceObjects_Patches(t *testing.T) {
 	// Both should still have the common base labels
 	g.Expect(svc.Labels).To(HaveKeyWithValue("app", "nginx"))
 	g.Expect(dep.Labels).To(HaveKeyWithValue("app", "nginx"))
+
+	// Test that a patch cannot move the Deployment to the control plane's namespace or run it under the
+	// control plane's service account
+	nProxyCfg = &graph.EffectiveNginxProxy{
+		Kubernetes: &ngfAPIv1alpha2.KubernetesSpec{
+			Deployment: &ngfAPIv1alpha2.DeploymentSpec{
+				Patches: []ngfAPIv1alpha2.Patch{
+					{
+						Type: helpers.GetPointer(ngfAPIv1alpha2.PatchTypeMerge),
+						Value: &apiextv1.JSON{
+							Raw: []byte(`{"metadata":{"namespace":"` + ngfNamespace + `","name":"stolen-nginx"},` +
+								`"spec":{"template":{"spec":{"serviceAccountName":"ngf-nginx-gateway-fabric"}}}}`),
+						},
+					},
+				},
+			},
+		},
+	}
+
+	objects, err = provisioner.buildNginxResourceObjects(
+		"gw-nginx",
+		gateway,
+		nProxyCfg,
+		graphListenersFromGateway(gateway),
+		nil,
+	)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("failed to apply deployment patches"))
+
+	dep = findDeployment(objects)
+	g.Expect(dep).ToNot(BeNil())
+	g.Expect(dep.Name).To(Equal("gw-nginx"))
+	g.Expect(dep.Namespace).To(Equal(gateway.Namespace))
+	g.Expect(dep.Labels).To(HaveKeyWithValue("app", "nginx"))
+	g.Expect(dep.Spec.Template.Spec.ServiceAccountName).To(Equal("gw-nginx"))
+	g.Expect(dep.OwnerReferences).To(HaveLen(1))
+	g.Expect(dep.OwnerReferences[0].Name).To(Equal(gateway.Name))
+}
+
+func TestApplyPatches(t *testing.T) {
+	t.Parallel()
+
+	deployment := func() client.Object {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "gw-nginx",
+				Namespace: "default",
+				Labels:    map[string]string{"app": "nginx"},
+			},
+		}
+	}
+	service := func() client.Object {
+		return &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "gw-nginx",
+				Namespace: "default",
+			},
+		}
+	}
+
+	patches := func(patchType ngfAPIv1alpha2.PatchType, raw string) []ngfAPIv1alpha2.Patch {
+		return []ngfAPIv1alpha2.Patch{
+			{
+				Type:  helpers.GetPointer(patchType),
+				Value: &apiextv1.JSON{Raw: []byte(raw)},
+			},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		newObj  func() client.Object
+		patches []ngfAPIv1alpha2.Patch
+		valid   bool
+	}{
+		{
+			name:    "strategic merge patch adds a label",
+			newObj:  deployment,
+			patches: patches(ngfAPIv1alpha2.PatchTypeStrategicMerge, `{"metadata":{"labels":{"patched":"true"}}}`),
+			valid:   true,
+		},
+		{
+			name:    "merge patch sets the namespace to its current value",
+			newObj:  deployment,
+			patches: patches(ngfAPIv1alpha2.PatchTypeMerge, `{"metadata":{"namespace":"default"}}`),
+			valid:   true,
+		},
+		{
+			name:    "strategic merge patch moves the object to another namespace",
+			newObj:  deployment,
+			patches: patches(ngfAPIv1alpha2.PatchTypeStrategicMerge, `{"metadata":{"namespace":"nginx-gateway"}}`),
+		},
+		{
+			name:    "merge patch moves the object to another namespace",
+			newObj:  deployment,
+			patches: patches(ngfAPIv1alpha2.PatchTypeMerge, `{"metadata":{"namespace":"nginx-gateway"}}`),
+		},
+		{
+			name:   "JSON patch moves the object to another namespace",
+			newObj: deployment,
+			patches: patches(
+				ngfAPIv1alpha2.PatchTypeJSONPatch,
+				`[{"op":"replace","path":"/metadata/namespace","value":"nginx-gateway"}]`,
+			),
+		},
+		{
+			name:    "merge patch renames the object",
+			newObj:  deployment,
+			patches: patches(ngfAPIv1alpha2.PatchTypeMerge, `{"metadata":{"name":"other-nginx"}}`),
+		},
+		{
+			name:   "JSON patch deletes the metadata",
+			newObj: deployment,
+			patches: patches(
+				ngfAPIv1alpha2.PatchTypeJSONPatch,
+				`[{"op":"remove","path":"/metadata"}]`,
+			),
+		},
+		{
+			name:    "merge patch deletes the metadata",
+			newObj:  deployment,
+			patches: patches(ngfAPIv1alpha2.PatchTypeMerge, `{"metadata":null}`),
+		},
+		{
+			name:    "merge patch moves a Service to another namespace",
+			newObj:  service,
+			patches: patches(ngfAPIv1alpha2.PatchTypeMerge, `{"metadata":{"namespace":"nginx-gateway"}}`),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			baseline := test.newObj()
+			obj := test.newObj()
+			err := applyPatches(obj, test.patches)
+
+			if test.valid {
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(client.ObjectKeyFromObject(obj)).To(Equal(client.ObjectKeyFromObject(baseline)))
+				return
+			}
+
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring("must not change metadata.name or metadata.namespace"))
+			g.Expect(obj).To(Equal(baseline), "a rejected patch must leave the object unmodified")
+		})
+	}
 }
 
 func TestOwnerReferencesAreSet(t *testing.T) {
