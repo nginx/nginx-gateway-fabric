@@ -788,19 +788,20 @@ impl BodySender {
     /// (the data is dropped); the final (`last`) chunk is always accepted so
     /// the EOS is never lost.
     ///
-    /// Wakes the receiver only when data is deliverable without waiting: the
-    /// first [`EAGER_TTFT_FLUSHES`] deliveries, once [`BODY_COALESCE_BYTES`]
-    /// have accumulated, or on the final chunk. Otherwise the receiver's
-    /// flush timer delivers the data.
+    /// Wakes the receiver when data is deliverable without waiting (the first
+    /// [`EAGER_TTFT_FLUSHES`] deliveries, once [`BODY_COALESCE_BYTES`] have
+    /// accumulated, or on the final chunk), and when the buffer goes from
+    /// empty to non-empty so the receiver can arm its flush timer.
     fn send(&self, data: &[u8], last: bool) -> bool {
         let waker = {
             let mut inner = self.0.borrow_mut();
             if !last && !data.is_empty() && inner.buf.len() + data.len() > BODY_CHANNEL_CAP {
                 return false;
             }
+            let was_empty = inner.buf.is_empty();
             inner.buf.extend_from_slice(data);
             inner.eos |= last;
-            if inner.flush_ready() {
+            if inner.flush_ready() || (was_empty && !inner.buf.is_empty()) {
                 inner.waker.take()
             } else {
                 None
@@ -3128,6 +3129,38 @@ mod tests {
             panic!("expected threshold flush");
         };
         assert_eq!(data.len(), 4 + BODY_COALESCE_BYTES);
+    }
+
+    #[test]
+    fn body_channel_wakes_idle_receiver_to_arm_flush_timer() {
+        let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+
+        // The receiver parks on an empty buffer with no flush timer armed.
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        woken.0.store(false, Ordering::Relaxed);
+
+        // The first small chunk must wake it so it can arm the timer.
+        assert!(tx.send(b"token", false));
+        assert!(woken.0.swap(false, Ordering::Relaxed));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // Further small chunks coalesce without waking.
+        assert!(tx.send(b"more", false));
+        assert!(!woken.0.load(Ordering::Relaxed));
+
+        fired.set(true);
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((b"tokenmore".to_vec(), false)))
+        );
     }
 
     #[test]
