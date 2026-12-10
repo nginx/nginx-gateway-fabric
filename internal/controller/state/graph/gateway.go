@@ -436,10 +436,15 @@ func checkPolicyTargetRefs(
 }
 
 // isRouteAttachedToGateway checks if the given route is attached to this gateway.
-// A route is considered attached if it references the gateway directly, or if it
-// references a ListenerSet that is attached to this gateway.
+// A route is considered attached if this gateway, or a ListenerSet attached to this gateway, accepted one
+// of the route's parentRefs. A parentRef that names the gateway but was not accepted, for example because
+// a listener's allowedRoutes excludes the route's namespace, does not count.
 func (g *Gateway) isRouteAttachedToGateway(route *L7Route, gatewayNsName types.NamespacedName) bool {
 	for _, parentRef := range route.ParentRefs {
+		if parentRef.Attachment == nil || !parentRef.Attachment.Attached {
+			continue
+		}
+
 		if parentRef.Kind == kinds.Gateway && parentRef.NamespacedName == gatewayNsName {
 			return true
 		}
@@ -453,34 +458,95 @@ func (g *Gateway) isRouteAttachedToGateway(route *L7Route, gatewayNsName types.N
 	return false
 }
 
-// collectSnippetsFiltersFromRoute extracts SnippetsFilters from a single route's rules.
-func (g *Gateway) collectSnippetsFiltersFromRoute(
-	route *L7Route,
-	allSnippetsFilters map[types.NamespacedName]*SnippetsFilter,
-	referencedFilters map[types.NamespacedName]*SnippetsFilter,
-) {
+// forEachValidExtensionRef calls f for every resolved ExtensionRef filter in the rules of route whose
+// filters are valid.
+func forEachValidExtensionRef(route *L7Route, f func(*ExtensionRefFilter)) {
 	for _, rule := range route.Spec.Rules {
 		if !rule.Filters.Valid {
 			continue
 		}
 
 		for _, filter := range rule.Filters.Filters {
-			if filter.FilterType != FilterExtensionRef ||
-				filter.ResolvedExtensionRef == nil ||
-				filter.ResolvedExtensionRef.SnippetsFilter == nil {
-				continue
-			}
-
-			sf := filter.ResolvedExtensionRef.SnippetsFilter
-			nsName := client.ObjectKeyFromObject(sf.Source)
-
-			// Only include if it exists in the cluster-wide map and is valid
-			// Using the cluster-wide version ensures consistency and avoids duplicates
-			if clusterSF, exists := allSnippetsFilters[nsName]; exists && clusterSF.Valid {
-				referencedFilters[nsName] = clusterSF
+			if filter.FilterType == FilterExtensionRef && filter.ResolvedExtensionRef != nil {
+				f(filter.ResolvedExtensionRef)
 			}
 		}
 	}
+}
+
+// collectSnippetsFiltersFromRoute extracts SnippetsFilters from a single route's rules.
+func (g *Gateway) collectSnippetsFiltersFromRoute(
+	route *L7Route,
+	allSnippetsFilters map[types.NamespacedName]*SnippetsFilter,
+	referencedFilters map[types.NamespacedName]*SnippetsFilter,
+) {
+	forEachValidExtensionRef(route, func(ref *ExtensionRefFilter) {
+		if ref.SnippetsFilter == nil {
+			return
+		}
+
+		nsName := client.ObjectKeyFromObject(ref.SnippetsFilter.Source)
+
+		// Only include the filter if it exists in the cluster-wide map and is valid. Using the cluster-wide
+		// version ensures consistency and avoids duplicates.
+		if clusterSF, exists := allSnippetsFilters[nsName]; exists && clusterSF.Valid {
+			referencedFilters[nsName] = clusterSF
+		}
+	})
+}
+
+// GetReferencedAuthenticationFilters returns all AuthenticationFilters that are referenced by routes
+// attached to this Gateway.
+//
+// The Referenced flag on a filter records that some Route uses it, but not which Gateway that Route is
+// attached to, so attachment is checked per Route, as it is for SnippetsFilters above. The result decides
+// which authentication files and configuration are generated for this Gateway.
+func (g *Gateway) GetReferencedAuthenticationFilters(
+	routes map[RouteKey]*L7Route,
+	allFilters map[types.NamespacedName]*AuthenticationFilter,
+) map[types.NamespacedName]*AuthenticationFilter {
+	if len(routes) == 0 || len(allFilters) == 0 {
+		return nil
+	}
+
+	gatewayNsName := client.ObjectKeyFromObject(g.Source)
+	referencedFilters := make(map[types.NamespacedName]*AuthenticationFilter)
+
+	for _, route := range routes {
+		if !route.Valid || !g.isRouteAttachedToGateway(route, gatewayNsName) {
+			continue
+		}
+
+		g.collectAuthenticationFiltersFromRoute(route, allFilters, referencedFilters)
+	}
+
+	if len(referencedFilters) == 0 {
+		return nil
+	}
+
+	return referencedFilters
+}
+
+// collectAuthenticationFiltersFromRoute extracts AuthenticationFilters from a single route's rules.
+// Filters that failed validation are skipped.
+func (g *Gateway) collectAuthenticationFiltersFromRoute(
+	route *L7Route,
+	allFilters map[types.NamespacedName]*AuthenticationFilter,
+	referencedFilters map[types.NamespacedName]*AuthenticationFilter,
+) {
+	forEachValidExtensionRef(route, func(ref *ExtensionRefFilter) {
+		if ref.AuthenticationFilter == nil || ref.AuthenticationFilter.Source == nil {
+			return
+		}
+
+		nsName := client.ObjectKeyFromObject(ref.AuthenticationFilter.Source)
+
+		// Only include the filter if it exists in the cluster-wide map and is valid. Using the cluster-wide
+		// version ensures consistency and avoids duplicates.
+		if clusterAF, exists := allFilters[nsName]; exists && clusterAF.Valid {
+			referencedFilters[nsName] = clusterAF
+		}
+	})
 }
 
 // buildProtectedPorts creates protected ports from an EffectiveNginxProxy configuration.

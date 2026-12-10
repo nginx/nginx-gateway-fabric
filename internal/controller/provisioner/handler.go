@@ -188,8 +188,22 @@ func (h *eventHandler) handleDeleteEvent(ctx context.Context, e *events.DeleteEv
 		}
 	case *corev1.Secret:
 		if h.provisioner.isUserSecret(e.NamespacedName.Name) {
-			if err := h.deprovisionSecretsForAllGateways(ctx, e.NamespacedName.Name); err != nil {
-				return fmt.Errorf("error removing secrets: %w", err)
+			if h.provisioner.isProxyCredentialsSecret(e.NamespacedName.Name) {
+				// use exact match to avoid suffix collision for secret with
+				// multiple keys
+				if err := h.deprovisionExactMatchCopiesForAllGateways(ctx, e.NamespacedName.Name); err != nil {
+					return fmt.Errorf("error removing shared Secret copies: %w", err)
+				}
+				// Proxy credentials are never copied into Gateway namespaces they are rendered
+				// inline into mgmt-bootstrap. Re-render it without credentials so replacement
+				// Pods don't bootstrap with the deleted password.
+				if err := h.reprovisionMgmtBootstrapForAllGateways(ctx); err != nil {
+					return fmt.Errorf("error updating mgmt-bootstrap after proxy credential deletion: %w", err)
+				}
+			} else {
+				if err := h.deprovisionSecretsForAllGateways(ctx, e.NamespacedName.Name); err != nil {
+					return fmt.Errorf("error removing secrets: %w", err)
+				}
 			}
 		} else {
 			if err := h.reprovisionResources(ctx, e); err != nil {
@@ -225,7 +239,17 @@ func (h *eventHandler) updateOrDeleteResources(
 		return nil
 	}
 
+	// Record whether the store already has an entry before the version comparison.
+	// After a control-plane restart the store is empty, so the first event for each
+	// existing resource is a no-op. Without registration on that
+	// no-op, MgmtBootstrapSecret.Name stays empty and subsequent credential
+	// rotations/deletions cannot find the bootstrap Secret to update.
+	storeHasEntry := h.store.getResourceVersionForObject(gatewayNSName, obj) != ""
+
 	if !h.hasResourceVersionChanged(ctx, logger, gatewayNSName, obj) {
+		if !storeHasEntry {
+			h.store.registerResourceInGatewayConfig(gatewayNSName, obj)
+		}
 		return nil
 	}
 
@@ -298,6 +322,26 @@ func (h *eventHandler) provisionResource(
 			}
 		}
 
+		// When proxy credentials change, always reprovision the mgmt-bootstrap Secret so it
+		// reflects the new credentials even when the same Secret is also used as the JWT source
+		// and was already selected as objectToProvision above (shared-Secret case).
+		if h.provisioner.isProxyCredentialsSecret(obj.GetName()) {
+			mgmtBootstrapName := resources.MgmtBootstrapSecret.Name
+			for _, object := range objects {
+				if _, ok := object.(*corev1.Secret); ok && object.GetName() == mgmtBootstrapName {
+					if err := h.provisioner.provisionNginx(
+						ctx,
+						resourceName,
+						resources.Gateway.Source,
+						[]client.Object{object},
+					); err != nil {
+						return fmt.Errorf("error updating mgmt-bootstrap Secret: %w", err)
+					}
+					break
+				}
+			}
+		}
+
 		if objectToProvision == nil {
 			return nil
 		}
@@ -365,6 +409,61 @@ func (h *eventHandler) provisionResourceForAllGateways(
 		}
 	}
 
+	return errors.Join(allErrs...)
+}
+
+// reprovisionMgmtBootstrapForAllGateways rebuilds and applies the mgmt-bootstrap Secret for every
+// Gateway, rendering it without proxy credentials. Called after the proxy credentials Secret is
+// deleted so that replacement Pods do not start with a stale password baked into the bootstrap config.
+func (h *eventHandler) reprovisionMgmtBootstrapForAllGateways(ctx context.Context) error {
+	logger := h.provisioner.cfg.logger()
+	var allErrs []error
+	for gateway := range h.store.getGateways() {
+		resources := h.store.getNginxResourcesForGateway(gateway)
+		if resources == nil || resources.Gateway == nil || !resources.Gateway.Valid {
+			continue
+		}
+		resourceName := controller.CreateNginxResourceName(gateway.Name, h.gcName)
+		objects, err := h.provisioner.buildNginxResourceObjects(
+			resourceName,
+			resources.Gateway.Source,
+			resources.Gateway.EffectiveNginxProxy,
+			resources.Gateway.Listeners,
+			extractExternalLoadBalancer(resources.Gateway),
+		)
+		if err != nil {
+			logger.Error(err, "Error building nginx resources for mgmt-bootstrap redaction")
+		}
+		mgmtBootstrapName := resources.MgmtBootstrapSecret.Name
+		for _, object := range objects {
+			if _, ok := object.(*corev1.Secret); ok && object.GetName() == mgmtBootstrapName {
+				if err := h.provisioner.provisionNginx(
+					ctx, resourceName, resources.Gateway.Source, []client.Object{object},
+				); err != nil {
+					allErrs = append(allErrs, err)
+				}
+				break
+			}
+		}
+	}
+	return errors.Join(allErrs...)
+}
+
+// deprovisionExactMatchCopiesForAllGateways deletes generated Secret copies in every Gateway
+// namespace whose configured source name exactly equals sourceName.
+func (h *eventHandler) deprovisionExactMatchCopiesForAllGateways(ctx context.Context, sourceName string) error {
+	var allErrs []error
+	for gateway := range h.store.getGateways() {
+		resources := h.store.getNginxResourcesForGateway(gateway)
+		if resources == nil {
+			continue
+		}
+		for _, meta := range h.provisioner.exactMatchCopies(resources, sourceName) {
+			if err := h.provisioner.deleteObject(ctx, &corev1.Secret{ObjectMeta: meta}); err != nil {
+				allErrs = append(allErrs, err)
+			}
+		}
+	}
 	return errors.Join(allErrs...)
 }
 

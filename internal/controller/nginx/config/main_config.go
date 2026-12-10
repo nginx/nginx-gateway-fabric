@@ -73,6 +73,9 @@ type mgmtConf struct {
 	CACertFile           string
 	ClientSSLCertFile    string
 	ClientSSLKeyFile     string
+	ProxyHost            string
+	ProxyUsername        string
+	ProxyPassword        string
 	SkipVerify           bool
 	EnforceInitialReport bool
 }
@@ -111,6 +114,15 @@ func (g GeneratorImpl) generateMgmtFiles(
 		LicenseTokenFile:     tokenFile.Meta.Name,
 		SkipVerify:           g.usageReportConfig.SkipVerify,
 		EnforceInitialReport: g.usageReportConfig.EnforceInitialReport,
+		ProxyHost:            g.usageReportConfig.ProxyHost,
+	}
+
+	if content, ok := conf.AuxiliarySecrets[graph.PlusReportProxyUsername]; ok {
+		cfg.ProxyUsername = helpers.NginxQuoteValue(string(content))
+	}
+
+	if content, ok := conf.AuxiliarySecrets[graph.PlusReportProxyPassword]; ok {
+		cfg.ProxyPassword = helpers.NginxQuoteValue(string(content))
 	}
 
 	if content, ok := conf.AuxiliarySecrets[graph.PlusReportCACertificate]; ok {
@@ -167,7 +179,7 @@ func (g GeneratorImpl) generateMgmtFiles(
 		Meta: &pb.FileMeta{
 			Name:        mgmtIncludesFile,
 			Hash:        filesHelper.GenerateHash(mgmtContents),
-			Permissions: file.RegularFileMode,
+			Permissions: file.SecretFileMode,
 			Size:        int64(len(mgmtContents)),
 		},
 		Contents: mgmtContents,
