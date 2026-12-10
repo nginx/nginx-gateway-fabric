@@ -88,6 +88,18 @@ on:
         required: false
         type: string
         default: ''
+      buildkit_version:
+        description: |
+          BuildKit version to use for Docker builds.
+        required: false
+        type: string
+        default: 'v0.32.2' # renovate: datasource=docker depName=moby/buildkit
+      binfmt_version:
+        description: |
+          Binfmt version to use for multi-arch builds.
+        required: false
+        type: string
+        default: 'qemu-v9.2.0' # renovate: datasource=docker depName=tonistiigi/binfmt
       staging:
         description: |
           Build for release prep: push to the staging registry and install
@@ -306,13 +318,13 @@ jobs:
             env.http_proxy=${{ env.HTTP_PROXY }}
             env.https_proxy=${{ env.HTTPS_PROXY }}
             "env.no_proxy=${{ env.NO_PROXY }}"
-            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:v0.32.2
+            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:${{ inputs.buildkit_version }}
 
       - name: Setup QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
-          image: "${{ vars.DOCKER_REGISTRY || 'docker.io' }}/tonistiigi/binfmt:latest"
+          image: "${{ vars.DOCKER_REGISTRY || 'docker.io' }}/tonistiigi/binfmt:${{ inputs.binfmt_version }}"
 
       # On an internal runner, whichever repository's label it carries: the
       # public repository's and the mirror's internal runners have different

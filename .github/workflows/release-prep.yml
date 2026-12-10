@@ -59,6 +59,7 @@ jobs:
       go_path: ${{ steps.vars.outputs.go_path }}
       min_k8s_version: ${{ steps.vars.outputs.min_k8s_version }}
       k8s_latest: ${{ steps.vars.outputs.k8s_latest }}
+      buildkit_version: ${{ steps.vars.outputs.buildkit_version }}
       sha: ${{ steps.source.outputs.sha }}
       tree_hash: ${{ steps.source.outputs.tree_hash }}
       # Strips the `v` prefix once here (v2.8.0 -> 2.8.0) so no later job has
@@ -138,9 +139,11 @@ jobs:
         id: vars
         run: |
           K8S_KIND_VERSION=v1.37.0 # renovate: datasource=docker depName=kindest/node
+          BUILDKIT_VERSION=v0.32.2 # renovate: datasource=docker depName=moby/buildkit
           echo "go_path=$(go env GOPATH)" >> $GITHUB_OUTPUT
           echo "min_k8s_version=v1.32.11" >> $GITHUB_OUTPUT
           echo "k8s_latest=${K8S_KIND_VERSION}" >> $GITHUB_OUTPUT
+          echo "buildkit_version=${BUILDKIT_VERSION}" >> $GITHUB_OUTPUT
 
       - name: Resolve Dockerfile syntax frontend
         id: buildkit
@@ -367,7 +370,7 @@ jobs:
             env.http_proxy=${{ env.HTTP_PROXY }}
             env.https_proxy=${{ env.HTTPS_PROXY }}
             "env.no_proxy=${{ env.NO_PROXY }}"
-            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:v0.32.2
+            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:${{ needs.vars.outputs.buildkit_version }}
 
       - name: Build Rust modules (${{ matrix.libc }}/${{ matrix.arch }}/${{ matrix.nginx-flavor }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
