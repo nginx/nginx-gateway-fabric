@@ -30,10 +30,11 @@ var serversTemplate = gotemplate.Must(
 		"contains": func(str http.LocationType, substr string) bool {
 			return strings.Contains(string(str), substr)
 		},
-		"isTrue":             func(value *bool) bool { return value != nil && *value },
-		"headerToNginxVar":   headerToNginxVar,
-		"extAuthResponseVar": func(h string) string { return extAuthResponseVarPrefix + headerToNginxVar(h) },
-		"upstreamHTTPVar":    func(h string) string { return upstreamHTTPVarPrefix + headerToNginxVar(h) },
+		"isTrue":               func(value *bool) bool { return value != nil && *value },
+		"headerToNginxVar":     headerToNginxVar,
+		"extAuthResponseVar":   func(h string) string { return extAuthResponseVarPrefix + headerToNginxVar(h) },
+		"extAuthBodyHeaderVar": func(h string) string { return extAuthBodyHeaderVarPrefix + headerToNginxVar(h) },
+		"upstreamHTTPVar":      func(h string) string { return upstreamHTTPVarPrefix + headerToNginxVar(h) },
 	}).Parse(serversTemplateText),
 )
 
@@ -66,6 +67,8 @@ const (
 	httpHeaderVarPrefix = "$http_"
 	// extAuthResponseVarPrefix is the NGINX variable prefix for storing auth response header values.
 	extAuthResponseVarPrefix = "$ext_auth_response_"
+	// extAuthBodyHeaderVarPrefix is the ext-auth-body module's variable prefix for auth response headers.
+	extAuthBodyHeaderVarPrefix = "$ext_auth_body_header_"
 	// upstreamHTTPVarPrefix is the NGINX variable prefix for accessing upstream response headers.
 	upstreamHTTPVarPrefix = "$upstream_http_"
 	// proxyPassRequestBodyOff disables forwarding the request body to the proxied server.

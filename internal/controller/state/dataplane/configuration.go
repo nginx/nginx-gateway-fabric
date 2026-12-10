@@ -228,6 +228,7 @@ func BuildConfiguration(
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
 		InferenceEnabled:     modFlags.InferenceEnabled,
+		ExtAuthBodyEnabled:   modFlags.ExtAuthBodyEnabled,
 		BaseHTTPConfig:       baseHTTPConfig,
 		BaseStreamConfig:     baseStreamConfig,
 		Logging:              buildLogging(gateway),
@@ -2546,6 +2547,8 @@ type moduleFlags struct {
 	GuardrailsEnabled bool
 	// InferenceEnabled is true when at least one location has inference backends.
 	InferenceEnabled bool
+	// ExtAuthBodyEnabled is true when at least one location has an ExternalAuth filter with forwardBody.
+	ExtAuthBodyEnabled bool
 }
 
 // detectModuleFlags iterates the given server groups once and returns which optional
@@ -2562,10 +2565,13 @@ func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
 					if mr.Guardrails != nil {
 						flags.GuardrailsEnabled = true
 					}
+					if ea := mr.Filters.ExternalAuthFilter; ea != nil && ea.ForwardBody {
+						flags.ExtAuthBodyEnabled = true
+					}
 				}
 			}
 		}
-		if flags.GuardrailsEnabled && flags.InferenceEnabled {
+		if flags.GuardrailsEnabled && flags.InferenceEnabled && flags.ExtAuthBodyEnabled {
 			return flags
 		}
 	}

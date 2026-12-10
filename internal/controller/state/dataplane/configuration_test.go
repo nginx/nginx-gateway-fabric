@@ -14833,26 +14833,70 @@ func TestDetectModuleFlags(t *testing.T) {
 	withNeither := []VirtualServer{
 		{PathRules: []PathRule{{MatchRules: []MatchRule{{}}}}},
 	}
+	withForwardBody := []VirtualServer{
+		{
+			PathRules: []PathRule{
+				{MatchRules: []MatchRule{{Filters: HTTPFilters{
+					ExternalAuthFilter: &HTTPExternalAuthFilter{ForwardBody: true},
+				}}}},
+			},
+		},
+	}
+	withoutForwardBody := []VirtualServer{
+		{
+			PathRules: []PathRule{
+				{MatchRules: []MatchRule{{Filters: HTTPFilters{
+					ExternalAuthFilter: &HTTPExternalAuthFilter{ForwardBody: false},
+				}}}},
+			},
+		},
+	}
 
-	g := NewWithT(t)
+	tests := []struct {
+		name   string
+		groups [][]VirtualServer
+		exp    moduleFlags
+	}{
+		{name: "no groups", groups: nil, exp: moduleFlags{}},
+		{name: "neither", groups: [][]VirtualServer{withNeither}, exp: moduleFlags{}},
+		{
+			name:   "guardrails",
+			groups: [][]VirtualServer{withNeither, withGuardrails},
+			exp:    moduleFlags{GuardrailsEnabled: true},
+		},
+		{
+			name:   "inference",
+			groups: [][]VirtualServer{withNeither, withInference},
+			exp:    moduleFlags{InferenceEnabled: true},
+		},
+		{
+			name:   "guardrails and inference",
+			groups: [][]VirtualServer{withGuardrails, withInference},
+			exp:    moduleFlags{GuardrailsEnabled: true, InferenceEnabled: true},
+		},
+		{
+			name:   "forwardBody false",
+			groups: [][]VirtualServer{withoutForwardBody},
+			exp:    moduleFlags{},
+		},
+		{
+			name:   "forwardBody",
+			groups: [][]VirtualServer{withNeither, withForwardBody},
+			exp:    moduleFlags{ExtAuthBodyEnabled: true},
+		},
+		{
+			name:   "guardrails, inference and forwardBody",
+			groups: [][]VirtualServer{withGuardrails, withInference, withForwardBody},
+			exp:    moduleFlags{GuardrailsEnabled: true, InferenceEnabled: true, ExtAuthBodyEnabled: true},
+		},
+	}
 
-	flags := detectModuleFlags()
-	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
-	g.Expect(flags.InferenceEnabled).To(BeFalse())
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
 
-	flags = detectModuleFlags(withNeither)
-	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
-	g.Expect(flags.InferenceEnabled).To(BeFalse())
-
-	flags = detectModuleFlags(withNeither, withGuardrails)
-	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
-	g.Expect(flags.InferenceEnabled).To(BeFalse())
-
-	flags = detectModuleFlags(withNeither, withInference)
-	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
-	g.Expect(flags.InferenceEnabled).To(BeTrue())
-
-	flags = detectModuleFlags(withGuardrails, withInference)
-	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
-	g.Expect(flags.InferenceEnabled).To(BeTrue())
+			g.Expect(detectModuleFlags(test.groups...)).To(Equal(test.exp))
+		})
+	}
 }

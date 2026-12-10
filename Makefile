@@ -6,7 +6,7 @@ NGINX_CONF_DIR = internal/controller/nginx/conf
 NJS_DIR = internal/controller/nginx/modules/src
 RUST_MODULES_DIR = internal/controller/nginx/modules/rust
 # Every Rust nginx module crate under RUST_MODULES_DIR. The rust-* targets loop over this list.
-RUST_CRATES = ai-guardrails inference
+RUST_CRATES = ai-guardrails inference ext-auth-body
 KIND_CONFIG_FILE = $(SELF_DIR)config/cluster/kind-cluster.yaml
 NGINX_DOCKER_BUILD_PLUS_ARGS = --secret id=nginx-repo.crt,src=$(SELF_DIR)nginx-repo.crt --secret id=nginx-repo.key,src=$(SELF_DIR)nginx-repo.key
 NGINX_DOCKER_BUILD_NAP_WAF_ARGS = --build-arg INCLUDE_NAP_WAF=true
