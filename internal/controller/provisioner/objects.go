@@ -855,9 +855,23 @@ func (p *NginxProvisioner) getAndUpdateSecret(
 		return nil, fmt.Errorf("error getting secret: %w", err)
 	}
 
+	// The cache transform retains non-allow-listed keys with emptied values to support mounted-file
+	// resolution. Drop any empty-valued keys here so they are not propagated into the provisioned
+	// data plane Secret.
+	var data map[string][]byte
+	if secret.Data != nil {
+		data = make(map[string][]byte, len(secret.Data))
+		for k, v := range secret.Data {
+			if len(v) == 0 {
+				continue
+			}
+			data[k] = v
+		}
+	}
+
 	newSecret := &corev1.Secret{
 		ObjectMeta: newObjectMeta,
-		Data:       secret.Data,
+		Data:       data,
 		Type:       secretType,
 	}
 
@@ -1040,13 +1054,14 @@ func (p *NginxProvisioner) buildAgentConfigMap(
 	agentLabels[nginxTypes.AgentOwnerTypeLabel] = depType
 
 	agentFields := map[string]any{
-		"Plus":            p.cfg.Plus,
-		"ServiceName":     p.cfg.GatewayPodConfig.ServiceName,
-		"Namespace":       p.cfg.GatewayPodConfig.Namespace,
-		"ServerTLSDomain": p.cfg.ServerTLSDomain,
-		"EnableMetrics":   enableMetrics,
-		"MetricsPort":     metricsPort,
-		"AgentLabels":     agentLabels,
+		"Plus":               p.cfg.Plus,
+		"ServiceName":        p.cfg.GatewayPodConfig.ServiceName,
+		"Namespace":          p.cfg.GatewayPodConfig.Namespace,
+		"ServerTLSDomain":    p.cfg.ServerTLSDomain,
+		"EnableMetrics":      enableMetrics,
+		"MetricsPort":        metricsPort,
+		"AgentLabels":        agentLabels,
+		"AllowedDirectories": AllowedDirectories,
 	}
 
 	if nProxyCfg != nil {
