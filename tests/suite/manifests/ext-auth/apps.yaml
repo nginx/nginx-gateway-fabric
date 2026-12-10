@@ -1,0 +1,98 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ext-auth-server
+  labels:
+    app: ext-auth-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ext-auth-server
+  template:
+    metadata:
+      labels:
+        app: ext-auth-server
+    spec:
+      containers:
+      - name: ext-auth-server
+        image: ext-auth-mock:latest
+        imagePullPolicy: Never
+        args:
+        - -role=auth
+        ports:
+        - containerPort: 8080
+        # Control endpoints are not recorded by the mock.
+        readinessProbe:
+          httpGet:
+            path: /_count
+            port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ext-auth-server
+spec:
+  ports:
+  - port: 80
+    targetPort: 8080
+    protocol: TCP
+    name: http
+  selector:
+    app: ext-auth-server
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ext-auth-backend
+  labels:
+    app: ext-auth-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ext-auth-backend
+  template:
+    metadata:
+      labels:
+        app: ext-auth-backend
+    spec:
+      containers:
+      - name: ext-auth-backend
+        image: ext-auth-mock:latest
+        imagePullPolicy: Never
+        args:
+        - -role=backend
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /_count
+            port: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ext-auth-backend
+spec:
+  ports:
+  - port: 80
+    targetPort: 8080
+    protocol: TCP
+    name: http
+  selector:
+    app: ext-auth-backend
+---
+# Selects the auth server pods on a port nothing listens on, so connections are refused.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ext-auth-refused
+spec:
+  ports:
+  - port: 80
+    targetPort: 9999
+    protocol: TCP
+    name: http
+  selector:
+    app: ext-auth-server

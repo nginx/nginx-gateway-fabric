@@ -11,6 +11,9 @@
 # Guardrails mock test binary (compiled artifact, built by Dockerfile from source)
 tests/guardrails-mock/guardrails-mock
 
+# ExternalAuth mock test binary (compiled artifact, built by Dockerfile from source)
+tests/ext-auth-mock/ext-auth-mock
+
 # Large response backend test binary (compiled artifact, built by Dockerfile from source)
 tests/large-response-backend/large-response-backend
 
