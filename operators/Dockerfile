@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.29
-FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
+ARG DOCKER_REGISTRY=docker.io
+
+FROM --platform=$BUILDPLATFORM ${DOCKER_REGISTRY}/library/golang:1.27 AS builder
 ARG TARGETARCH
 ARG TARGETOS
 
@@ -15,7 +17,7 @@ RUN git init . && \
     git checkout ${HELM_OPERATOR_COMMIT}
 # Upstream lags on dependency updates, so bump the modules that carry fixed CVEs.
 # Drop entries once upstream catches up.
-RUN go get \
+RUN --mount=type=secret,id=goproxy,env=GOPROXY go get \
         github.com/containerd/containerd@v1.7.36 \
         github.com/google/cel-go@v0.30.0 \
         github.com/klauspost/compress@v1.20.2 \
@@ -32,11 +34,19 @@ RUN go get \
     go mod tidy
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH make build/helm-operator
 
-FROM registry.access.redhat.com/ubi10/ubi-minimal:10.3-1794499233@sha256:fb2f7f857cc60d88e3fad19da505083a682ca4569d7b55a61f64aaa43641f741
+FROM ${DOCKER_REGISTRY}/redhat/ubi10-minimal:10.3-1794499233@sha256:fb2f7f857cc60d88e3fad19da505083a682ca4569d7b55a61f64aaa43641f741
+
+ARG F5_REPO_HOST
+ARG F5_UBI_REPO
 
 # Update system packages to fix vulnerabilities
 USER root
-RUN microdnf update -y --refresh --nobest && microdnf clean all
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && microdnf update -y --refresh --nobest && microdnf clean all \
+    && /tmp/f5-repo.sh restore
 
 ENV HOME=/opt/helm \
     USER_NAME=helm \
