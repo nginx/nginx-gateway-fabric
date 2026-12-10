@@ -333,7 +333,7 @@ var _ = Describe("Frontend TLS for TLS Listeners", Ordered, Label("functional", 
 				},
 			}
 
-			// A Ready pod may not have the stream config applied yet (seen on NGINX Plus in CI), so poll.
+			// A Ready pod may not have the stream config applied yet, so poll.
 			Eventually(func() error {
 				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
 				if err != nil {
