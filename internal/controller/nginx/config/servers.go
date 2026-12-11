@@ -1548,6 +1548,11 @@ func extractExternalAuthInternalLocations(locations []http.Location) []http.Loca
 			ProxyPassRequestBody:    proxyPassBody,
 			ProxyPassRequestHeaders: proxyPassRequestHeadersOff,
 		}
+		// The auth subrequest carries the client body, so its body size is checked against
+		// this location too; use the route's limit rather than the NGINX default.
+		if ar.ForwardBody {
+			authLoc.ClientMaxBodySize = loc.ClientMaxBodySize
+		}
 		result = append(result, authLoc)
 	}
 	return result

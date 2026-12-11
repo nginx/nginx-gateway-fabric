@@ -2584,12 +2584,17 @@ func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
 }
 
 // extAuthBodyVarPrefix is the prefix of the variables the ext-auth-body module registers.
-const extAuthBodyVarPrefix = "$ext_auth_body_header_"
+const extAuthBodyVarPrefix = "ext_auth_body_header_"
 
 // accessLogUsesExtAuthBody reports whether the access log format references an ext-auth-body
 // variable, which needs the module loaded even when no route uses forwardBody.
 func accessLogUsesExtAuthBody(logging Logging) bool {
-	return logging.AccessLog != nil && strings.Contains(logging.AccessLog.Format, extAuthBodyVarPrefix)
+	if logging.AccessLog == nil {
+		return false
+	}
+	format := logging.AccessLog.Format
+
+	return strings.Contains(format, "$"+extAuthBodyVarPrefix) || strings.Contains(format, "${"+extAuthBodyVarPrefix)
 }
 
 // buildOIDCProviderFromAuthenticationFilters builds the OIDC provider configs from the processed

@@ -9527,11 +9527,12 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 		},
 		{
-			name: "generates internal location with body forwarding on",
+			name: "generates internal location with body forwarding on and the route's body size limit",
 			locations: []http.Location{
 				{
-					Path: "/coffee",
-					Type: http.ExternalLocationType,
+					Path:              "/coffee",
+					Type:              http.ExternalLocationType,
+					ClientMaxBodySize: 2097152,
 					AuthExternalRequest: &http.AuthExternalRequest{
 						InternalPath: "/_ngf-internal-ext-auth-default_route_rule0",
 						UpstreamName: "default_ext-auth_80",
@@ -9541,9 +9542,10 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 			expected: []http.Location{
 				{
-					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
-					Type:      http.AuxiliaryInternalLocationType,
-					ProxyPass: "http://default_ext-auth_80",
+					Path:              "/_ngf-internal-ext-auth-default_route_rule0",
+					Type:              http.AuxiliaryInternalLocationType,
+					ClientMaxBodySize: 2097152,
+					ProxyPass:         "http://default_ext-auth_80",
 					ProxySetHeaders: []http.Header{
 						{Name: "Host", Value: "$gw_api_compliant_host"},
 						{Name: "Path", Value: "$request_uri"},

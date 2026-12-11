@@ -238,6 +238,8 @@ var _ = Describe("ExternalAuth forwardBody", Ordered, Label("functional", "ext-a
 		Entry("Content-Length: 0 POST", extAuthBodyCase{name: "empty", method: http.MethodPost}),
 		// Larger than the default client_body_buffer_size, so the body spills to a temp file.
 		Entry("64 KiB POST", extAuthBodyCase{name: "spill", method: http.MethodPost, size: 64 * 1024}),
+		// Over the NGINX default client_max_body_size (1 MiB) but within maxSize.
+		Entry("1.5 MiB POST", extAuthBodyCase{name: "large", method: http.MethodPost, size: 1536 * 1024}),
 		Entry("chunked POST", extAuthBodyCase{name: "chunked", method: http.MethodPost, size: 5 * 1024, chunked: true}),
 		Entry("GET without a body", extAuthBodyCase{name: "get", method: http.MethodGet}),
 		Entry("encoded path and query", extAuthBodyCase{
