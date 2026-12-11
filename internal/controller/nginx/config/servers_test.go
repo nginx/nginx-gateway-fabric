@@ -9555,6 +9555,36 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 		},
 		{
+			name: "skips body framing headers in allowed request headers",
+			locations: []http.Location{
+				{
+					Path: "/coffee",
+					Type: http.ExternalLocationType,
+					AuthExternalRequest: &http.AuthExternalRequest{
+						InternalPath:          "/_ngf-internal-ext-auth-default_route_rule0",
+						UpstreamName:          "default_ext-auth_80",
+						ForwardBody:           true,
+						AllowedRequestHeaders: []string{"content-length", "Transfer-Encoding", "X-Custom-Token"},
+					},
+				},
+			},
+			expected: []http.Location{
+				{
+					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
+					Type:      http.AuxiliaryInternalLocationType,
+					ProxyPass: "http://default_ext-auth_80",
+					ProxySetHeaders: []http.Header{
+						{Name: "Host", Value: "$gw_api_compliant_host"},
+						{Name: "Path", Value: "$request_uri"},
+						{Name: "Method", Value: "$request_method"},
+						{Name: "Authorization", Value: "$http_authorization"},
+						{Name: "X-Custom-Token", Value: "$http_x_custom_token"},
+					},
+					ProxyPassRequestHeaders: "off",
+				},
+			},
+		},
+		{
 			name: "generates https internal location when ProxySSLVerify is set",
 			locations: []http.Location{
 				{

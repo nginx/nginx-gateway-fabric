@@ -82,6 +82,12 @@ const (
 	clusterDomainDefault = ".cluster.local"
 )
 
+// extAuthFramingHeaders are allowed request headers that are not copied to the auth request.
+var extAuthFramingHeaders = map[string]struct{}{
+	"content-length":    {},
+	"transfer-encoding": {},
+}
+
 // misdirectedRequestSNIVar returns the NGINX variable name for the SNI-derived listener ID for a given port.
 func misdirectedRequestSNIVar(port int32) string {
 	return misdirectedRequestSNIVarPrefix + strconv.Itoa(int(port))
@@ -1522,6 +1528,10 @@ func extractExternalAuthInternalLocations(locations []http.Location) []http.Loca
 			{Name: extAuthAuthorizationHeader, Value: extAuthAuthorizationValue},
 		}
 		for _, h := range ar.AllowedRequestHeaders {
+			// NGINX sets the body framing for the auth request; client values must not replace it.
+			if _, framing := extAuthFramingHeaders[strings.ToLower(h)]; framing {
+				continue
+			}
 			headers = append(headers, http.Header{Name: h, Value: httpHeaderVarPrefix + headerToNginxVar(h)})
 		}
 

@@ -23,6 +23,7 @@ use ngx::ngx_log_error;
 
 use crate::Module;
 use crate::ctx::{RequestState, get_or_create_request_state, get_request_state};
+use crate::variable::add_auth_header;
 use crate::verdict::{Verdict, verdict_for_status};
 
 unsafe extern "C" {
@@ -183,10 +184,11 @@ unsafe extern "C" fn auth_subrequest_done(
                 if (*elt).hash == 0 {
                     continue;
                 }
-                state.auth_headers.push((
-                    (*elt).key.as_bytes().to_vec(),
-                    (*elt).value.as_bytes().to_vec(),
-                ));
+                add_auth_header(
+                    &mut state.auth_headers,
+                    (*elt).key.as_bytes(),
+                    (*elt).value.as_bytes(),
+                );
             }
         }
         rc

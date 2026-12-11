@@ -22,6 +22,17 @@ pub fn variable_suffix_matches(suffix: &[u8], header_name: &[u8]) -> bool {
         })
 }
 
+/// Appends a header, joining a repeated name's values with ", " as `$upstream_http_*` does.
+pub(crate) fn add_auth_header(headers: &mut Vec<(Vec<u8>, Vec<u8>)>, name: &[u8], value: &[u8]) {
+    match headers.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+        Some((_, existing)) => {
+            existing.extend_from_slice(b", ");
+            existing.extend_from_slice(value);
+        }
+        None => headers.push((name.to_vec(), value.to_vec())),
+    }
+}
+
 /// Register the prefix variable (NOCACHEABLE: values are set during the request).
 pub(crate) unsafe fn register_variable(cf: *mut nginx_sys::ngx_conf_t) -> ngx_int_t {
     let mut name = ngx_str_t {
@@ -107,5 +118,25 @@ mod tests {
                 String::from_utf8_lossy(header)
             );
         }
+    }
+
+    #[test]
+    fn add_auth_header_joins_repeated_values() {
+        let mut headers = Vec::new();
+        for (name, value) in [
+            (&b"X-Groups"[..], &b"a"[..]),
+            (b"X-User", b"alice"),
+            (b"x-groups", b"b"),
+            (b"X-GROUPS", b"c"),
+        ] {
+            add_auth_header(&mut headers, name, value);
+        }
+        assert_eq!(
+            headers,
+            vec![
+                (b"X-Groups".to_vec(), b"a, b, c".to_vec()),
+                (b"X-User".to_vec(), b"alice".to_vec()),
+            ]
+        );
     }
 }

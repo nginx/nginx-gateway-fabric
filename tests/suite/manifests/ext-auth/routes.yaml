@@ -23,8 +23,11 @@ spec:
           path: /
           allowedHeaders:
           - Authorization
+          - Content-Length
+          - Transfer-Encoding
           allowedResponseHeaders:
           - X-Auth-User
+          - X-Auth-Groups
         forwardBody:
           maxSize: 1048576
     backendRefs:
