@@ -34,6 +34,7 @@ jobs:
       k8s_latest: ${{ steps.vars.outputs.k8s_latest }}
       helm_changes: ${{ steps.filter.outputs.charts }}
       skip_functional_conformance: ${{ steps.filter.outputs.product == 'false' }}
+      buildkit_version: ${{ steps.vars.outputs.buildkit_version }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,9 +95,11 @@ jobs:
         id: vars
         run: |
           K8S_KIND_VERSION=v1.37.0 # renovate: datasource=docker depName=kindest/node
+          BUILDKIT_VERSION=v0.32.2 # renovate: datasource=docker depName=moby/buildkit
           echo "go_path=$(go env GOPATH)" >> $GITHUB_OUTPUT
           echo "min_k8s_version=v1.32.11" >> $GITHUB_OUTPUT
           echo "k8s_latest=${K8S_KIND_VERSION}" >> $GITHUB_OUTPUT
+          echo "buildkit_version=${BUILDKIT_VERSION}" >> $GITHUB_OUTPUT
 
       - name: Check if go.mod and go.sum are up to date
         run: go mod tidy && git diff --exit-code -- go.mod go.sum
@@ -221,6 +224,24 @@ jobs:
           secret-names: "nginx-pkg-certificate,nginx-pkg-key"
           env-names: "NGINX_CRT,NGINX_KEY"
 
+      - name: Get Artifactory credentials from vault
+        if: ${{ !github.event.pull_request.head.repo.fork && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+        uses: nginx/ci-self-hosted/.github/actions/get-from-vault@2ac905a974d15594f0e03697b4f88916fbb3694d
+        with:
+          client-id: ${{ secrets.AZ_VAULT_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZ_VAULT_TENANT_ID }}
+          vault-name: ${{ secrets.AZ_COMMON_VAULT_NAME }}
+          secret-names: "artifactory-service-user-nginx,artifactory-service-user-nginx-token"
+          env-names: "ARTIFACTORY_USER,ARTIFACTORY_TOKEN"
+
+      - name: Login to F5 Docker registry
+        if: ${{ vars.DOCKER_REGISTRY != 'docker.io' && vars.DOCKER_REGISTRY != '' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ vars.DOCKER_REGISTRY }}
+          username: ${{ env.ARTIFACTORY_USER }}
+          password: ${{ env.ARTIFACTORY_TOKEN }}
+
       - name: Resolve NGINX version for this build
         id: nginx-version
         run: |
@@ -231,6 +252,9 @@ jobs:
 
       - name: Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: |
+            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:${{ inputs.buildkit_version }}
 
       - name: Build Rust modules (${{ matrix.libc }}/${{ matrix.arch }}/${{ matrix.nginx-flavor }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -244,9 +268,13 @@ jobs:
           build-args: |
             LIBC=${{ matrix.libc }}
             ${{ matrix.nginx-flavor == 'plus' && format('NGINX_VERSION={0}', steps.nginx-version.outputs.nginx_version) || '' }}
+            DOCKER_REGISTRY=${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
+            ${{ vars.F5_REPO_HOST != '' && format('F5_REPO_HOST={0}', vars.F5_REPO_HOST) || '' }}
           secret-envs: |
             ${{ env.NGINX_CRT != '' && 'nginx-repo.crt=NGINX_CRT' || '' }}
             ${{ env.NGINX_KEY != '' && 'nginx-repo.key=NGINX_KEY' || '' }}
+            ${{ env.ARTIFACTORY_USER != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
+            ${{ env.ARTIFACTORY_TOKEN != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
           cache-from: type=gha,scope=rust-modules-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.nginx-flavor }}
           cache-to: type=gha,scope=rust-modules-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.nginx-flavor }},mode=max
           no-cache: ${{ github.event_name != 'pull_request' }}
@@ -266,6 +294,7 @@ jobs:
     if: github.repository == 'nginx/nginx-gateway-fabric'
     outputs:
       goproxy_mode: ${{ steps.goproxy.outputs.mode }}
+      buildkit_syntax: ${{ steps.buildkit.outputs.buildkit_syntax }}
     permissions:
       contents: read
       id-token: write # for get-from-vault to authenticate with Azure
@@ -336,6 +365,16 @@ jobs:
           DIST_DIR: ${{ github.workspace }}/dist
         run: .github/scripts/assert-binary-version.sh
 
+      - name: Resolve BuildKit syntax
+        id: buildkit
+        run: |
+          syntax="docker/dockerfile:1"
+          if [[ "${{ vars.DOCKER_REGISTRY }}" != "" && "${{ vars.DOCKER_REGISTRY }}" != "docker.io" ]]; then
+            echo "buildkit_syntax=${{ vars.DOCKER_REGISTRY }}/${syntax}" >> "$GITHUB_OUTPUT"
+          else
+            echo "buildkit_syntax=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -364,6 +403,10 @@ jobs:
       build-os: ${{ matrix.build-os }}
       rust_modules_artifact: ${{ matrix.image == 'nginx' && format('rust-modules-{0}-*-oss-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) || '' }}
       runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      buildkit_syntax: ${{ needs.binary.outputs.buildkit_syntax }}
+      goproxy: ${{ needs.binary.outputs.goproxy_mode }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -390,6 +433,10 @@ jobs:
       build-os: ${{ matrix.build-os }}
       rust_modules_artifact: ${{ format('rust-modules-{0}-*-plus-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) }}
       runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      buildkit_syntax: ${{ needs.binary.outputs.buildkit_syntax }}
+      goproxy: ${{ needs.binary.outputs.goproxy_mode }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -414,6 +461,10 @@ jobs:
       build-os: ${{ matrix.build-os }}
       rust_modules_artifact: ${{ format('rust-modules-{0}-*-plus-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) }}
       runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      buildkit_syntax: ${{ needs.binary.outputs.buildkit_syntax }}
+      goproxy: ${{ needs.binary.outputs.goproxy_mode }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -433,6 +484,9 @@ jobs:
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64, linux/amd64' }}
       runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
+      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      buildkit_syntax: ${{ needs.binary.outputs.buildkit_syntax }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
