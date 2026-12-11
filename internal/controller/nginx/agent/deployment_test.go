@@ -49,7 +49,7 @@ func TestSetAndGetFiles(t *testing.T) {
 		},
 	}
 
-	msg := deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	msg := deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	fileOverviews, configVersion := deployment.GetFileOverviews()
 
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
@@ -70,12 +70,12 @@ func TestSetAndGetFiles(t *testing.T) {
 
 	// Setting the same files again before confirming the previous apply succeeded should still
 	// return a message, so that a failed apply is retried instead of silently dropped.
-	msg = deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	msg = deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 
 	// Once the apply is confirmed, setting the same files again should return nil.
 	g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
-	msg = deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	msg = deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	g.Expect(msg).To(BeNil())
 
 	// The ignored files come from a map, so the order is not stable across rebuilds.
@@ -107,7 +107,7 @@ func TestSetFiles_ContentUpdateRequest(t *testing.T) {
 	}
 
 	// First apply: both config and content files, should be ConfigApplyRequest.
-	msg := deployment.SetFiles([]File{configFile}, []File{secretFile}, []v1.VolumeMount{})
+	msg := deployment.SetFiles([]File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 
@@ -123,7 +123,7 @@ func TestSetFiles_ContentUpdateRequest(t *testing.T) {
 		},
 		Contents: []byte("new-cert-data"),
 	}
-	msg = deployment.SetFiles([]File{configFile}, []File{updatedSecretFile}, []v1.VolumeMount{})
+	msg = deployment.SetFiles([]File{configFile}, []File{updatedSecretFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ContentUpdateRequest))
 
@@ -147,7 +147,7 @@ func TestSetFiles_ContentUpdateRequest(t *testing.T) {
 		},
 		Contents: []byte("newest-cert-data"),
 	}
-	msg = deployment.SetFiles([]File{updatedConfigFile}, []File{updatedSecretFile2}, []v1.VolumeMount{})
+	msg = deployment.SetFiles([]File{updatedConfigFile}, []File{updatedSecretFile2}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 
@@ -163,7 +163,7 @@ func TestSetFiles_ContentUpdateRequest(t *testing.T) {
 		},
 		Contents: []byte("server { listen 8080; }"),
 	}
-	msg = deployment.SetFiles([]File{updatedConfigFile2}, []File{updatedSecretFile2}, []v1.VolumeMount{})
+	msg = deployment.SetFiles([]File{updatedConfigFile2}, []File{updatedSecretFile2}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 }
@@ -185,7 +185,7 @@ func TestSetFiles_FirstApplyAlwaysConfigApplyRequest(t *testing.T) {
 		Contents: []byte("cert-data"),
 	}
 
-	msg := deployment.SetFiles(nil, []File{secretFile}, []v1.VolumeMount{})
+	msg := deployment.SetFiles(nil, []File{secretFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 }
@@ -224,7 +224,7 @@ func TestSetFiles_ConfigApplyFileChangeTriggersConfigApply(t *testing.T) {
 	}
 
 	// First apply: all files, should be ConfigApplyRequest.
-	msg := deployment.SetFiles([]File{configFile, caFile}, []File{pemFile}, []v1.VolumeMount{})
+	msg := deployment.SetFiles([]File{configFile, caFile}, []File{pemFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 	g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
@@ -238,7 +238,7 @@ func TestSetFiles_ConfigApplyFileChangeTriggersConfigApply(t *testing.T) {
 		},
 		Contents: []byte("new-cert-data"),
 	}
-	msg = deployment.SetFiles([]File{configFile, caFile}, []File{updatedPemFile}, []v1.VolumeMount{})
+	msg = deployment.SetFiles([]File{configFile, caFile}, []File{updatedPemFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ContentUpdateRequest))
 	g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
@@ -252,7 +252,7 @@ func TestSetFiles_ConfigApplyFileChangeTriggersConfigApply(t *testing.T) {
 		},
 		Contents: []byte("new-ca-cert-data"),
 	}
-	msg = deployment.SetFiles([]File{configFile, updatedCAFile}, []File{updatedPemFile}, []v1.VolumeMount{})
+	msg = deployment.SetFiles([]File{configFile, updatedCAFile}, []File{updatedPemFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 }
@@ -272,14 +272,14 @@ func TestInvalidateAppliedConfigVersion(t *testing.T) {
 		},
 	}
 
-	msg := deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	msg := deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
 
-	g.Expect(deployment.SetFiles(files, nil, []v1.VolumeMount{})).To(BeNil())
+	g.Expect(deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)).To(BeNil())
 
 	deployment.InvalidateAppliedConfigVersion()
 
-	msg = deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	msg = deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.ConfigVersion).ToNot(BeEmpty())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
@@ -309,7 +309,7 @@ func TestInvalidateAppliedConfigVersion_ContentUpdateRetryUsesConfigApply(t *tes
 	}
 
 	// Initial apply with config + content files.
-	msg := deployment.SetFiles([]File{configFile}, []File{secretFile}, []v1.VolumeMount{})
+	msg := deployment.SetFiles([]File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 	g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
@@ -323,7 +323,7 @@ func TestInvalidateAppliedConfigVersion_ContentUpdateRetryUsesConfigApply(t *tes
 		},
 		Contents: []byte("new-cert-data"),
 	}
-	msg = deployment.SetFiles([]File{configFile}, []File{updatedSecretFile}, []v1.VolumeMount{})
+	msg = deployment.SetFiles([]File{configFile}, []File{updatedSecretFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ContentUpdateRequest))
 
@@ -332,7 +332,7 @@ func TestInvalidateAppliedConfigVersion_ContentUpdateRetryUsesConfigApply(t *tes
 
 	// Retry with the same files: even though config files haven't changed,
 	// the invalidated applied version must force a ConfigApplyRequest (not ContentUpdateRequest).
-	msg = deployment.SetFiles([]File{configFile}, []File{updatedSecretFile}, []v1.VolumeMount{})
+	msg = deployment.SetFiles([]File{configFile}, []File{updatedSecretFile}, []v1.VolumeMount{}, nil)
 	g.Expect(msg).ToNot(BeNil())
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
 }
@@ -374,7 +374,7 @@ func TestSetAndGetFiles_VolumeIgnoreFiles(t *testing.T) {
 		},
 	}
 
-	msg := deployment.SetFiles(files, nil, volumeMounts)
+	msg := deployment.SetFiles(files, nil, volumeMounts, nil)
 	fileOverviews, configVersion := deployment.GetFileOverviews()
 
 	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
@@ -416,11 +416,58 @@ func TestSetAndGetFiles_VolumeIgnoreFiles(t *testing.T) {
 
 	// Confirm the apply succeeded, then set the same files again -- should be a no-op.
 	g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
-	msg = deployment.SetFiles(files, nil, volumeMounts)
+	msg = deployment.SetFiles(files, nil, volumeMounts, nil)
 	g.Expect(msg).To(BeNil())
 
 	newFileOverviews, _ := deployment.GetFileOverviews()
 	g.Expect(newFileOverviews).To(Equal(fileOverviews))
+}
+
+func TestSetAndGetFiles_MountedFileNames(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	deployment := newDeployment(&broadcastfakes.BroadcasterMock{}, "")
+
+	// Simulate a freshly restarted control plane: the agent has not reported any files yet.
+	deployment.latestFileNames = nil
+
+	files := []File{
+		{
+			Meta:     &pb.FileMeta{Name: "test.conf", Hash: "12345"},
+			Contents: []byte("test content"),
+		},
+	}
+
+	volumeMounts := []v1.VolumeMount{
+		{
+			Name:      "custom-includes",
+			MountPath: "/etc/nginx/custom-includes",
+			ReadOnly:  true,
+		},
+	}
+
+	// Deterministically resolved from the backing Secret's data keys.
+	mountedFileNames := []string{
+		"/etc/nginx/custom-includes/http-custom.conf",
+		"/etc/nginx/custom-includes/server-custom.conf",
+	}
+
+	msg := deployment.SetFiles(files, nil, volumeMounts, mountedFileNames)
+	g.Expect(msg).ToNot(BeNil())
+	g.Expect(msg.Type).To(Equal(broadcast.ConfigApplyRequest))
+
+	unmanagedFiles := make([]string, 0)
+	for _, overview := range msg.FileOverviews {
+		if overview.Unmanaged {
+			unmanagedFiles = append(unmanagedFiles, overview.FileMeta.Name)
+		}
+	}
+
+	// Despite latestFileNames being empty, the mounted files must be marked unmanaged so the
+	// agent does not attempt to back them up (which fails on a read-only mount).
+	g.Expect(unmanagedFiles).To(ContainElement("/etc/nginx/custom-includes/http-custom.conf"))
+	g.Expect(unmanagedFiles).To(ContainElement("/etc/nginx/custom-includes/server-custom.conf"))
 }
 
 func TestSetNGINXPlusActions(t *testing.T) {
@@ -1033,7 +1080,7 @@ func TestUpdateWAFBundle(t *testing.T) {
 			setup: func(d *Deployment) {
 				d.SetFiles([]File{
 					{Meta: &pb.FileMeta{Name: "test.conf", Hash: "abc"}, Contents: []byte("conf")},
-				}, nil, nil)
+				}, nil, nil, nil)
 			},
 			data:           []byte("bundle-v1"),
 			expectNumFiles: 2,
@@ -1132,7 +1179,7 @@ func TestRemoveWAFBundle(t *testing.T) {
 			setup: func(d *Deployment) {
 				d.SetFiles([]File{
 					{Meta: &pb.FileMeta{Name: "test.conf", Hash: "abc"}, Contents: []byte("conf")},
-				}, nil, nil)
+				}, nil, nil, nil)
 			},
 			expectNil: true,
 		},
@@ -1148,7 +1195,7 @@ func TestRemoveWAFBundle(t *testing.T) {
 			setup: func(d *Deployment) {
 				d.SetFiles([]File{
 					{Meta: &pb.FileMeta{Name: "test.conf", Hash: "abc"}, Contents: []byte("conf")},
-				}, nil, nil)
+				}, nil, nil, nil)
 				d.UpdateWAFBundle(bundlePath, []byte("bundle-data"))
 			},
 			expectNumFiles: 1,
