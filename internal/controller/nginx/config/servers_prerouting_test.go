@@ -214,7 +214,7 @@ func TestCreateLocationsPreRoutingChainLength(t *testing.T) {
 
 	tests := []struct {
 		name string
-		// wantChain is the ChainNext of each filter location in the chain, starting at the entry location.
+		// wantChainNext is the ChainNext of each filter location in the chain, starting at the entry location.
 		wantChainNext []string
 		filters       int
 	}{

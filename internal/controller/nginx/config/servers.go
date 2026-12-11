@@ -881,9 +881,6 @@ func wireMatchLocations(
 	}
 
 	for i := range extLocations {
-		// FIXME(sberman): De-dupe matches and associated locations
-		// so we don't need nginx/njs to perform unnecessary matching.
-		// https://github.com/nginx/nginx-gateway-fabric/issues/662
 		extLocations[i].HTTPMatchKey = httpMatchKey
 		matchPairs[extLocations[i].HTTPMatchKey] = matches
 	}
