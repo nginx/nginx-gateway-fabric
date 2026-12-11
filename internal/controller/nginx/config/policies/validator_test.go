@@ -80,8 +80,11 @@ func TestPolicyCompositeValidator(t *testing.T) {
 	)
 
 	t.Run("Validation", func(t *testing.T) {
+		t.Parallel()
 		t.Run("Policy is registered with manager", func(t *testing.T) {
+			t.Parallel()
 			t.Run("Validates the policy", func(t *testing.T) {
+				t.Parallel()
 				g := NewWithT(t)
 				globalSettings := &policies.GlobalSettings{}
 
@@ -101,13 +104,16 @@ func TestPolicyCompositeValidator(t *testing.T) {
 				g.Expect(conds[0].Message).To(Equal("Orange global settings error"))
 			})
 			t.Run("Returns whether the policies conflict", func(t *testing.T) {
+				t.Parallel()
 				g := NewWithT(t)
 				g.Expect(mgr.Conflicts(applePolicy, applePolicy)).To(BeTrue())
 				g.Expect(mgr.Conflicts(orangePolicy, orangePolicy)).To(BeFalse())
 			})
 		})
 		t.Run("Policy is not registered with manager", func(t *testing.T) {
+			t.Parallel()
 			t.Run("Panics on call to validate", func(t *testing.T) {
+				t.Parallel()
 				g := NewWithT(t)
 				validate := func() {
 					_ = mgr.Validate(&policiesfakes.PolicyMock{})
@@ -116,6 +122,7 @@ func TestPolicyCompositeValidator(t *testing.T) {
 				g.Expect(validate).To(Panic())
 			})
 			t.Run("panics on call to conflicts", func(t *testing.T) {
+				t.Parallel()
 				g := NewWithT(t)
 				conflict := func() {
 					_ = mgr.Conflicts(&policiesfakes.PolicyMock{}, &policiesfakes.PolicyMock{})
@@ -124,6 +131,7 @@ func TestPolicyCompositeValidator(t *testing.T) {
 				g.Expect(conflict).To(Panic())
 			})
 			t.Run("panics on call to conflicts when no validator is registered for policy", func(t *testing.T) {
+				t.Parallel()
 				g := NewWithT(t)
 				conflict := func() {
 					_ = mgr.Conflicts(bananaPolicy, bananaPolicy)

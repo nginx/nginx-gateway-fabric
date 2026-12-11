@@ -61,6 +61,7 @@ func TestCompositePolicyGenerator(t *testing.T) {
 	generator := policies.NewCompositeGenerator(fakeGen1, fakeGen2)
 
 	t.Run("returns proper server content", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		expFiles := policies.GenerateResultFiles{
 			{Name: "gen1Server", Content: []byte("gen1Server-content")},
@@ -71,6 +72,7 @@ func TestCompositePolicyGenerator(t *testing.T) {
 	})
 
 	t.Run("returns proper location content", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		expFiles := policies.GenerateResultFiles{
 			{Name: "gen1Location", Content: []byte("gen1Location-content")},
@@ -81,6 +83,7 @@ func TestCompositePolicyGenerator(t *testing.T) {
 	})
 
 	t.Run("returns proper stream server content", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		expFiles := policies.GenerateResultFiles{
 			{Name: "gen1StreamServer", Content: []byte("gen1StreamServer-content")},
@@ -91,6 +94,7 @@ func TestCompositePolicyGenerator(t *testing.T) {
 	})
 
 	t.Run("returns proper internal location content", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		expFiles := policies.GenerateResultFiles{
 			{Name: "gen1IntLocation", Content: []byte("gen1IntLocation-content")},
@@ -107,21 +111,25 @@ func TestUnimplementedPolicyGenerator(t *testing.T) {
 	generator := policies.UnimplementedGenerator{}
 
 	t.Run("returns nil for GenerateForServer", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		g.Expect(generator.GenerateForServer(nil, http.Server{})).To(BeNil())
 	})
 
 	t.Run("returns nil for GenerateForLocation", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		g.Expect(generator.GenerateForLocation(nil, http.Location{})).To(BeNil())
 	})
 
 	t.Run("returns nil for GenerateForStreamServer", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		g.Expect(generator.GenerateForStreamServer(nil)).To(BeNil())
 	})
 
 	t.Run("returns nil for GenerateForInternalLocation", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		g.Expect(generator.GenerateForInternalLocation(nil)).To(BeNil())
 	})
