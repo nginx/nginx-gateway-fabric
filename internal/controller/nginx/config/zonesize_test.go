@@ -18,20 +18,23 @@ func TestZoneSize(t *testing.T) {
 	}
 
 	t.Run("Resolve", func(t *testing.T) {
+		t.Parallel()
 		t.Run("per-profile static defaults for nil (unset) explicit, when no override exists", func(t *testing.T) {
+			t.Parallel()
 			cases := []struct {
-				name     string
 				explicit *string
-				profile  ZoneSizeProfile
+				name     string
 				expected string
+				profile  ZoneSizeProfile
 			}{
-				{"nil (unset) HTTP OSS", nil, HTTPOSS, "512k"},
-				{"nil (unset) HTTP Plus", nil, HTTPPlus, "2m"},
-				{"nil (unset) Stream OSS", nil, StreamOSS, "512k"},
-				{"nil (unset) Stream Plus", nil, StreamPlus, "1m"},
+				{nil, "nil (unset) HTTP OSS", "512k", HTTPOSS},
+				{nil, "nil (unset) HTTP Plus", "2m", HTTPPlus},
+				{nil, "nil (unset) Stream OSS", "512k", StreamOSS},
+				{nil, "nil (unset) Stream Plus", "1m", StreamPlus},
 			}
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
 					g := gomega.NewWithT(t)
 					calc := newCalculator()
 					result := calc.Resolve("my-upstream", tc.explicit, tc.profile)
@@ -41,19 +44,21 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("explicit auto uses a 64k cold start for every profile without an override", func(t *testing.T) {
+			t.Parallel()
 			cases := []struct {
-				name     string
 				explicit *string
-				profile  ZoneSizeProfile
+				name     string
 				expected string
+				profile  ZoneSizeProfile
 			}{
-				{`"auto" HTTP OSS`, strPtr("auto"), HTTPOSS, "64k"},
-				{`"auto" HTTP Plus`, strPtr("auto"), HTTPPlus, "64k"},
-				{`"auto" Stream OSS`, strPtr("auto"), StreamOSS, "64k"},
-				{`"auto" Stream Plus`, strPtr("auto"), StreamPlus, "64k"},
+				{strPtr("auto"), `"auto" HTTP OSS`, "64k", HTTPOSS},
+				{strPtr("auto"), `"auto" HTTP Plus`, "64k", HTTPPlus},
+				{strPtr("auto"), `"auto" Stream OSS`, "64k", StreamOSS},
+				{strPtr("auto"), `"auto" Stream Plus`, "64k", StreamPlus},
 			}
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
 					g := gomega.NewWithT(t)
 					calc := newCalculator()
 					result := calc.Resolve("my-upstream", tc.explicit, tc.profile)
@@ -64,6 +69,7 @@ func TestZoneSize(t *testing.T) {
 
 		t.Run("resolves nil and \"auto\" to different sizes when no override exists (nil stays at the "+
 			"static per-profile default; auto cold-starts at a flat 64k)", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := newCalculator()
 			g.Expect(calc.Resolve("my-upstream", nil, HTTPPlus)).To(gomega.Equal("2m"))
@@ -71,6 +77,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("returns an explicit static size verbatim, ignoring the profile default", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := newCalculator()
 			result := calc.Resolve("my-upstream", strPtr("10m"), HTTPOSS)
@@ -78,6 +85,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("ignores any override for a nil (unset) explicit, always using the static default", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
 			calc := NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
@@ -87,6 +95,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("uses the override for an upstream when one exists, for explicit auto", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
 			calc := NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
@@ -96,6 +105,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("does not apply an override to an upstream with an explicit static size", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
 			calc := NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
@@ -105,6 +115,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("does not apply another upstream's override", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			overrides := map[string]int64{"other-upstream": 4 * 1024 * 1024}
 			calc := NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
@@ -115,30 +126,37 @@ func TestZoneSize(t *testing.T) {
 	})
 
 	t.Run("IsAuto", func(t *testing.T) {
+		t.Parallel()
 		t.Run("is false for nil (unset requires an explicit opt-in to auto-sizing)", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			g.Expect(IsAuto(nil)).To(gomega.BeFalse())
 		})
 
 		t.Run(`is true for "auto"`, func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			g.Expect(IsAuto(strPtr("auto"))).To(gomega.BeTrue())
 		})
 
 		t.Run("is false for an explicit static size", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			g.Expect(IsAuto(strPtr("10m"))).To(gomega.BeFalse())
 		})
 	})
 
 	t.Run("CurrentSizeBytes", func(t *testing.T) {
+		t.Parallel()
 		t.Run("returns the flat auto-sizing cold start when no override exists", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := newCalculator()
 			g.Expect(calc.CurrentSizeBytes("my-upstream")).To(gomega.Equal(int64(64 * 1024)))
 		})
 
 		t.Run("returns the override when one exists", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
 			calc := NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
@@ -148,7 +166,9 @@ func TestZoneSize(t *testing.T) {
 	})
 
 	t.Run("NextSize", func(t *testing.T) {
+		t.Parallel()
 		t.Run("doubles the current size", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := newCalculator()
 			next, ok := calc.NextSize(1024 * 1024)
@@ -157,6 +177,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("caps growth at maxSize", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := NewZoneSizeCalculator(nil, 3*1024*1024)
 
@@ -166,6 +187,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("returns false when already at maxSize", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := NewZoneSizeCalculator(nil, 2*1024*1024)
 
@@ -175,6 +197,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("returns false when already above maxSize", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := NewZoneSizeCalculator(nil, 1024*1024)
 
@@ -185,7 +208,9 @@ func TestZoneSize(t *testing.T) {
 	})
 
 	t.Run("PrevSize", func(t *testing.T) {
+		t.Parallel()
 		t.Run("halves the current size", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := newCalculator()
 			prev, ok := calc.PrevSize(4 * 1024 * 1024)
@@ -194,6 +219,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("returns false when already at floor", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := newCalculator()
 			prev, ok := calc.PrevSize(64 * 1024)
@@ -202,6 +228,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("returns false when already below floor", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			calc := newCalculator()
 			prev, ok := calc.PrevSize(32 * 1024)
@@ -211,7 +238,9 @@ func TestZoneSize(t *testing.T) {
 	})
 
 	t.Run("HTTPProfile / StreamProfile", func(t *testing.T) {
+		t.Parallel()
 		t.Run("selects the correct profile for OSS and Plus", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			g.Expect(HTTPProfile(false)).To(gomega.Equal(HTTPOSS))
 			g.Expect(HTTPProfile(true)).To(gomega.Equal(HTTPPlus))
@@ -221,22 +250,25 @@ func TestZoneSize(t *testing.T) {
 	})
 
 	t.Run("bytesToString", func(t *testing.T) {
+		t.Parallel()
 		t.Run("byte conversions", func(t *testing.T) {
+			t.Parallel()
 			cases := []struct {
 				name     string
-				bytes    int64
 				expected string
+				bytes    int64
 			}{
-				{"256 bytes", int64(256), "1k"},
-				{"256k bytes", int64(256 * 1024), "256k"},
-				{"512k bytes", int64(512 * 1024), "512k"},
-				{"1m bytes", int64(1024 * 1024), "1m"},
-				{"2m bytes", int64(2 * 1024 * 1024), "2m"},
-				{"512m bytes", int64(512 * 1024 * 1024), "512m"},
-				{"1m + 512k bytes", int64(1.5 * 1024 * 1024), "1536k"},
+				{"256 bytes", "1k", int64(256)},
+				{"256k bytes", "256k", int64(256 * 1024)},
+				{"512k bytes", "512k", int64(512 * 1024)},
+				{"1m bytes", "1m", int64(1024 * 1024)},
+				{"2m bytes", "2m", int64(2 * 1024 * 1024)},
+				{"512m bytes", "512m", int64(512 * 1024 * 1024)},
+				{"1m + 512k bytes", "1536k", int64(1.5 * 1024 * 1024)},
 			}
 			for _, tc := range cases {
 				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
 					g := gomega.NewWithT(t)
 					result := bytesToString(tc.bytes)
 					g.Expect(result).To(gomega.Equal(tc.expected))
@@ -245,6 +277,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("rounds up to nearest k", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			// 1025 bytes should round up to 2k
 			result := bytesToString(1025)
@@ -252,6 +285,7 @@ func TestZoneSize(t *testing.T) {
 		})
 
 		t.Run("uses m only for exact MiB multiples", func(t *testing.T) {
+			t.Parallel()
 			g := gomega.NewWithT(t)
 			// 1,048,576 bytes = 1024k = 1m
 			result := bytesToString(1024 * 1024)
