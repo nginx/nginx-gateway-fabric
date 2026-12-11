@@ -1276,14 +1276,14 @@ func TestDeployment_GetFileConcurrentWithSetFiles(t *testing.T) {
 		Meta:     &pb.FileMeta{Name: "b.conf", Hash: "h2"},
 		Contents: []byte("b"),
 	}
-	d.SetFiles([]File{fileA}, nil, nil)
+	d.SetFiles([]File{fileA}, nil, nil, nil)
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for range 50 {
-			d.SetFiles([]File{fileA, fileB}, nil, nil)
-			d.SetFiles([]File{fileA}, nil, nil)
+			d.SetFiles([]File{fileA, fileB}, nil, nil, nil)
+			d.SetFiles([]File{fileA}, nil, nil, nil)
 		}
 	}()
 

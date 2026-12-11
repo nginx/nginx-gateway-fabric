@@ -695,12 +695,12 @@ func TestUpdateConfig_NotAppliedDoesNotRecordVersion(t *testing.T) {
 	}
 
 	// First push returns false (e.g. timed out or no listeners acked), so configVersion is not recorded as applied.
-	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeFalse())
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)).To(BeFalse())
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
 
 	// A subsequent push with the same files must still attempt to send instead of skipping as unchanged.
 	fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return true }
-	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeTrue())
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)).To(BeTrue())
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
 }
 
@@ -743,7 +743,7 @@ func TestUpdateConfig_PreservesTimeoutErrorAfterPodDisconnect(t *testing.T) {
 		Contents: []byte("test content"),
 	}
 
-	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeTrue())
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)).To(BeTrue())
 	g.Expect(deployment.GetLatestConfigError()).To(MatchError(timeoutErr))
 
 	// Because the timeout error was preserved, appliedConfigVersion was NOT recorded, so retrying
@@ -756,7 +756,7 @@ func TestUpdateConfig_PreservesTimeoutErrorAfterPodDisconnect(t *testing.T) {
 			return true
 		},
 	}
-	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{})).To(BeTrue())
+	g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)).To(BeTrue())
 	g.Expect(retried).To(BeTrue())
 	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 }

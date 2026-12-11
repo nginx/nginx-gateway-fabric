@@ -1818,7 +1818,7 @@ func TestSubscribe_InitialConfigTimeout(t *testing.T) {
 	deployment.SetFiles([]File{{
 		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{})
+	}}, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -1896,7 +1896,7 @@ func TestSubscribe_BroadcastAckTimeout(t *testing.T) {
 	deployment.SetFiles([]File{{
 		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{})
+	}}, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -1993,7 +1993,7 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 	deployment.SetFiles([]File{{
 		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{})
+	}}, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -2086,7 +2086,7 @@ func TestSubscribe_BroadcasterEvictionUnblocks(t *testing.T) {
 	deployment.SetFiles([]File{{
 		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{})
+	}}, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -2307,7 +2307,7 @@ func TestSubscribe_BroadcasterEvictionDeterministicWhenDoneAndTimedOutBothClosed
 		deployment.SetFiles([]File{{
 			Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 			Contents: []byte("file contents"),
-		}}, nil, []v1.VolumeMount{})
+		}}, nil, []v1.VolumeMount{}, nil)
 		deployment.SetImageVersion("nginx:v1.0.0")
 
 		ctx, cancel := createGrpcContextWithCancel(t)
@@ -2397,7 +2397,7 @@ func TestSubscribe_BroadcasterDoneWithoutTimeoutReturnsAborted(t *testing.T) {
 	deployment.SetFiles([]File{{
 		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{})
+	}}, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -2539,7 +2539,7 @@ func TestSubscribe_BroadcastSendTimeout(t *testing.T) {
 	deployment.SetFiles([]File{{
 		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{})
+	}}, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -2615,7 +2615,7 @@ func TestSetInitialConfig_ConnectionKeyScopedClearPodPushTimeout(t *testing.T) {
 	deployment.SetFiles([]File{{
 		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
 		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{})
+	}}, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	conn := &agentgrpc.Connection{
