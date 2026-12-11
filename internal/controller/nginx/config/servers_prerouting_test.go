@@ -146,7 +146,7 @@ func TestCreateLocationsPreRouting(t *testing.T) {
 		t.Parallel()
 		g := NewWithT(t)
 		auth0 := byPath["/_ngf_pf_0_auth0"]
-		g.Expect(auth0.Type).To(Equal(http.InternalLocationType))
+		g.Expect(auth0.Type).To(Equal(http.AuxiliaryInternalLocationType))
 		g.Expect(auth0.ProxyPass).To(Equal("http://default_auth1_8080/auth1"))
 		g.Expect(auth0.ProxySetHeaders).To(Equal([]http.Header{
 			{Name: "Host", Value: "$gw_api_compliant_host"},
@@ -160,7 +160,7 @@ func TestCreateLocationsPreRouting(t *testing.T) {
 		g.Expect(auth0.ProxySSLVerify).To(BeNil())
 
 		auth1 := byPath["/_ngf_pf_0_auth1"]
-		g.Expect(auth1.Type).To(Equal(http.InternalLocationType))
+		g.Expect(auth1.Type).To(Equal(http.AuxiliaryInternalLocationType))
 		g.Expect(auth1.ProxyPass).To(Equal("http://default_auth2_9090/auth2"))
 	})
 

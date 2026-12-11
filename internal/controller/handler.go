@@ -341,6 +341,7 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 			}
 			cfg.DeploymentContext = depCtx
 
+			h.logProxyCacheZoneChange(logger, gw, &cfg)
 			h.setLatestConfiguration(gw, &cfg)
 
 			volumeMounts := effectiveVolumeMounts(gw.EffectiveNginxProxy)
@@ -1450,6 +1451,40 @@ func (h *eventHandlerImpl) setLatestConfiguration(gateway *graph.Gateway, cfg *d
 	defer h.lock.Unlock()
 
 	h.latestConfigurations[client.ObjectKeyFromObject(gateway.Source)] = cfg
+}
+
+// logProxyCacheZoneChange logs when an existing proxy cache is replaced by one with a different zone name.
+func (h *eventHandlerImpl) logProxyCacheZoneChange(
+	logger logr.Logger,
+	gateway *graph.Gateway,
+	cfg *dataplane.Configuration,
+) {
+	if gateway == nil || gateway.Source == nil || cfg == nil {
+		return
+	}
+
+	h.lock.RLock()
+	prevCfg, exists := h.latestConfigurations[client.ObjectKeyFromObject(gateway.Source)]
+	h.lock.RUnlock()
+
+	if !exists || prevCfg == nil {
+		return
+	}
+
+	prevCache := prevCfg.BaseHTTPConfig.Cache
+	newCache := cfg.BaseHTTPConfig.Cache
+
+	if prevCache == nil || newCache == nil || prevCache.ZoneName == newCache.ZoneName {
+		return
+	}
+
+	logger.Info(
+		"Proxy cache levels changed; NGINX will use a new, empty cache. "+
+			"The previous cache files will remain on disk until the NGINX Pods are replaced",
+		"gateway", client.ObjectKeyFromObject(gateway.Source).String(),
+		"previousZone", prevCache.ZoneName,
+		"newZone", newCache.ZoneName,
+	)
 }
 
 func objectFilterKey(obj client.Object, nsName types.NamespacedName) filterKey {
