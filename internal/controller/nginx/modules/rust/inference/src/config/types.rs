@@ -158,7 +158,8 @@ pub(crate) struct LocationConfig {
     /// EPP gRPC address (`host:port`), set by `inference_epp_endpoint`.
     pub endpoint: Option<String>,
 
-    /// Total timeout for the EPP request phase (`inference_epp_timeout`).
+    /// EPP timeout (`inference_epp_timeout`): bounds the whole request phase,
+    /// and each wait on the EPP during the response phase.
     pub timeout: Option<Duration>,
 
     /// Verify the EPP certificate (`inference_epp_ssl_verify on|off`).
