@@ -1269,7 +1269,7 @@ func TestExecuteServersPreRoutingInferenceRedirectBudget(t *testing.T) {
 func TestCreateLocationsPreRoutingMirrorRoute(t *testing.T) {
 	t.Parallel()
 
-	mirrorPath := http.InternalMirrorRoutePathPrefix + "-mirror-svc-testNS/route-0"
+	mirrorPath := http.InternalMirrorRoutePathPrefix + "-mirror-svc-testns/route-0"
 
 	rule := testPreRoutingPathRule()
 	rule.MatchRules[0].Filters.RequestMirrors = []*dataplane.HTTPRequestMirrorFilter{

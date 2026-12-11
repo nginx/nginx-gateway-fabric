@@ -190,7 +190,7 @@ jobs:
 
   rust-modules:
     name: Build Rust Modules
-    runs-on: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+    runs-on: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && format('ubuntu-26.04-{0}', matrix.arch) || 'ubuntu-26.04' }}
     needs: [vars]
     if: github.repository == 'nginx/nginx-gateway-fabric'
     strategy:
@@ -232,12 +232,6 @@ jobs:
       - name: Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Setup QEMU
-        if: ${{ matrix.arch == 'arm64' }}
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        with:
-          platforms: arm64
-
       - name: Build Rust modules (${{ matrix.libc }}/${{ matrix.arch }}/${{ matrix.nginx-flavor }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -270,6 +264,8 @@ jobs:
     # Run in parallel with tests - they're independent validations
     needs: [vars]
     if: github.repository == 'nginx/nginx-gateway-fabric'
+    outputs:
+      goproxy_mode: ${{ steps.goproxy.outputs.mode }}
     permissions:
       contents: read
       id-token: write # for get-from-vault to authenticate with Azure
@@ -295,9 +291,11 @@ jobs:
           if [[ "${ARTIFACTORY_USER}" != "" ]] && [[ ("${{ github.event_name }}" == "push" || "${{ github.event_name }}" == "schedule") && "${{ github.ref }}" == "refs/heads/main" ]]; then
           echo "Dev mode - using dev Artifactory"
           GOPROXY_VALUE="https://${ARTIFACTORY_USER}:${ARTIFACTORY_TOKEN}@${ARTIFACTORY_DEV_URL}"
+          echo "mode=artifactory" >> "$GITHUB_OUTPUT"
           else
           echo "Using direct GOPROXY"
-          GOPROXY_VALUE="proxy.golang.org,direct"
+          GOPROXY_VALUE="https://proxy.golang.org,direct"
+          echo "mode=direct" >> "$GITHUB_OUTPUT"
           fi
           echo "GOPROXY=${GOPROXY_VALUE}" >> $GITHUB_ENV
 
@@ -434,6 +432,7 @@ jobs:
       # On main: build both amd64 and arm64
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64, linux/amd64' }}
       runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      goproxy: ${{ needs.binary.outputs.goproxy_mode }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results

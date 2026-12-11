@@ -6,12 +6,12 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	gotemplate "text/template"
 
-	"github.com/dlclark/regexp2/v2"
 	inference "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
@@ -19,6 +19,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
@@ -400,7 +401,7 @@ func extractMirrorTargetsWithPercentages(pathRules []dataplane.PathRule) map[str
 	for _, rule := range pathRules {
 		for _, matchRule := range rule.MatchRules {
 			for _, mirrorFilter := range matchRule.Filters.RequestMirrors {
-				if mirrorFilter.Target != nil {
+				if mirrorFilter.Target != nil && isSafeMirrorTarget(*mirrorFilter.Target) {
 					if mirrorFilter.Percent == nil {
 						mirrorTargets[*mirrorFilter.Target] = helpers.GetPointer(100.0)
 						continue
@@ -552,66 +553,32 @@ func createLocations(
 	mirrorPathToPercentage := extractMirrorTargetsWithPercentages(server.PathRules)
 
 	for pathRuleIdx, rule := range server.PathRules {
-		mirrorPercentage := mirrorPathToPercentage[rule.Path]
-
-		rulePRCtx := preRoutingForRule(prCtx, rule)
-		rulePR := rulePRCtx != nil
-
-		extLocations := initializeExternalLocations(rule, pathsAndTypes, rulePR)
-
-		for i := range extLocations {
-			extLocations[i].Includes = createIncludesFromPolicyGenerateResult(
-				generator.GenerateForLocation(rule.Policies, extLocations[i]),
-			)
+		if isUnsafeMirrorPath(rule.Path) || isUnsafeRegexPath(rule) {
+			continue
 		}
 
-		switch {
-		case !needsInternalLocationsForMatches(rule) && !rule.HasInferenceBackends && !rulePR:
-			locs = append(locs, updateExternalLocationsForRule(
-				serverID,
-				pathRuleIdx,
-				rule,
-				extLocations,
-				server.Port,
-				keepAliveCheck,
-				disableBaseProxySetHeaders,
-				mirrorPercentage)...,
-			)
-		case needsInternalLocationsForMatches(rule) || rulePR:
-			chainID := strconv.Itoa(pathRuleIdx)
-
-			internalLocations, matches := createInternalLocationsForRule(
-				serverID,
-				pathRuleIdx,
-				rule,
-				generator,
-				server.Port,
-				keepAliveCheck,
-				disableBaseProxySetHeaders,
-				mirrorPercentage,
-				eppTLS,
-				rulePRCtx,
-			)
-
-			chainLocs := wireMatchLocations(rulePRCtx, serverID, chainID, rule.GRPC, extLocations, matches, matchPairs)
-
-			locs = append(locs, extLocations...)
-			locs = append(locs, internalLocations...)
-			locs = append(locs, chainLocs...)
-		case rule.HasInferenceBackends:
-			locs = append(locs, createInferenceLocationsForRule(
-				serverID,
-				pathRuleIdx,
-				rule,
-				extLocations,
-				generator,
-				server.Port,
-				keepAliveCheck,
-				disableBaseProxySetHeaders,
-				mirrorPercentage,
-				eppTLS)...,
-			)
+		if !rootPathExists && matchesRootPath(rule) {
+			rootPathExists = true
 		}
+
+		if rule.GRPC {
+			grpcServer = true
+		}
+
+		locs = append(locs, createLocationsForRule(
+			serverID,
+			pathRuleIdx,
+			rule,
+			server.Port,
+			pathsAndTypes,
+			generator,
+			keepAliveCheck,
+			disableBaseProxySetHeaders,
+			mirrorPathToPercentage[rule.Path],
+			eppTLS,
+			prCtx,
+			matchPairs,
+		)...)
 	}
 
 	locs = append(locs, createOIDCLocations(server.PathRules, prCtx)...)
@@ -641,6 +608,87 @@ func createLocations(
 	}
 
 	return locs, matchPairs, grpcServer
+}
+
+// createLocationsForRule returns all locations (external, internal and match-chain) generated for a
+// single path rule, and records the match pairs of that rule in matchPairs.
+func createLocationsForRule(
+	serverID string,
+	pathRuleIdx int,
+	rule dataplane.PathRule,
+	port int32,
+	pathsAndTypes pathAndTypeMap,
+	generator policies.Generator,
+	keepAliveCheck keepAliveChecker,
+	disableBaseProxySetHeaders []string,
+	mirrorPercentage *float64,
+	eppTLS *ngfConfig.EndpointPickerConfig,
+	prCtx *preRoutingCtx,
+	matchPairs httpMatchPairs,
+) []http.Location {
+	rulePRCtx := preRoutingForRule(prCtx, rule)
+	rulePR := rulePRCtx != nil
+
+	extLocations := initializeExternalLocations(rule, pathsAndTypes, rulePR)
+
+	for i := range extLocations {
+		extLocations[i].Includes = createIncludesFromPolicyGenerateResult(
+			generator.GenerateForLocation(rule.Policies, extLocations[i]),
+		)
+	}
+
+	switch {
+	case !needsInternalLocationsForMatches(rule) && !rule.HasInferenceBackends && !rulePR:
+		return updateExternalLocationsForRule(
+			serverID,
+			pathRuleIdx,
+			rule,
+			extLocations,
+			port,
+			keepAliveCheck,
+			disableBaseProxySetHeaders,
+			mirrorPercentage,
+		)
+	case needsInternalLocationsForMatches(rule) || rulePR:
+		chainID := strconv.Itoa(pathRuleIdx)
+
+		internalLocations, matches := createInternalLocationsForRule(
+			serverID,
+			pathRuleIdx,
+			rule,
+			generator,
+			port,
+			keepAliveCheck,
+			disableBaseProxySetHeaders,
+			mirrorPercentage,
+			eppTLS,
+			rulePRCtx,
+		)
+
+		chainLocs := wireMatchLocations(rulePRCtx, serverID, chainID, rule.GRPC, extLocations, matches, matchPairs)
+
+		locs := make([]http.Location, 0, len(extLocations)+len(internalLocations)+len(chainLocs))
+		locs = append(locs, extLocations...)
+		locs = append(locs, internalLocations...)
+		locs = append(locs, chainLocs...)
+
+		return locs
+	case rule.HasInferenceBackends:
+		return createInferenceLocationsForRule(
+			serverID,
+			pathRuleIdx,
+			rule,
+			extLocations,
+			generator,
+			port,
+			keepAliveCheck,
+			disableBaseProxySetHeaders,
+			mirrorPercentage,
+			eppTLS,
+		)
+	default:
+		return nil
+	}
 }
 
 // hasPrefixRootPath reports whether a path rule already catches every path on the server, in which
@@ -2113,6 +2161,40 @@ func updateLocationCORSFilter(
 	return location
 }
 
+// safeMirrorTargetRegexp matches the internal mirror location paths NGF builds from a mirror backendRef
+// (see state/mirror): the internal prefix followed by the namespaces and names of the mirrored Service and
+// the Route, which are DNS names, and the rule index.
+var safeMirrorTargetRegexp = regexp.MustCompile(
+	"^" + regexp.QuoteMeta(http.InternalMirrorRoutePathPrefix) + `[a-z0-9./-]*$`,
+)
+
+// isSafeMirrorTarget reports whether target has the shape of an internal mirror location path, so it can be
+// written into the mirror directive and into the location directive of the internal mirror location. The
+// values a mirror target is built from are already validated when the resource graph is built; targets of
+// any other shape are dropped.
+func isSafeMirrorTarget(target string) bool {
+	return safeMirrorTargetRegexp.MatchString(target)
+}
+
+// isUnsafeMirrorPath reports whether path is the path of an internal mirror location that fails
+// isSafeMirrorTarget. Such a location is not generated.
+func isUnsafeMirrorPath(path string) bool {
+	return strings.HasPrefix(path, http.InternalMirrorRoutePathPrefix) && !isSafeMirrorTarget(path)
+}
+
+// isUnsafeRegexPath reports whether rule has a RegularExpression path that cannot be written into a location
+// directive without named capturing groups; see validation.NginxRegexLocationPattern. Validation rejects such
+// paths when the resource graph is built, so this only guards against a path that skipped validation. No
+// location is generated for it.
+func isUnsafeRegexPath(rule dataplane.PathRule) bool {
+	if rule.PathType != dataplane.PathTypeRegularExpression {
+		return false
+	}
+
+	_, err := validation.NginxRegexLocationPattern(rule.Path)
+	return err != nil
+}
+
 func updateLocationMirrorRoute(location http.Location, path string, grpc bool) http.Location {
 	if strings.HasPrefix(path, http.InternalMirrorRoutePathPrefix) {
 		location.Type = http.InternalLocationType
@@ -2197,7 +2279,7 @@ func updateLocationMirrorFilters(
 	mirrorPercentage *float64,
 ) http.Location {
 	for _, filter := range mirrorFilters {
-		if filter.Target != nil {
+		if filter.Target != nil && isSafeMirrorTarget(*filter.Target) {
 			location.MirrorPaths = append(location.MirrorPaths, *filter.Target)
 		}
 	}
@@ -2473,10 +2555,7 @@ func createMainRewriteForFilters(pathModifier *dataplane.HTTPPathModifier, pathR
 			filterPrefix = "/"
 		}
 
-		// Escape $ in the path so it is treated as a literal character in the PCRE regex,
-		// not as an end-of-string anchor. This matters when the route path contains a $ sign
-		// (e.g. /$coffee), which is valid in a Gateway API path but has special meaning in PCRE.
-		escapedPath := strings.ReplaceAll(pathRule.Path, "$", `\$`)
+		escapedPath := escapePrefixPathForRewriteRegex(pathRule.Path)
 
 		// capture everything following the configured prefix up to the first ?, if present.
 		regex := fmt.Sprintf("^%s([^?]*)?", escapedPath)
@@ -2502,6 +2581,15 @@ func createMainRewriteForFilters(pathModifier *dataplane.HTTPPathModifier, pathR
 	}
 
 	return mainRewrite
+}
+
+// escapePrefixPathForRewriteRegex escapes a PathPrefix value so that the regex of a rewrite directive matches
+// it literally. A PathPrefix is a literal path, but characters such as $, ( and . have special meaning in PCRE,
+// so every regex metacharacter is escaped. NGINX reads \\ in its configuration as a single backslash before
+// compiling the regex, so an escaped backslash is doubled again to reach PCRE intact. Other escapes, such as \(,
+// are kept by NGINX as written.
+func escapePrefixPathForRewriteRegex(path string) string {
+	return strings.ReplaceAll(regexp.QuoteMeta(path), `\\`, `\\\\`)
 }
 
 func createRewritesValForRewriteFilter(
@@ -2772,6 +2860,9 @@ func exactPath(path string) string {
 	return fmt.Sprintf("= %s", path)
 }
 
+// neverMatchingRegexLocationPath is a regex location path that matches no request.
+const neverMatchingRegexLocationPath = "~ ^(?!)"
+
 // createPath builds the location path depending on the path type.
 func createPath(rule dataplane.PathRule) string {
 	switch rule.PathType {
@@ -2780,7 +2871,13 @@ func createPath(rule dataplane.PathRule) string {
 	case dataplane.PathTypePrefix:
 		return rule.Path
 	case dataplane.PathTypeRegularExpression:
-		return fmt.Sprintf("~ ^%s", rule.Path)
+		pattern, err := validation.NginxRegexLocationPattern(rule.Path)
+		if err != nil {
+			// isUnsafeRegexPath drops these rules before any location is created. If one ever got here, a
+			// pattern that never matches keeps it from catching requests meant for other locations.
+			return neverMatchingRegexLocationPath
+		}
+		return fmt.Sprintf("~ ^%s", pattern)
 	default:
 		panic(fmt.Errorf("unknown path type %q for path %q", rule.PathType, rule.Path))
 	}
@@ -2793,19 +2890,29 @@ func createDefaultRootLocation() http.Location {
 	}
 }
 
-func matchesRootPath(rule dataplane.PathRule) bool {
+func matchesRootPath(rule dataplane.PathRule) (matched bool) {
 	if rule.Path == rootPath {
 		return true
 	}
 	if rule.PathType != dataplane.PathTypeRegularExpression {
 		return false
 	}
-	// Uses regexp2 with RE2 flag to match the engine used by the validation layer.
-	re, err := regexp2.Compile(rule.Path, regexp2.RE2)
+
+	// regexp2 can panic on some malformed patterns; treat those as not matching the root path rather than
+	// crashing config generation.
+	defer func() {
+		if recover() != nil {
+			matched = false
+		}
+	}()
+
+	// Compiles the regex NGINX compiles for the location, with regexp2 and its RE2 flag to match the engine
+	// used by the validation layer.
+	re, err := validation.CompileNginxRegexLocation(rule.Path)
 	if err != nil {
 		return false
 	}
-	matched, _ := re.MatchString("/")
+	matched, _ = re.MatchString("/")
 	return matched
 }
 

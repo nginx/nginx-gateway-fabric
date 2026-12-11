@@ -120,9 +120,13 @@ func BuildConfiguration(
 	// policies that are attached directly to the Gateway
 	gatewayRateLimitPolicies := gateway.GetReferencedRateLimitPolicies(g.Routes, g.NGFPolicies)
 
+	// Get the AuthenticationFilters referenced by routes attached to this Gateway; see
+	// Gateway.GetReferencedAuthenticationFilters.
+	gatewayAuthenticationFilters := gateway.GetReferencedAuthenticationFilters(g.Routes, g.AuthenticationFilters)
+
 	baseHTTPConfig := buildBaseHTTPConfig(gateway, gatewaySnippetsFilters, gatewayRateLimitPolicies, clusterIPFamily)
-	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway, g.Routes)...)
-	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(g.AuthenticationFilters)
+	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway)...)
+	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(gatewayAuthenticationFilters)
 	baseStreamConfig := buildBaseStreamConfig(gateway)
 
 	httpServers, sslServers, sslListenerHostnames, extAuthCertBundleIDs := buildServers(
@@ -134,11 +138,11 @@ func BuildConfiguration(
 	authCertBundles := make(map[CertBundleID]CertBundle)
 
 	oidcProvider, oidcCertBundles := buildOIDCProviderFromAuthenticationFilters(
-		g.AuthenticationFilters,
+		gatewayAuthenticationFilters,
 		g.ReferencedSecrets,
 	)
 	maps.Copy(authCertBundles, oidcCertBundles)
-	maps.Copy(authCertBundles, buildJWTRemoteTLSCABundles(g.AuthenticationFilters, g.ReferencedSecrets))
+	maps.Copy(authCertBundles, buildJWTRemoteTLSCABundles(gatewayAuthenticationFilters, g.ReferencedSecrets))
 
 	backendGroups := buildBackendGroups(append(httpServers, sslServers...))
 	tlsServers := buildTLSServers(gateway)
@@ -203,7 +207,7 @@ func BuildConfiguration(
 		),
 		BackendGroups:        backendGroups,
 		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway),
-		AuthSecrets:          buildAuthSecrets(g.AuthenticationFilters, g.ReferencedSecrets),
+		AuthSecrets:          buildAuthSecrets(gatewayAuthenticationFilters, g.ReferencedSecrets),
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
 		InferenceEnabled:     modFlags.InferenceEnabled,
@@ -987,6 +991,11 @@ func getCertRefBundleData(bundle secrets.CertificateBundle) []byte {
 	return data
 }
 
+// buildAuthSecrets builds the files holding basic auth users and JWT keys that are written to the data
+// plane.
+//
+// authenticationFilters must already be scoped to the Gateway being configured: callers should pass what
+// Gateway.GetReferencedAuthenticationFilters returns for that Gateway.
 func buildAuthSecrets(
 	authenticationFilters map[types.NamespacedName]*graph.AuthenticationFilter,
 	secretsMap map[types.NamespacedName]*secrets.Secret,
@@ -994,7 +1003,9 @@ func buildAuthSecrets(
 	authFileData := make(map[AuthFileID]AuthFileData, len(authenticationFilters))
 
 	for _, filter := range authenticationFilters {
-		if filter == nil || filter.Source == nil {
+		// An invalid filter cannot be used by any route, so no files are generated for it. This is checked
+		// here as well as when the filters are collected.
+		if filter == nil || filter.Source == nil || !filter.Valid {
 			continue
 		}
 
@@ -1090,6 +1101,13 @@ func buildAuthZConfigs(
 			authZConfigs = append(authZConfigs, cfg)
 		}
 	}
+
+	// Map iteration order is random; sort so the generated config, and so its hash, only changes when the
+	// filters do.
+	slices.SortFunc(authZConfigs, func(a, b *AuthZConfig) int {
+		return strings.Compare(a.FilterNsName, b.FilterNsName)
+	})
+
 	return authZConfigs
 }
 
@@ -2601,6 +2619,12 @@ func buildOIDCProviderFromAuthenticationFilters(
 		providers = append(providers, provider)
 	}
 
+	// Map iteration order is random; sort so the generated config, and so its hash, only changes when the
+	// filters do.
+	slices.SortFunc(providers, func(a, b OIDCProvider) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+
 	if len(certBundles) == 0 {
 		return providers, nil
 	}
@@ -2988,9 +3012,10 @@ func buildPolicies(gateway *graph.Gateway, graphPolicies []*graph.Policy) []poli
 	return finalPolicies
 }
 
-// buildGeoAccessPolicies collects all unique valid AccessPolicies from the gateway and all routes,
-// returning annotated deep-copies for geo block generation in the HTTP context.
-func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) []policies.Policy {
+// buildGeoAccessPolicies collects all unique valid AccessPolicies from the gateway and from the valid routes
+// attached to its valid listeners, returning annotated deep-copies for geo block generation in the HTTP
+// context. Only the routes whose locations are generated for this gateway contribute.
+func buildGeoAccessPolicies(gateway *graph.Gateway) []policies.Policy {
 	seen := make(map[types.NamespacedName]struct{})
 	var result []policies.Policy
 
@@ -3014,10 +3039,20 @@ func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*g
 		}
 	}
 
-	for _, route := range routes {
-		for _, p := range buildPolicies(gateway, route.Policies) {
-			if ap, ok := p.(*ngfAPIv1alpha1.AccessPolicy); ok {
-				annotate(ap)
+	for _, l := range gateway.Listeners {
+		if !l.Valid {
+			continue
+		}
+
+		for _, route := range l.Routes {
+			if !route.Valid {
+				continue
+			}
+
+			for _, p := range buildPolicies(gateway, route.Policies) {
+				if ap, ok := p.(*ngfAPIv1alpha1.AccessPolicy); ok {
+					annotate(ap)
+				}
 			}
 		}
 	}
@@ -3250,7 +3285,9 @@ func buildAuxiliarySecrets(
 
 	for _, secretFiles := range secretsMap {
 		for _, file := range secretFiles {
-			auxSecrets[file.Type] = file.Content
+			if file.Content != nil {
+				auxSecrets[file.Type] = file.Content
+			}
 		}
 	}
 

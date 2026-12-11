@@ -2198,6 +2198,7 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 			{
 				Kind:           kinds.Gateway,
 				NamespacedName: types.NamespacedName{Namespace: "gateway-ns", Name: "test-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 		Spec: L7RouteSpec{
@@ -2232,6 +2233,7 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 			{
 				Kind:           kinds.Gateway,
 				NamespacedName: types.NamespacedName{Namespace: "other-gateway-ns", Name: "other-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 		Spec: L7RouteSpec{
@@ -2266,6 +2268,7 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 			{
 				Kind:           kinds.Gateway,
 				NamespacedName: types.NamespacedName{Namespace: "gateway-ns", Name: "test-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 		Spec: L7RouteSpec{
@@ -2301,6 +2304,7 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 			{
 				Kind:           kinds.ListenerSet,
 				NamespacedName: listenerSetNsName,
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 		Spec: L7RouteSpec{
@@ -2323,7 +2327,57 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 		},
 	}
 
+	// Route that names this Gateway as a parent but was rejected by it, for example because a listener's
+	// allowedRoutes excludes the route's namespace. Its snippets must not reach this Gateway's data plane.
+	sfRejected := &SnippetsFilter{
+		Source: &ngfAPIv1alpha1.SnippetsFilter{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "app5",
+				Name:      "rejected-route-filter",
+			},
+		},
+		Valid: true,
+	}
+	routeRejectedByGateway := &L7Route{
+		Source: &v1.HTTPRoute{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "app5",
+				Name:      "rejected-route",
+			},
+		},
+		Valid: true,
+		ParentRefs: []ParentRef{
+			{
+				Kind:           kinds.Gateway,
+				NamespacedName: types.NamespacedName{Namespace: "gateway-ns", Name: "test-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: false},
+			},
+		},
+		Spec: L7RouteSpec{
+			Rules: []RouteRule{
+				{
+					Filters: RouteRuleFilters{
+						Valid: true,
+						Filters: []Filter{
+							{
+								FilterType: FilterExtensionRef,
+								ResolvedExtensionRef: &ExtensionRefFilter{
+									SnippetsFilter: sfRejected,
+									Valid:          true,
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
 	routes := map[RouteKey]*L7Route{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "app5", Name: "rejected-route"},
+			RouteType:      RouteTypeHTTP,
+		}: routeRejectedByGateway,
 		{
 			NamespacedName: types.NamespacedName{Namespace: "app1", Name: "attached-route"},
 			RouteType:      RouteTypeHTTP,
@@ -2347,6 +2401,7 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 		{Namespace: "app2", Name: "app2-logging"}:             sf2,
 		{Namespace: "app3", Name: "invalid-filter"}:           sf3Invalid,
 		{Namespace: "app4", Name: "listenerset-route-filter"}: sf4,
+		{Namespace: "app5", Name: "rejected-route-filter"}:    sfRejected,
 	}
 
 	g := NewWithT(t)
@@ -2357,6 +2412,7 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 	// and sf4 (valid filter from route attached via ListenerSet).
 	// sf2 is excluded (route not attached to this gateway).
 	// sf3Invalid is excluded (invalid filter).
+	// sfRejected is excluded (route rejected by this gateway).
 	expectedResult := map[types.NamespacedName]*SnippetsFilter{
 		{Namespace: "app1", Name: "app1-logging"}:             sf1,
 		{Namespace: "app4", Name: "listenerset-route-filter"}: sf4,
@@ -2371,6 +2427,262 @@ func TestGetReferencedSnippetsFilters(t *testing.T) {
 	// Test with routes but no snippets filters
 	emptyFilterResult := gw.GetReferencedSnippetsFilters(routes, map[types.NamespacedName]*SnippetsFilter{})
 	g.Expect(emptyFilterResult).To(BeEmpty())
+}
+
+func TestGetReferencedAuthenticationFilters(t *testing.T) {
+	t.Parallel()
+
+	listenerSetNsName := types.NamespacedName{Namespace: "gateway-ns", Name: "test-listenerset"}
+	gwNsName := types.NamespacedName{Namespace: "gateway-ns", Name: "test-gateway"}
+	otherGwNsName := types.NamespacedName{Namespace: "other-gateway-ns", Name: "other-gateway"}
+
+	gw := &Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: gwNsName.Namespace,
+				Name:      gwNsName.Name,
+			},
+		},
+		AttachedListenerSets: map[types.NamespacedName]*ListenerSet{
+			listenerSetNsName: {
+				Source: &v1.ListenerSet{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace: listenerSetNsName.Namespace,
+						Name:      listenerSetNsName.Name,
+					},
+				},
+				Valid: true,
+			},
+		},
+	}
+
+	filterNsName := types.NamespacedName{Namespace: "app", Name: "basic-auth"}
+
+	newFilter := func() *AuthenticationFilter {
+		return &AuthenticationFilter{
+			Source: &ngfAPIv1alpha1.AuthenticationFilter{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: filterNsName.Namespace,
+					Name:      filterNsName.Name,
+				},
+				Spec: ngfAPIv1alpha1.AuthenticationFilterSpec{
+					Type: ngfAPIv1alpha1.AuthTypeBasic,
+					Basic: &ngfAPIv1alpha1.BasicAuth{
+						SecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: "basic-auth-secret"},
+					},
+				},
+			},
+			Valid:      true,
+			Referenced: true,
+		}
+	}
+
+	accepted := &ParentRefAttachmentStatus{Attached: true}
+	gwParentRef := ParentRef{Kind: kinds.Gateway, NamespacedName: gwNsName, Attachment: accepted}
+	otherGwParentRef := ParentRef{Kind: kinds.Gateway, NamespacedName: otherGwNsName, Attachment: accepted}
+	listenerSetParentRef := ParentRef{Kind: kinds.ListenerSet, NamespacedName: listenerSetNsName, Attachment: accepted}
+	// The route names this Gateway as a parent, but the Gateway did not accept it, for example because a
+	// listener's allowedRoutes excludes the route's namespace.
+	notAcceptedGwParentRef := ParentRef{
+		Kind:           kinds.Gateway,
+		NamespacedName: gwNsName,
+		Attachment:     &ParentRefAttachmentStatus{Attached: false},
+	}
+	notAttemptedGwParentRef := ParentRef{Kind: kinds.Gateway, NamespacedName: gwNsName}
+
+	// newRoute returns a valid route in the filter's namespace whose single rule uses filter.
+	newRoute := func(routeType RouteType, filter *AuthenticationFilter, parentRefs ...ParentRef) *L7Route {
+		var source client.Object = &v1.HTTPRoute{
+			ObjectMeta: metav1.ObjectMeta{Namespace: filterNsName.Namespace, Name: "route"},
+		}
+		if routeType == RouteTypeGRPC {
+			source = &v1.GRPCRoute{
+				ObjectMeta: metav1.ObjectMeta{Namespace: filterNsName.Namespace, Name: "route"},
+			}
+		}
+
+		return &L7Route{
+			RouteType:  routeType,
+			Source:     source,
+			Valid:      true,
+			ParentRefs: parentRefs,
+			Spec: L7RouteSpec{
+				Rules: []RouteRule{
+					{
+						Filters: RouteRuleFilters{
+							Valid: true,
+							Filters: []Filter{
+								{
+									FilterType: FilterExtensionRef,
+									ResolvedExtensionRef: &ExtensionRefFilter{
+										AuthenticationFilter: filter,
+										Valid:                true,
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		modify   func(route *L7Route, filter *AuthenticationFilter, allFilters map[types.NamespacedName]*AuthenticationFilter)
+		route    func(filter *AuthenticationFilter) *L7Route
+		name     string
+		included bool
+	}{
+		{
+			name: "HTTPRoute attached to this gateway",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, gwParentRef)
+			},
+			included: true,
+		},
+		{
+			name: "GRPCRoute attached to this gateway",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeGRPC, f, gwParentRef)
+			},
+			included: true,
+		},
+		{
+			name: "route attached through a ListenerSet of this gateway",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, listenerSetParentRef)
+			},
+			included: true,
+		},
+		{
+			name: "route attached to another gateway",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, otherGwParentRef)
+			},
+		},
+		{
+			name: "route not accepted by this gateway",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, notAcceptedGwParentRef)
+			},
+		},
+		{
+			name: "route whose attachment to this gateway was not attempted",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, notAttemptedGwParentRef)
+			},
+		},
+		{
+			name: "route accepted by another gateway and not by this one",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, otherGwParentRef, notAcceptedGwParentRef)
+			},
+		},
+		{
+			name: "invalid route",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, gwParentRef)
+			},
+			modify: func(route *L7Route, _ *AuthenticationFilter, _ map[types.NamespacedName]*AuthenticationFilter) {
+				route.Valid = false
+			},
+		},
+		{
+			name: "rule with invalid filters",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, gwParentRef)
+			},
+			modify: func(route *L7Route, _ *AuthenticationFilter, _ map[types.NamespacedName]*AuthenticationFilter) {
+				route.Spec.Rules[0].Filters.Valid = false
+			},
+		},
+		{
+			name: "invalid filter",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, gwParentRef)
+			},
+			modify: func(_ *L7Route, filter *AuthenticationFilter, _ map[types.NamespacedName]*AuthenticationFilter) {
+				filter.Valid = false
+			},
+		},
+		{
+			name: "filter no longer in the cluster",
+			route: func(f *AuthenticationFilter) *L7Route {
+				return newRoute(RouteTypeHTTP, f, gwParentRef)
+			},
+			modify: func(_ *L7Route, _ *AuthenticationFilter, allFilters map[types.NamespacedName]*AuthenticationFilter) {
+				delete(allFilters, filterNsName)
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			filter := newFilter()
+			allFilters := map[types.NamespacedName]*AuthenticationFilter{filterNsName: filter}
+			route := test.route(filter)
+			if test.modify != nil {
+				test.modify(route, filter, allFilters)
+			}
+
+			routes := map[RouteKey]*L7Route{
+				{NamespacedName: client.ObjectKeyFromObject(route.Source), RouteType: route.RouteType}: route,
+			}
+
+			result := gw.GetReferencedAuthenticationFilters(routes, allFilters)
+
+			if test.included {
+				g.Expect(result).To(Equal(map[types.NamespacedName]*AuthenticationFilter{filterNsName: filter}))
+			} else {
+				g.Expect(result).To(BeEmpty())
+			}
+		})
+	}
+
+	t.Run("filters are collected per route", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		// Two routes in the same namespace, each using its own filter, attached to different gateways.
+		attachedFilter := newFilter()
+		otherFilter := newFilter()
+		otherFilter.Source.Name = "other-basic-auth"
+		otherFilterNsName := client.ObjectKeyFromObject(otherFilter.Source)
+
+		attachedRoute := newRoute(RouteTypeHTTP, attachedFilter, gwParentRef)
+		otherRoute := newRoute(RouteTypeHTTP, otherFilter, otherGwParentRef)
+		otherRoute.Source.SetName("other-route")
+
+		routes := map[RouteKey]*L7Route{
+			{NamespacedName: client.ObjectKeyFromObject(attachedRoute.Source), RouteType: RouteTypeHTTP}: attachedRoute,
+			{NamespacedName: client.ObjectKeyFromObject(otherRoute.Source), RouteType: RouteTypeHTTP}:    otherRoute,
+		}
+		allFilters := map[types.NamespacedName]*AuthenticationFilter{
+			filterNsName:      attachedFilter,
+			otherFilterNsName: otherFilter,
+		}
+
+		result := gw.GetReferencedAuthenticationFilters(routes, allFilters)
+		g.Expect(result).To(Equal(map[types.NamespacedName]*AuthenticationFilter{filterNsName: attachedFilter}))
+	})
+
+	t.Run("no routes or no filters", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		filter := newFilter()
+		allFilters := map[types.NamespacedName]*AuthenticationFilter{filterNsName: filter}
+		route := newRoute(RouteTypeHTTP, filter, gwParentRef)
+		routes := map[RouteKey]*L7Route{
+			{NamespacedName: client.ObjectKeyFromObject(route.Source), RouteType: RouteTypeHTTP}: route,
+		}
+
+		g.Expect(gw.GetReferencedAuthenticationFilters(map[RouteKey]*L7Route{}, allFilters)).To(BeEmpty())
+		g.Expect(gw.GetReferencedAuthenticationFilters(routes, nil)).To(BeEmpty())
+	})
 }
 
 func TestGetReferencedRateLimitPolicies(t *testing.T) {
@@ -2547,6 +2859,7 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 			{
 				Kind:           kinds.Gateway,
 				NamespacedName: types.NamespacedName{Namespace: "gateway-ns", Name: "test-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 	}
@@ -2563,6 +2876,7 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 			{
 				Kind:           kinds.Gateway,
 				NamespacedName: types.NamespacedName{Namespace: "gateway-ns", Name: "test-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 	}
@@ -2579,6 +2893,7 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 			{
 				Kind:           kinds.Gateway,
 				NamespacedName: types.NamespacedName{Namespace: "secondary-gateway-ns", Name: "secondary-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 	}
@@ -2596,6 +2911,7 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 			{
 				Kind:           kinds.ListenerSet,
 				NamespacedName: listenerSetNsName,
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
 			},
 		},
 	}
