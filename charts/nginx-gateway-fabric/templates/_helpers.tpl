@@ -257,6 +257,7 @@ Create namespaced RBAC rules.
   - clientsettingspolicies
   - observabilitypolicies
   - upstreamsettingspolicies
+  - l4upstreamsettingspolicies
   - authenticationfilters
   - proxysettingspolicies
   - accesspolicies
@@ -284,6 +285,7 @@ Create namespaced RBAC rules.
   - clientsettingspolicies/status
   - observabilitypolicies/status
   - upstreamsettingspolicies/status
+  - l4upstreamsettingspolicies/status
   - authenticationfilters/status
   - proxysettingspolicies/status
   - accesspolicies/status

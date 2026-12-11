@@ -30,6 +30,18 @@ func (p *ClientSettingsPolicy) SetPolicyStatus(status gatewayv1.PolicyStatus) {
 	p.Status = status
 }
 
+func (p *L4UpstreamSettingsPolicy) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
+	return p.Spec.TargetRefs
+}
+
+func (p *L4UpstreamSettingsPolicy) GetPolicyStatus() gatewayv1.PolicyStatus {
+	return p.Status
+}
+
+func (p *L4UpstreamSettingsPolicy) SetPolicyStatus(status gatewayv1.PolicyStatus) {
+	p.Status = status
+}
+
 func (p *PayloadProcessor) GetTargetRefs() []gatewayv1.LocalPolicyTargetReference {
 	return []gatewayv1.LocalPolicyTargetReference{p.Spec.TargetRef}
 }

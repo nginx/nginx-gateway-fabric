@@ -189,6 +189,7 @@ rules:
   - observabilitypolicies
   - proxysettingspolicies
   - upstreamsettingspolicies
+  - l4upstreamsettingspolicies
   - accesspolicies
   - ratelimitpolicies
   - snippetsfilters
@@ -212,6 +213,7 @@ rules:
   - observabilitypolicies/status
   - proxysettingspolicies/status
   - upstreamsettingspolicies/status
+  - l4upstreamsettingspolicies/status
   - accesspolicies/status
   - ratelimitpolicies/status
   - snippetsfilters/status
