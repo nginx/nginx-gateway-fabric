@@ -99,7 +99,7 @@ on:
           Binfmt version to use for multi-arch builds.
         required: false
         type: string
-        default: 'qemu-v9.2.0' # renovate: datasource=docker depName=tonistiigi/binfmt
+        default: 'qemu-v10.2.3' # renovate: datasource=docker depName=tonistiigi/binfmt
       staging:
         description: |
           Build for release prep: push to the staging registry and install
