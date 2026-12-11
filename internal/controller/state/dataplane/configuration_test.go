@@ -46,7 +46,6 @@ const (
 )
 
 var (
-
 	// backends.
 	validBackendRef = getNormalBackendRef()
 
@@ -13191,6 +13190,356 @@ func TestAddClientSettingsToTLSServersSkipsNilSSL(t *testing.T) {
 	addClientSettingsToTLSServers(servers, clientSettingsMap)
 
 	g.Expect(servers[0].SSL).To(BeNil())
+}
+
+func TestBuildCacheConfig(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		cache    *ngfAPIv1alpha2.Cache
+		expected *CacheConfig
+		name     string
+	}{
+		{
+			name:     "nil cache",
+			cache:    nil,
+			expected: nil,
+		},
+		{
+			name:  "empty cache",
+			cache: &ngfAPIv1alpha2.Cache{},
+			expected: &CacheConfig{
+				ZoneName: "nginx_gateway_cache_default",
+				Path:     "/var/cache/nginx/nginx_gateway_cache_default",
+				MaxSize:  "256m",
+				Inactive: "10m",
+				ZoneSize: "10m",
+			},
+		},
+		{
+			name: "cache with all settings",
+			cache: &ngfAPIv1alpha2.Cache{
+				MaxSize:  helpers.GetPointer[ngfAPIv1alpha1.Size]("1g"),
+				Inactive: helpers.GetPointer[ngfAPIv1alpha1.Duration]("60m"),
+				Levels:   helpers.GetPointer("1:2"),
+				ZoneSize: helpers.GetPointer[ngfAPIv1alpha1.Size]("10m"),
+				MinFree:  helpers.GetPointer[ngfAPIv1alpha1.Size]("100m"),
+				Manager: &ngfAPIv1alpha2.CacheManager{
+					Files:     helpers.GetPointer(int32(100)),
+					Sleep:     helpers.GetPointer[ngfAPIv1alpha1.Duration]("50ms"),
+					Threshold: helpers.GetPointer[ngfAPIv1alpha1.Duration]("200ms"),
+				},
+			},
+			expected: &CacheConfig{
+				ZoneName: "nginx_gateway_cache_1_2",
+				Path:     "/var/cache/nginx/nginx_gateway_cache_1_2",
+				MaxSize:  "1g",
+				Inactive: "60m",
+				Levels:   "1:2",
+				ZoneSize: "10m",
+				MinFree:  "100m",
+				Manager: CacheManager{
+					Files:     100,
+					Sleep:     "50ms",
+					Threshold: "200ms",
+				},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(buildCacheConfig(test.cache)).To(Equal(test.expected))
+		})
+	}
+}
+
+func TestDefaultCacheConfig(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	g.Expect(defaultCacheConfig()).To(Equal(&CacheConfig{
+		ZoneName: "nginx_gateway_cache_default",
+		Path:     "/var/cache/nginx/nginx_gateway_cache_default",
+		MaxSize:  "256m",
+		Inactive: "10m",
+		ZoneSize: "10m",
+	}))
+}
+
+func TestCachingEnabledInPolicies(t *testing.T) {
+	t.Parallel()
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+		},
+	}
+
+	cachingPolicy := func(name string, enable *bool) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+					Caching: &ngfAPIv1alpha1.ProxyCache{Enable: enable},
+				},
+			},
+		}
+	}
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGwNsName := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+
+	routeForGateway := func(
+		gw types.NamespacedName,
+		valid, attached bool,
+		pols ...*graph.Policy,
+	) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "test", Name: "route"}}: {
+				Valid: valid,
+				ParentRefs: []graph.ParentRef{
+					{
+						GatewayNsName: gw,
+						Attachment:    &graph.ParentRefAttachmentStatus{Attached: attached},
+					},
+				},
+				Policies: pols,
+			},
+		}
+	}
+
+	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+		return routeForGateway(gwNsName, true, true, pols...)
+	}
+
+	tests := []struct {
+		gateway  *graph.Gateway
+		routes   map[graph.RouteKey]*graph.L7Route
+		name     string
+		expected bool
+	}{
+		{
+			name:     "no policies",
+			gateway:  gateway,
+			routes:   nil,
+			expected: false,
+		},
+		{
+			name: "gateway policy enables caching",
+			gateway: &graph.Gateway{
+				Source:   gateway.Source,
+				Policies: []*graph.Policy{cachingPolicy("gw", helpers.GetPointer(true))},
+			},
+			routes:   nil,
+			expected: true,
+		},
+		{
+			name:     "route policy enables caching",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", helpers.GetPointer(true))),
+			expected: true,
+		},
+		{
+			name:     "route policy caching explicitly disabled",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", helpers.GetPointer(false))),
+			expected: false,
+		},
+		{
+			name:     "route policy caching enable unset",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", nil)),
+			expected: false,
+		},
+		{
+			name:    "route on another gateway enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				otherGwNsName, true, true, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+		{
+			name:    "invalid route enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				gwNsName, false, true, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+		{
+			name:    "unattached route enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				gwNsName, true, false, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(cachingEnabledInPolicies(test.gateway, test.routes)).To(Equal(test.expected))
+		})
+	}
+}
+
+func TestBuildDefaultCacheKey(t *testing.T) {
+	t.Parallel()
+
+	gwSource := &v1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+	}
+
+	cachingPolicy := func(name string, caching *ngfAPIv1alpha1.ProxyCache) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec:       ngfAPIv1alpha1.ProxySettingsPolicySpec{Caching: caching},
+			},
+		}
+	}
+
+	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "test", Name: "route"}}: {
+				Valid: true,
+				ParentRefs: []graph.ParentRef{
+					{
+						GatewayNsName: client.ObjectKeyFromObject(gwSource),
+						Attachment:    &graph.ParentRefAttachmentStatus{Attached: true},
+					},
+				},
+				Policies: pols,
+			},
+		}
+	}
+
+	enable := &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)}
+	key := &ngfAPIv1alpha1.ProxyCache{Key: helpers.GetPointer("$host$uri")}
+
+	tests := []struct {
+		gateway  *graph.Gateway
+		routes   map[graph.RouteKey]*graph.L7Route
+		name     string
+		expected string
+	}{
+		{
+			name:     "caching not enabled",
+			gateway:  &graph.Gateway{Source: gwSource},
+			expected: "",
+		},
+		{
+			name:     "route policy enables caching",
+			gateway:  &graph.Gateway{Source: gwSource},
+			routes:   routeWithPolicies(cachingPolicy("route", enable)),
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name:     "route policy sets a key",
+			gateway:  &graph.Gateway{Source: gwSource},
+			routes:   routeWithPolicies(cachingPolicy("route-enable", enable), cachingPolicy("route-key", key)),
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name: "gateway policy enables caching",
+			gateway: &graph.Gateway{
+				Source:   gwSource,
+				Policies: []*graph.Policy{cachingPolicy("gw", enable)},
+			},
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name: "gateway policy sets a key",
+			gateway: &graph.Gateway{
+				Source:   gwSource,
+				Policies: []*graph.Policy{cachingPolicy("gw-key", key)},
+			},
+			routes:   routeWithPolicies(cachingPolicy("route", enable)),
+			expected: "",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(buildDefaultCacheKey(
+				test.gateway,
+				cachingEnabledInPolicies(test.gateway, test.routes),
+			)).To(Equal(test.expected))
+		})
+	}
+}
+
+func TestBuildCachePurgeShadowPolicies(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGwNsName := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: gwNsName.Namespace, Name: gwNsName.Name},
+		},
+	}
+
+	purgePolicy := func(name string) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+					Caching: &ngfAPIv1alpha1.ProxyCache{CachePurgeAllow: []string{"10.0.0.0/8"}},
+				},
+			},
+		}
+	}
+
+	route := func(gw types.NamespacedName, valid, attached bool, pol *graph.Policy) *graph.L7Route {
+		return &graph.L7Route{
+			Valid: valid,
+			ParentRefs: []graph.ParentRef{
+				{
+					GatewayNsName: gw,
+					Attachment:    &graph.ParentRefAttachmentStatus{Attached: attached},
+				},
+			},
+			Policies: []*graph.Policy{pol},
+		}
+	}
+
+	routes := map[graph.RouteKey]*graph.L7Route{
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "attached"}}: route(
+			gwNsName, true, true, purgePolicy("attached"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "other-gw"}}: route(
+			otherGwNsName, true, true, purgePolicy("other-gw"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "invalid"}}: route(
+			gwNsName, false, true, purgePolicy("invalid"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "unattached"}}: route(
+			gwNsName, true, false, purgePolicy("unattached"),
+		),
+	}
+
+	g := NewWithT(t)
+
+	result := buildCachePurgeShadowPolicies(gateway, routes)
+	g.Expect(result).To(HaveLen(1))
+	g.Expect(result[0].GetName()).To(Equal("attached"))
+	g.Expect(result[0].GetAnnotations()).To(HaveKeyWithValue(InternalPSPAnnotationKey, InternalPSPAnnotationValue))
 }
 
 func TestBuildCompressionConfig(t *testing.T) {
