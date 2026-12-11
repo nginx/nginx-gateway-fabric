@@ -14920,6 +14920,16 @@ func TestAccessLogUsesExtAuthBody(t *testing.T) {
 			logging: Logging{AccessLog: &AccessLog{Format: "$status user=$ext_auth_body_header_x_user"}},
 			exp:     true,
 		},
+		{
+			name:    "format with braced module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status user=${ext_auth_body_header_x_user}"}},
+			exp:     true,
+		},
+		{
+			name:    "module variable name as literal text",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status ext_auth_body_header_x_user"}},
+			exp:     false,
+		},
 	}
 
 	for _, test := range tests {

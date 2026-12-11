@@ -29,7 +29,7 @@ spec:
           - X-Auth-User
           - X-Auth-Groups
         forwardBody:
-          maxSize: 1048576
+          maxSize: 2097152
     backendRefs:
     - name: ext-auth-backend
       port: 80
