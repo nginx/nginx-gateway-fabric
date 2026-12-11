@@ -19,6 +19,7 @@ func TestDeploymentContextCollector(t *testing.T) {
 	t.Parallel()
 
 	t.Run("collects the deployment context", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		clusterID := "test-uid"
 		kubeNamespace := &v1.Namespace{
@@ -49,6 +50,7 @@ func TestDeploymentContextCollector(t *testing.T) {
 	})
 
 	t.Run("returns an error and default deployment context if cluster info isn't found", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		collector := licensing.NewDeploymentContextCollector(licensing.DeploymentContextCollectorConfig{
 			K8sClientReader: fake.NewFakeClient(),
