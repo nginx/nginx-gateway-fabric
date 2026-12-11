@@ -93,13 +93,13 @@ on:
           BuildKit version to use for Docker builds.
         required: false
         type: string
-        default: 'v0.32.2' # renovate: datasource=docker depName=moby/buildkit
+        default: 'v0.35.1' # renovate: datasource=docker depName=moby/buildkit
       binfmt_version:
         description: |
           Binfmt version to use for multi-arch builds.
         required: false
         type: string
-        default: 'qemu-v9.2.0' # renovate: datasource=docker depName=tonistiigi/binfmt
+        default: 'qemu-v9.2.2' # renovate: datasource=docker depName=tonistiigi/binfmt
       staging:
         description: |
           Build for release prep: push to the staging registry and install

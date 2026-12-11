@@ -139,7 +139,7 @@ jobs:
         id: vars
         run: |
           K8S_KIND_VERSION=v1.37.0 # renovate: datasource=docker depName=kindest/node
-          BUILDKIT_VERSION=v0.32.2 # renovate: datasource=docker depName=moby/buildkit
+          BUILDKIT_VERSION=v0.35.1 # renovate: datasource=docker depName=moby/buildkit
           echo "go_path=$(go env GOPATH)" >> $GITHUB_OUTPUT
           echo "min_k8s_version=v1.32.11" >> $GITHUB_OUTPUT
           echo "k8s_latest=${K8S_KIND_VERSION}" >> $GITHUB_OUTPUT

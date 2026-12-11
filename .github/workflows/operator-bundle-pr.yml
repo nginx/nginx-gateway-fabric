@@ -49,7 +49,7 @@ jobs:
       - name: Install operator-sdk
         run: |
           # renovate: datasource=github-tags depName=operator-framework/operator-sdk
-          OPERATOR_SDK_VERSION="v1.42.0"
+          OPERATOR_SDK_VERSION="v1.42.3"
 
           # Remove any existing installation
           sudo rm -f /usr/local/bin/operator-sdk
