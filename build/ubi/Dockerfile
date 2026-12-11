@@ -1,19 +1,29 @@
 # syntax=docker/dockerfile:1.29
-FROM golang:1.27 AS builder
+ARG DOCKER_REGISTRY=docker.io
+
+FROM ${DOCKER_REGISTRY}/library/golang:1.27 AS builder
 
 WORKDIR /go/src/github.com/nginx/nginx-gateway-fabric
 
 COPY go.mod go.sum /go/src/github.com/nginx/nginx-gateway-fabric/
-RUN go mod download
+RUN --mount=type=secret,id=goproxy,env=GOPROXY go mod download
 
 COPY . /go/src/github.com/nginx/nginx-gateway-fabric
 RUN make build
 
-FROM golang:1.27 AS ca-certs-provider
+FROM ${DOCKER_REGISTRY}/library/golang:1.27 AS ca-certs-provider
 
-FROM registry.access.redhat.com/ubi10/ubi-minimal:10.3-1794499233@sha256:fb2f7f857cc60d88e3fad19da505083a682ca4569d7b55a61f64aaa43641f741 AS ngf-ubi-minimal
+FROM ${DOCKER_REGISTRY}/redhat/ubi10-minimal:10.3-1794499233@sha256:fb2f7f857cc60d88e3fad19da505083a682ca4569d7b55a61f64aaa43641f741 AS ngf-ubi-minimal
 
-RUN microdnf -y update glib2 openssl-libs krb5-libs rpm rpm-libs && microdnf clean all
+ARG F5_REPO_HOST
+ARG F5_UBI_REPO
+
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && microdnf -y update glib2 openssl-libs krb5-libs rpm rpm-libs && microdnf clean all \
+    && /tmp/f5-repo.sh restore
 
 # CA certs are needed for telemetry report so that NGF can verify the server's certificate.
 COPY --from=ca-certs-provider --link /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

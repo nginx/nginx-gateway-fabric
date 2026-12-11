@@ -185,12 +185,40 @@ var _ = Describe("NginxProxy ZoneSize auto-sizing", Ordered, Label("functional",
 
 	When("the coffee Deployment's endpoint count increases", Ordered, func() {
 		BeforeAll(func() {
-			Expect(resourceManager.ScaleDeployment(namespace, "coffee", 100)).To(Succeed())
+			// Enough endpoints to overflow the 64k cold-start zone but still fit in 128k.
+			// Measured with `nginx -t`: OSS fits 63 endpoints in 64k and 143 in 128k; Plus fits about
+			// 18 and 45. Keep the count small: the CI node caps at 110 pods and the pods of other
+			// parallel specs share it.
+			replicas := int32(80)
+			if *plusEnabled {
+				replicas = 30
+			}
+			Expect(resourceManager.ScaleDeployment(namespace, "coffee", replicas)).To(Succeed())
 
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			defer cancel()
+			// Wait for the new endpoints to be Ready. A namespace-wide "all pods ready" check returns
+			// immediately if it polls before the ReplicaSet has created the new pods.
+			// Expected pods: coffee replicas + tea + the nginx gateway pod.
+			expectedReady := int(replicas) + 2
+			Eventually(func() (int, error) {
+				var pods core.PodList
+				if err := resourceManager.List(context.Background(), &pods, client.InNamespace(namespace)); err != nil {
+					return 0, err
+				}
 
-			Expect(resourceManager.WaitForPodsToBeReady(ctx, namespace)).To(Succeed())
+				ready := 0
+				for _, pod := range pods.Items {
+					for _, cond := range pod.Status.Conditions {
+						if cond.Type == core.PodReady && cond.Status == core.ConditionTrue {
+							ready++
+						}
+					}
+				}
+
+				return ready, nil
+			}).
+				WithTimeout(5 * time.Minute).
+				WithPolling(time.Second).
+				Should(BeNumerically(">=", expectedReady))
 		})
 
 		It("should automatically grow the coffee upstream zone size to 128k", func() {

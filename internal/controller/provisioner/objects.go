@@ -50,7 +50,11 @@ const (
 	defaultNginxErrorLogLevel        = "info"
 	nginxIncludesConfigMapNameSuffix = "includes-bootstrap"
 	nginxAgentConfigMapNameSuffix    = "agent-config"
-	metricsServiceName               = "metrics"
+	// NginxMgmtBootstrapSecretNameSuffix is the fixed suffix for the provisioner-managed
+	// mgmt-bootstrap Secret. Exported so the CLI validation layer can reject any user-provided
+	// Plus Secret name equal to this value, preventing suffix collision in assignNamedSecret.
+	NginxMgmtBootstrapSecretNameSuffix = "nginx-plus-mgmt-bootstrap" //nolint:gosec // not credentials
+	metricsServiceName                 = "metrics"
 	// metricsServiceLabel marks the metrics Service, so the ServiceMonitor never selects the traffic Service.
 	metricsServiceLabel = "gateway.nginx.org/metrics-service"
 	// trafficServiceLabel marks the traffic Service, so an IngressLink never selects the metrics Service.
@@ -83,6 +87,9 @@ const (
 	// mounted (read-only) in the init container, so their contents can be copied into the writable
 	// nginx-secrets volume under mgmt-prefixed filenames before the agent starts managing them.
 	usageCertsSourceMountPath = "/etc/nginx/certs-bootstrap-source"
+
+	// mgmtBootstrapMountPath is where the mgmt-bootstrap Secret is mounted read-only in the init container.
+	mgmtBootstrapMountPath = "/etc/nginx/mgmt-bootstrap-source"
 )
 
 // portProtoEntry represents a unique port and protocol combination.
@@ -109,6 +116,7 @@ type resourceNames struct {
 	ca                     string
 	clientSSL              string
 	dataplaneKey           string
+	mgmtBootstrap          string
 }
 
 // buildNginxResourceObjects builds all the NGINX resource objects for a given Gateway and EffectiveNginxProxy.
@@ -405,6 +413,7 @@ func (p *NginxProvisioner) buildResourceNames(resourceName string) resourceNames
 		if p.cfg.PlusUsageConfig.ClientSSLSecretName != "" {
 			names.clientSSL = controller.CreateNginxResourceName(resourceName, p.cfg.PlusUsageConfig.ClientSSLSecretName)
 		}
+		names.mgmtBootstrap = controller.CreateNginxResourceName(resourceName, NginxMgmtBootstrapSecretNameSuffix)
 	}
 
 	if p.cfg.NginxOneConsoleTelemetryConfig.DataplaneKeySecretName != "" {
@@ -805,6 +814,12 @@ func (p *NginxProvisioner) buildNginxSecrets(
 		secretsList = append(secretsList, newSecret)
 	}
 
+	if names.mgmtBootstrap != "" {
+		mgmtSecret, mgmtErrs := p.buildMgmtBootstrapSecret(objectMeta, names, gateway)
+		errs = append(errs, mgmtErrs...)
+		secretsList = append(secretsList, mgmtSecret)
+	}
+
 	return secretsList, errors.Join(errs...)
 }
 
@@ -840,9 +855,23 @@ func (p *NginxProvisioner) getAndUpdateSecret(
 		return nil, fmt.Errorf("error getting secret: %w", err)
 	}
 
+	// The cache transform retains non-allow-listed keys with emptied values to support mounted-file
+	// resolution. Drop any empty-valued keys here so they are not propagated into the provisioned
+	// data plane Secret.
+	var data map[string][]byte
+	if secret.Data != nil {
+		data = make(map[string][]byte, len(secret.Data))
+		for k, v := range secret.Data {
+			if len(v) == 0 {
+				continue
+			}
+			data[k] = v
+		}
+	}
+
 	newSecret := &corev1.Secret{
 		ObjectMeta: newObjectMeta,
-		Data:       secret.Data,
+		Data:       data,
 		Type:       secretType,
 	}
 
@@ -857,13 +886,7 @@ func (p *NginxProvisioner) buildNginxConfigMaps(
 ) ([]client.Object, []error) {
 	var errs []error
 
-	bootstrapCM := p.buildBootstrapConfigMap(
-		objectMeta,
-		nProxyCfg,
-		names.nginxIncludesConfigMap,
-		names.ca != "",
-		names.clientSSL != "",
-	)
+	bootstrapCM := p.buildBootstrapConfigMap(objectMeta, nProxyCfg, names.nginxIncludesConfigMap)
 	if err := p.setOwnerReference(bootstrapCM, gateway); err != nil {
 		errs = append(errs, fmt.Errorf("failed to set owner reference on ConfigMap %s: %w", bootstrapCM.GetName(), err))
 	}
@@ -876,12 +899,85 @@ func (p *NginxProvisioner) buildNginxConfigMaps(
 	return []client.Object{bootstrapCM, agentCM}, errs
 }
 
+// buildMgmtBootstrapSecret renders the mgmt {} block directly into a Secret.
+func (p *NginxProvisioner) buildMgmtBootstrapSecret(
+	objectMeta metav1.ObjectMeta,
+	names resourceNames,
+	gateway *gatewayv1.Gateway,
+) (*corev1.Secret, []error) {
+	var errs []error
+
+	var proxyUsername, proxyPassword string
+	if p.cfg.PlusUsageConfig.ProxyCredentialsSecretName != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		proxyCredsSecret := &corev1.Secret{}
+		nsName := types.NamespacedName{
+			Namespace: p.cfg.GatewayPodConfig.Namespace,
+			Name:      p.cfg.PlusUsageConfig.ProxyCredentialsSecretName,
+		}
+		if err := p.k8sClient.Get(ctx, nsName, proxyCredsSecret); err != nil {
+			errs = append(errs, fmt.Errorf("failed to get proxy credentials secret %q: %w", nsName, err))
+			p.cfg.EventRecorder.Eventf(
+				gateway,
+				nil,
+				corev1.EventTypeWarning,
+				"ProxyCredentialsSecretNotFound",
+				"GetSecret",
+				"Failed to get proxy credentials secret %s: %v",
+				nsName,
+				err,
+			)
+		} else {
+			proxyUsername = helpers.NginxQuoteValue(string(proxyCredsSecret.Data[secrets.ProxyUsernameKey]))
+			proxyPassword = helpers.NginxQuoteValue(string(proxyCredsSecret.Data[secrets.ProxyPasswordKey]))
+		}
+	}
+
+	mgmtFields := map[string]any{
+		"UsageEndpoint": p.cfg.PlusUsageConfig.Endpoint,
+		"SkipVerify":    p.cfg.PlusUsageConfig.SkipVerify,
+		"ProxyHost":     p.cfg.PlusUsageConfig.ProxyHost,
+		"ProxyUsername": proxyUsername,
+		"ProxyPassword": proxyPassword,
+	}
+	if names.ca != "" {
+		mgmtFields["UsageCAFile"] = nginxconfig.MgmtCAFile
+	}
+	if names.clientSSL != "" {
+		mgmtFields["UsageClientSSLCertFile"] = nginxconfig.MgmtClientSSLCertFile
+		mgmtFields["UsageClientSSLKeyFile"] = nginxconfig.MgmtClientSSLKeyFile
+	}
+
+	mgmtSecretLabels := objectMeta.Labels
+	if p.cfg.SecretSelector != nil {
+		mgmtSecretLabels = p.copiedSecretLabels(objectMeta.Labels)
+	}
+
+	mgmtSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        names.mgmtBootstrap,
+			Namespace:   objectMeta.Namespace,
+			Labels:      mgmtSecretLabels,
+			Annotations: objectMeta.Annotations,
+		},
+		Data: map[string][]byte{
+			configmaps.MgmtConfKey: helpers.MustExecuteTemplate(mgmtTemplate, mgmtFields),
+		},
+		Type: corev1.SecretTypeOpaque,
+	}
+	if err := p.setOwnerReference(mgmtSecret, gateway); err != nil {
+		errs = append(errs, fmt.Errorf("failed to set owner reference on Secret %s: %w", mgmtSecret.GetName(), err))
+	}
+
+	return mgmtSecret, errs
+}
+
 func (p *NginxProvisioner) buildBootstrapConfigMap(
 	objectMeta metav1.ObjectMeta,
 	nProxyCfg *graph.EffectiveNginxProxy,
 	name string,
-	caSecret bool,
-	clientSSLSecret bool,
 ) *corev1.ConfigMap {
 	logLevel := defaultNginxErrorLogLevel
 	if nProxyCfg != nil && nProxyCfg.Logging != nil && nProxyCfg.Logging.ErrorLevel != nil {
@@ -931,21 +1027,6 @@ func (p *NginxProvisioner) buildBootstrapConfigMap(
 		},
 	}
 
-	if p.cfg.Plus {
-		mgmtFields := map[string]any{
-			"UsageEndpoint": p.cfg.PlusUsageConfig.Endpoint,
-			"SkipVerify":    p.cfg.PlusUsageConfig.SkipVerify,
-		}
-		if caSecret {
-			mgmtFields["UsageCAFile"] = nginxconfig.MgmtCAFile
-		}
-		if clientSSLSecret {
-			mgmtFields["UsageClientSSLCertFile"] = nginxconfig.MgmtClientSSLCertFile
-			mgmtFields["UsageClientSSLKeyFile"] = nginxconfig.MgmtClientSSLKeyFile
-		}
-		cm.Data[configmaps.MgmtConfKey] = string(helpers.MustExecuteTemplate(mgmtTemplate, mgmtFields))
-	}
-
 	return cm
 }
 
@@ -973,13 +1054,14 @@ func (p *NginxProvisioner) buildAgentConfigMap(
 	agentLabels[nginxTypes.AgentOwnerTypeLabel] = depType
 
 	agentFields := map[string]any{
-		"Plus":            p.cfg.Plus,
-		"ServiceName":     p.cfg.GatewayPodConfig.ServiceName,
-		"Namespace":       p.cfg.GatewayPodConfig.Namespace,
-		"ServerTLSDomain": p.cfg.ServerTLSDomain,
-		"EnableMetrics":   enableMetrics,
-		"MetricsPort":     metricsPort,
-		"AgentLabels":     agentLabels,
+		"Plus":               p.cfg.Plus,
+		"ServiceName":        p.cfg.GatewayPodConfig.ServiceName,
+		"Namespace":          p.cfg.GatewayPodConfig.Namespace,
+		"ServerTLSDomain":    p.cfg.ServerTLSDomain,
+		"EnableMetrics":      enableMetrics,
+		"MetricsPort":        metricsPort,
+		"AgentLabels":        agentLabels,
+		"AllowedDirectories": AllowedDirectories,
 	}
 
 	if nProxyCfg != nil {
@@ -1523,39 +1605,71 @@ func applyPatches(obj client.Object, patches []ngfAPIv1alpha2.Patch) error {
 			patchType = *patch.Type
 		}
 
-		patchData := patch.Value.Raw
-		var patchedData []byte
-
-		switch patchType {
-		case ngfAPIv1alpha2.PatchTypeStrategicMerge:
-			patchedData, err = strategicpatch.StrategicMergePatch(objData, patchData, obj)
-			if err != nil {
-				return fmt.Errorf("failed to apply %s patch %d: %w", patchType, i, err)
-			}
-		case ngfAPIv1alpha2.PatchTypeMerge:
-			patchedData, err = jsonpatch.MergePatch(objData, patchData)
-			if err != nil {
-				return fmt.Errorf("failed to apply %s patch %d: %w", patchType, i, err)
-			}
-		case ngfAPIv1alpha2.PatchTypeJSONPatch:
-			jsonPatch, err := jsonpatch.DecodePatch(patchData)
-			if err != nil {
-				return fmt.Errorf("failed to decode json patch %d: %w", i, err)
-			}
-			patchedData, err = jsonPatch.Apply(objData)
-			if err != nil {
-				return fmt.Errorf("failed to apply %s patch %d: %w", patchType, i, err)
-			}
-		default:
-			return fmt.Errorf("unsupported patch type: %s", patchType)
+		patchedData, applyErr := applyPatch(obj, objData, patch.Value.Raw, patchType, i)
+		if applyErr != nil {
+			return applyErr
 		}
 
 		objData = patchedData
 	}
 
-	// Unmarshal back to object
+	if err := validatePatchedIdentity(obj, objData); err != nil {
+		return err
+	}
+
 	if err := json.Unmarshal(objData, obj); err != nil {
 		return fmt.Errorf("failed to unmarshal patched object: %w", err)
+	}
+
+	return nil
+}
+
+// applyPatch applies a single patch of the given type to the JSON of an object and returns the patched JSON.
+func applyPatch(
+	obj client.Object,
+	objData, patchData []byte,
+	patchType ngfAPIv1alpha2.PatchType,
+	index int,
+) ([]byte, error) {
+	switch patchType {
+	case ngfAPIv1alpha2.PatchTypeStrategicMerge:
+		patchedData, err := strategicpatch.StrategicMergePatch(objData, patchData, obj)
+		if err != nil {
+			return nil, fmt.Errorf("failed to apply %s patch %d: %w", patchType, index, err)
+		}
+		return patchedData, nil
+	case ngfAPIv1alpha2.PatchTypeMerge:
+		patchedData, err := jsonpatch.MergePatch(objData, patchData)
+		if err != nil {
+			return nil, fmt.Errorf("failed to apply %s patch %d: %w", patchType, index, err)
+		}
+		return patchedData, nil
+	case ngfAPIv1alpha2.PatchTypeJSONPatch:
+		jsonPatch, err := jsonpatch.DecodePatch(patchData)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode json patch %d: %w", index, err)
+		}
+		patchedData, err := jsonPatch.Apply(objData)
+		if err != nil {
+			return nil, fmt.Errorf("failed to apply %s patch %d: %w", patchType, index, err)
+		}
+		return patchedData, nil
+	default:
+		return nil, fmt.Errorf("unsupported patch type: %s", patchType)
+	}
+}
+
+// validatePatchedIdentity ensures the patched object keeps the name and namespace NGF chose for it. Without it, a
+// patch could place a data plane object in a namespace the Gateway has no rights to and run it under the service
+// account of that namespace.
+func validatePatchedIdentity(obj client.Object, objData []byte) error {
+	var patchedIdentity metav1.PartialObjectMetadata
+	if err := json.Unmarshal(objData, &patchedIdentity); err != nil {
+		return fmt.Errorf("failed to unmarshal patched object metadata: %w", err)
+	}
+
+	if patchedIdentity.GetName() != obj.GetName() || patchedIdentity.GetNamespace() != obj.GetNamespace() {
+		return errors.New("patches must not change metadata.name or metadata.namespace")
 	}
 
 	return nil
@@ -1953,16 +2067,30 @@ func (p *NginxProvisioner) configureNginxPlus(
 	spec *corev1.PodTemplateSpec,
 	names resourceNames,
 ) {
-	// Update init container command
 	initCmd := spec.Spec.InitContainers[0].Command
 	initCmd = append(
 		initCmd,
-		"--source", "/includes/mgmt.conf",
+		"--source", path.Join(mgmtBootstrapMountPath, configmaps.MgmtConfKey),
 		"--destination", "/etc/nginx/main-includes",
-		"--permissions", file.RegularFileMode,
+		"--permissions", file.SecretFileMode,
 		"--nginx-plus",
 	)
 	spec.Spec.InitContainers[0].Command = initCmd
+
+	spec.Spec.Volumes = append(spec.Spec.Volumes, corev1.Volume{
+		Name: "nginx-mgmt-bootstrap",
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: names.mgmtBootstrap},
+		},
+	})
+	spec.Spec.InitContainers[0].VolumeMounts = append(
+		spec.Spec.InitContainers[0].VolumeMounts,
+		corev1.VolumeMount{
+			Name:      "nginx-mgmt-bootstrap",
+			MountPath: mgmtBootstrapMountPath,
+			ReadOnly:  true,
+		},
+	)
 
 	// Add NGINX Plus volumes and volume mounts
 	volumeMounts := spec.Spec.Containers[0].VolumeMounts
@@ -2478,6 +2606,7 @@ func (p *NginxProvisioner) buildResourcesForInvalidGatewayCleanup(
 		if p.cfg.PlusUsageConfig.SecretName != "" {
 			objects = append(objects, &corev1.Secret{ObjectMeta: meta(resourceName(p.cfg.PlusUsageConfig.SecretName))})
 		}
+		objects = append(objects, &corev1.Secret{ObjectMeta: meta(resourceName(NginxMgmtBootstrapSecretNameSuffix))})
 	}
 
 	if p.cfg.NginxOneConsoleTelemetryConfig.DataplaneKeySecretName != "" {

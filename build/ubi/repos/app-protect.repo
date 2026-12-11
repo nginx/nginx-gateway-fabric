@@ -3,5 +3,5 @@ name=nginx-app-protect repo
 baseurl=https://@NAP_WAF_PKG_HOST@/app-protect-x-plus/centos/10/$basearch/
 sslclientcert=/etc/ssl/nginx/nginx-repo.crt
 sslclientkey=/etc/ssl/nginx/nginx-repo.key
-gpgcheck=0
+gpgcheck=1
 enabled=0
