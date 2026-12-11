@@ -9,6 +9,13 @@ var (
 	eventsTemplate = gotemplate.Must(gotemplate.New("events").Parse(eventsTemplateText))
 )
 
+var AllowedDirectories = []string{
+	"/etc/nginx",
+	"/usr/share/nginx",
+	"/var/run/nginx",
+	"/etc/app_protect/bundles",
+}
+
 const mainTemplateText = `
 {{ if .Telemetry -}}
 load_module modules/ngx_otel_module.so;
@@ -36,6 +43,15 @@ worker_connections {{ .WorkerConnections }};`
 const mgmtTemplateText = `mgmt {
     {{- if .UsageEndpoint }}
     usage_report endpoint={{ .UsageEndpoint }};
+    {{- end }}
+    {{- if .ProxyHost }}
+    proxy {{ .ProxyHost }};
+    {{- end }}
+    {{- if .ProxyUsername }}
+    proxy_username {{ .ProxyUsername }};
+    {{- end }}
+    {{- if .ProxyPassword }}
+    proxy_password {{ .ProxyPassword }};
     {{- end }}
     {{- if .SkipVerify }}
     ssl_verify off;
@@ -66,10 +82,9 @@ watchers:
     instance_watcher:
         monitoring_frequency: 500ms
 allowed_directories:
-- /etc/nginx
-- /usr/share/nginx
-- /var/run/nginx
-- /etc/app_protect/bundles/
+{{- range .AllowedDirectories }}
+- {{ . }}
+{{- end }}
 features:
 - configuration
 - certificates

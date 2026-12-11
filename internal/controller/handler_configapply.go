@@ -81,6 +81,7 @@ func (h *eventHandlerImpl) applyConfigWithRetry(
 	deployment *agent.Deployment,
 	conf dataplane.Configuration,
 	volumeMounts []v1.VolumeMount,
+	mountedFileNames []string,
 	generate func(logr.Logger) ngxConfig.GenerateResult,
 	remediators []configApplyRemediator,
 ) bool {
@@ -89,7 +90,13 @@ func (h *eventHandlerImpl) applyConfigWithRetry(
 	var pushed bool
 	for attempt := 0; ; attempt++ {
 		result := generate(logger)
-		if h.cfg.nginxUpdater.UpdateConfig(deployment, result.ConfigApplyFiles, result.ContentUpdateFiles, volumeMounts) {
+		if h.cfg.nginxUpdater.UpdateConfig(
+			deployment,
+			result.ConfigApplyFiles,
+			result.ContentUpdateFiles,
+			volumeMounts,
+			mountedFileNames,
+		) {
 			pushed = true
 		}
 		configErr := deployment.GetLatestConfigError()

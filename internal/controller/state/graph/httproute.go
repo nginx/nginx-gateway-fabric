@@ -224,6 +224,7 @@ func processHTTPRouteRule(
 		rulePath.Child("filters"),
 		validator,
 		extRefFilterResolvers,
+		routeRuleID{ruleIdx: ruleIdx, routeNsName: routeNsName},
 	)
 	errors = errors.append(filterErrors)
 

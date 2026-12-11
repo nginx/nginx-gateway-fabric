@@ -27,7 +27,9 @@ Endpoint Picker (EPP) over the ext_proc protocol.
    response body back to the EPP on the same gRPC stream. The body is
    streamed progressively as chunks arrive from the upstream via the body
    filter, with each gRPC message capped at 62,000 bytes to match the EPP's
-   `BodyByteLimit`. The final `ResponseBody` carries `end_of_stream`. This
+   `BodyByteLimit`. The first few chunks are forwarded immediately so the EPP
+   observes time-to-first-token; later chunks are coalesced for up to 8 KiB
+   or 20 ms. The final `ResponseBody` carries `end_of_stream`. This
    tells the EPP which endpoint handled the request, provides token-count
    data from the response body, and releases in-flight accounting.
    `inference_epp_response_phase` controls whether EPP response-header
@@ -45,8 +47,12 @@ Endpoint Picker (EPP) over the ext_proc protocol.
   limit terminates the request. This mode can add latency before the client receives headers.
 
 Both modes stream the upstream response body to the EPP via one or more
-`ResponseBody` messages. The response phase has its own timeout using
-`inference_epp_timeout`.
+`ResponseBody` messages. In `notify` mode, `inference_epp_timeout` bounds each
+wait on the EPP — a stalled send (reset on progress) and the wait for its
+terminal status after the body completes — but not the time spent waiting for
+upstream response data, so long-running streamed responses are not cut off. In
+`headers` mode, it bounds the whole response phase, including the upstream
+body.
 
 ### Failure modes
 
@@ -78,7 +84,7 @@ All directives are valid in `location` blocks.
 | --------- | ------ | ------- | ----------- |
 | `inference_epp` | `on` \| `off` | `off` | Enable or disable the module. |
 | `inference_epp_endpoint` | `host:port` | — | EPP gRPC address. Required when enabled. |
-| `inference_epp_timeout` | nginx time value | `5s` | Timeout applied separately to the EPP request and response phases (e.g. `5s`, `10m`). |
+| `inference_epp_timeout` | nginx time value | `5s` | Timeout for the EPP request phase and for each wait on the EPP during the response phase (e.g. `5s`, `10m`). See [Response modes](#response-modes). |
 | `inference_epp_response_phase` | `notify` \| `headers` | `notify` | Notify the EPP without delaying the client response, or wait and apply EPP response-header mutations. |
 | `inference_epp_ssl_verify` | `on` \| `off` | `off` | Verify EPP TLS certificate. Requires `inference_epp_ssl_trusted_certificate`. |
 | `inference_epp_ssl_trusted_certificate` | file path | — | PEM CA bundle for EPP certificate verification. Implies TLS is enabled. |

@@ -147,7 +147,7 @@ func (cs *commandService) CreateConnection(
 		InstanceID: getNginxInstanceID(resource.GetInstances()),
 		PodName:    podName,
 	}
-	cs.connTracker.Track(grpcInfo.UUID, conn)
+	cs.connTracker.Track(grpcInfo.ConnectionKey(), conn)
 
 	return &pb.CreateConnectionResponse{
 		Response: &pb.CommandResponse{
@@ -174,10 +174,11 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 		return agentgrpc.ErrStatusInvalidConnection
 	}
 
-	// generation guards RemoveConnection against evicting a live connection if the agent reconnects with the same UUID.
+	// generation guards RemoveConnection against evicting a live connection if the agent reconnects with the same
+	// connection key.
 	var generation uint64
 	defer func() {
-		cs.connTracker.RemoveConnection(grpcInfo.UUID, generation)
+		cs.connTracker.RemoveConnection(grpcInfo.ConnectionKey(), generation)
 	}()
 
 	// wait for the agent to report itself and nginx
@@ -190,7 +191,7 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 		)
 		return err
 	}
-	defer deployment.RemovePodStatus(grpcInfo.UUID)
+	defer deployment.RemovePodStatus(grpcInfo.ConnectionKey())
 
 	cs.logger.Info(
 		"Successfully connected to nginx agent",
@@ -298,7 +299,7 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 
 			if err := msgr.Send(ctx, req); err != nil {
 				cs.logger.Error(err, "Error sending request to agent")
-				deployment.SetPodErrorStatus(grpcInfo.UUID, err)
+				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 				trySignalBroadcastResponse(channels.ResponseCh)
 
 				return grpcStatus.Error(codes.Internal, err.Error())
@@ -311,7 +312,7 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 			cs.logger.Error(err, "Connection error",
 				"connectionParentType", conn.ParentType, "connectionParentName", conn.ParentName,
 				"uuid", grpcInfo.UUID)
-			deployment.SetPodErrorStatus(grpcInfo.UUID, err)
+			deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 			if pendingCorrelationID != "" {
 				trySignalBroadcastResponse(channels.ResponseCh)
 				cs.logger.V(1).Info(
@@ -343,9 +344,9 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 					continue
 				}
 				err := fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
-				deployment.SetPodErrorStatus(grpcInfo.UUID, err)
+				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 			} else {
-				deployment.SetPodErrorStatus(grpcInfo.UUID, nil)
+				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), nil)
 			}
 
 			// Signal broadcast completion only for tracked broadcast operations.
@@ -395,14 +396,23 @@ func (cs *commandService) waitForConnection(
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, nil, cs.connTracker.Generation(grpcInfo.UUID), ctx.Err()
+			return nil, nil, cs.connTracker.Generation(grpcInfo.ConnectionKey()), ctx.Err()
 		case <-timer.C:
-			return nil, nil, cs.connTracker.Generation(grpcInfo.UUID), err
+			return nil, nil, cs.connTracker.Generation(grpcInfo.ConnectionKey()), err
 		case <-ticker.C:
-			if conn := cs.connTracker.GetConnection(grpcInfo.UUID); conn.Ready() {
+			if conn := cs.connTracker.GetConnection(grpcInfo.ConnectionKey()); conn.Ready() {
+				// The connection key is scoped to the authenticated ServiceAccount; also check that the
+				// connection's owner matches it before using its deployment.
+				if !grpcInfo.IsAuthenticatedAs(conn.ParentName) {
+					return nil, nil, cs.connTracker.Generation(grpcInfo.ConnectionKey()), grpcStatus.Error(
+						codes.PermissionDenied,
+						"connection does not belong to the authenticated identity",
+					)
+				}
+
 				// connection has been established, now ensure that the deployment exists in the store
 				if deployment := cs.nginxDeployments.Get(conn.ParentName); deployment != nil {
-					return &conn, deployment, cs.connTracker.Generation(grpcInfo.UUID), nil
+					return &conn, deployment, cs.connTracker.Generation(grpcInfo.ConnectionKey()), nil
 				}
 				err = deploymentStoreErr
 				continue
@@ -594,7 +604,7 @@ func (cs *commandService) logAndSendErrorStatus(
 			"uuid", grpcInfo.UUID,
 		)
 	}
-	deployment.SetPodErrorStatus(grpcInfo.UUID, err)
+	deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 
 	queueObj := &status.QueueObject{
 		Deployment: status.Deployment{
@@ -797,7 +807,7 @@ func (cs *commandService) UpdateDataPlaneStatus(
 		return nil, grpcStatus.Errorf(codes.InvalidArgument, "request does not contain nginx instanceID")
 	}
 
-	cs.connTracker.SetInstanceID(grpcInfo.UUID, instanceID)
+	cs.connTracker.SetInstanceID(grpcInfo.ConnectionKey(), instanceID)
 
 	return &pb.UpdateDataPlaneStatusResponse{}, nil
 }
