@@ -306,7 +306,7 @@ func TestResolveMountedFileNames(t *testing.T) {
 
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(scheme).
-				WithObjects(customIncludesSecret, customIncludesConfigMap).
+				WithObjects(customIncludesSecret.DeepCopy(), customIncludesConfigMap.DeepCopy()).
 				Build()
 
 			handler := &eventHandlerImpl{
