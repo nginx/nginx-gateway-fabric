@@ -29,6 +29,19 @@ const (
 	defaultFailTimeout   = "10s"
 )
 
+// ConfigPushMetricsCollector collects metrics for NGINX agent configuration pushes.
+type ConfigPushMetricsCollector interface {
+	ObserveConfigAckDuration(duration time.Duration)
+	IncConfigPushTimeout(phase string)
+	IncSlowConfigAck(phase string)
+}
+
+type noopConfigPushMetricsCollector struct{}
+
+func (noopConfigPushMetricsCollector) ObserveConfigAckDuration(_ time.Duration) {}
+func (noopConfigPushMetricsCollector) IncConfigPushTimeout(_ string)            {}
+func (noopConfigPushMetricsCollector) IncSlowConfigAck(_ string)                {}
+
 //go:generate go tool moq -skip-ensure -pkg agentfakes -out agentfakes/fake_nginx_updater.go . NginxUpdater
 
 // NginxUpdater is an interface for updating NGINX using the NGINX agent.
@@ -92,6 +105,14 @@ func NewNginxUpdater(
 	}
 }
 
+// SetMetricsCollector sets the metrics collector used to record agent configuration push metrics.
+func (n *NginxUpdaterImpl) SetMetricsCollector(collector ConfigPushMetricsCollector) {
+	if collector == nil {
+		collector = noopConfigPushMetricsCollector{}
+	}
+	n.CommandService.setMetricsCollector(collector)
+}
+
 // UpdateConfig sends the nginx configuration to the agent.
 //
 // The flow of events is as follows:
@@ -118,16 +139,17 @@ func (n *NginxUpdaterImpl) UpdateConfig(
 		return false
 	}
 
-	applied := deployment.GetBroadcaster().Send(*msg)
+	applied := deployment.SendConfig(*msg)
 	if applied {
 		if msg.Type == broadcast.ContentUpdateRequest {
 			n.logger.Info("Sent file contents update to agent")
 		} else {
 			n.logger.Info("Sent nginx configuration to agent")
 		}
+		deployment.SetLatestConfigError(deployment.RecordConfigApplyResult(msg.ConfigVersion))
+	} else {
+		deployment.SetLatestConfigError(deployment.GetConfigurationStatus())
 	}
-
-	deployment.SetLatestConfigError(deployment.RecordConfigApplyResult(msg.ConfigVersion))
 
 	// ContentUpdateRequest only updates files on disk, so we don't report it
 	// as a config push to avoid misleading status updates and logs.
@@ -304,8 +326,9 @@ func (n *NginxUpdaterImpl) sendRequest(
 		500*time.Millisecond,
 		true, // poll immediately
 		func(_ context.Context) (bool, error) {
+			beforeTimeoutSeq := deployment.getTimeoutSeq()
 			applied = broadcaster.Send(msg)
-			if statusErr := deployment.GetConfigurationStatus(); statusErr != nil {
+			if statusErr := deployment.getAPIRequestStatus(beforeTimeoutSeq); statusErr != nil {
 				lastStatusErr = statusErr
 				return false, nil //nolint:nilerr // will get error once done polling
 			}
