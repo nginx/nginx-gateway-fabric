@@ -1528,7 +1528,7 @@ func extractExternalAuthInternalLocations(locations []http.Location) []http.Loca
 		}
 		authLoc := http.Location{
 			Path:                    path,
-			Type:                    http.InternalLocationType,
+			Type:                    http.AuxiliaryInternalLocationType,
 			ProxyPass:               proxyPass,
 			ProxySetHeaders:         headers,
 			ProxySSLVerify:          ar.ProxySSLVerify,
@@ -1651,7 +1651,7 @@ func extractGuardrailsInternalLocations(locations []http.Location) []http.Locati
 
 		result = append(result, http.Location{
 			Path:                   path,
-			Type:                   http.InternalLocationType,
+			Type:                   http.AuxiliaryInternalLocationType,
 			ProxyPass:              proxyPass,
 			ProxySSLVerify:         proxySSLVerify,
 			GuardrailsProxyPassVar: proxyPassVar,
@@ -1724,6 +1724,7 @@ func isUnsafeRegexPath(rule dataplane.PathRule) bool {
 func updateLocationMirrorRoute(location http.Location, path string, grpc bool) http.Location {
 	if strings.HasPrefix(path, http.InternalMirrorRoutePathPrefix) {
 		location.Type = http.InternalLocationType
+		location.DisableProxyCache = true
 		if grpc {
 			location.Rewrites = []string{"^ $request_uri break"}
 		}
@@ -1747,7 +1748,7 @@ func extractUniqueJWKSLocations(locations []http.Location) []http.Location {
 
 				jwksLocation := http.Location{
 					Path:      path,
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: loc.AuthJWT.Remote.URI,
 				}
 
