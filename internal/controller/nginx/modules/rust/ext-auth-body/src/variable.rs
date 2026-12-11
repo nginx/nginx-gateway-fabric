@@ -24,7 +24,10 @@ pub fn variable_suffix_matches(suffix: &[u8], header_name: &[u8]) -> bool {
 
 /// Appends a header, joining a repeated name's values with ", " as `$upstream_http_*` does.
 pub(crate) fn add_auth_header(headers: &mut Vec<(Vec<u8>, Vec<u8>)>, name: &[u8], value: &[u8]) {
-    match headers.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+    match headers
+        .iter_mut()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+    {
         Some((_, existing)) => {
             existing.extend_from_slice(b", ");
             existing.extend_from_slice(value);
