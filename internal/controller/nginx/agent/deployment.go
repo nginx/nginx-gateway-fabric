@@ -103,8 +103,10 @@ type Deployment struct {
 	// timedOutPods tracks per-pod timeout errors so they survive pod disconnect cleanup
 	// (RemovePodStatus) until that pod recovers or a subsequent config push succeeds.
 	timedOutPods map[string]error
-	// clearedTimeouts records pods whose timeout was explicitly cleared while a SendConfig
-	// broadcast was in flight so prevTimeouts does not resurrect them on partial failure.
+	// previousTimeouts is the in-flight broadcast's snapshot of prior timeouts.
+	// Both maps are protected by errLock.
+	previousTimeouts map[string]error
+	// clearedTimeouts keeps successful acknowledgments from resurrecting prior timeouts.
 	clearedTimeouts map[string]struct{}
 	// lastTimeoutErr stores the most recently recorded push timeout error alongside timeoutSeq
 	// so API request polling can detect timeouts from the current broadcast without being
@@ -259,6 +261,8 @@ func (d *Deployment) RecordConfigApplyResult(configVersion string) error {
 	if err == nil {
 		d.appliedConfigVersion = configVersion
 		d.updateConfigFileHash()
+	} else {
+		d.appliedConfigVersion = ""
 	}
 
 	return err
@@ -303,7 +307,15 @@ func (d *Deployment) RecordBroadcasterEvictionTimeout(subscriptionID, pod string
 		key := broadcasterTimeoutPrefix + subscriptionID
 		if _, exists := d.timedOutPods[key]; exists {
 			delete(d.timedOutPods, key)
-			d.timedOutPods[pod] = err
+			if _, newer := d.timedOutPods[pod]; !newer {
+				d.timedOutPods[pod] = err
+			}
+		}
+		if _, exists := d.previousTimeouts[key]; exists {
+			delete(d.previousTimeouts, key)
+			if _, recovered := d.clearedTimeouts[pod]; !recovered {
+				d.previousTimeouts[pod] = err
+			}
 		}
 		return
 	}
@@ -330,35 +342,40 @@ func (d *Deployment) ClearPodPushTimeout(pod string) {
 
 // SendConfig broadcasts a configuration message to subscribed agents while preserving any
 // prior timeout errors unless the broadcast is acknowledged with a clean configuration status.
+// The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) SendConfig(msg broadcast.NginxAgentMessage) bool {
 	d.errLock.Lock()
-	prevTimeouts := d.timedOutPods
+	d.previousTimeouts = d.timedOutPods
 	d.timedOutPods = nil
-	if len(prevTimeouts) > 0 {
+	if len(d.previousTimeouts) > 0 {
 		d.clearedTimeouts = make(map[string]struct{})
 	}
 	d.errLock.Unlock()
 
 	applied := d.GetBroadcaster().Send(msg)
-	if len(prevTimeouts) > 0 {
-		d.errLock.Lock()
-		cleared := d.clearedTimeouts
-		d.clearedTimeouts = nil
-		if !applied || d.getConfigurationStatus() != nil {
-			if d.timedOutPods == nil {
-				d.timedOutPods = make(map[string]error, len(prevTimeouts))
+	d.errLock.Lock()
+	defer d.errLock.Unlock()
+
+	if !applied {
+		// The desired files changed without an acknowledged apply. A revert to the
+		// last applied version must rebuild the overviews and resend those files.
+		d.appliedConfigVersion = ""
+	}
+	if len(d.previousTimeouts) > 0 && (!applied || d.getConfigurationStatus() != nil) {
+		if d.timedOutPods == nil {
+			d.timedOutPods = make(map[string]error, len(d.previousTimeouts))
+		}
+		for pod, err := range d.previousTimeouts {
+			if _, wasCleared := d.clearedTimeouts[pod]; wasCleared {
+				continue
 			}
-			for pod, err := range prevTimeouts {
-				if _, wasCleared := cleared[pod]; wasCleared {
-					continue
-				}
-				if _, exists := d.timedOutPods[pod]; !exists {
-					d.timedOutPods[pod] = err
-				}
+			if _, exists := d.timedOutPods[pod]; !exists {
+				d.timedOutPods[pod] = err
 			}
 		}
-		d.errLock.Unlock()
 	}
+	d.previousTimeouts = nil
+	d.clearedTimeouts = nil
 
 	return applied
 }

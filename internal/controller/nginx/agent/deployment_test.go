@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -1371,6 +1372,45 @@ func TestSendConfig_PreservesPriorTimeoutsUntilCleanBroadcast(t *testing.T) {
 		g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeTrue())
 		g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
 	})
+}
+
+func TestSendConfig_RekeysEvictionDuringRetry(t *testing.T) {
+	t.Parallel()
+
+	for _, clearFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("clearFirst=%t", clearFirst), func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			const pod = "test/gw/pod"
+			d := newDeployment(nil, "gw")
+			d.hasBroadcasterOnTimeout = true
+			d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub", errBroadcasterAckTimeout)
+			seq := d.getTimeoutSeq()
+
+			evictionErr := errors.New("pod eviction timeout")
+			d.broadcaster = &broadcastfakes.BroadcasterMock{
+				SendFunc: func(broadcast.NginxAgentMessage) bool {
+					// Run the late eviction callback after SendConfig has moved the entry.
+					if clearFirst {
+						d.ClearPodPushTimeout(pod)
+					}
+					d.RecordBroadcasterEvictionTimeout("sub", pod, evictionErr)
+					return false
+				},
+			}
+			d.FileLock.Lock()
+			defer d.FileLock.Unlock()
+
+			g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeFalse())
+			g.Expect(d.getTimeoutSeq()).To(Equal(seq))
+			if !clearFirst {
+				g.Expect(d.GetConfigurationStatus()).To(MatchError(evictionErr))
+				d.ClearPodPushTimeout(pod)
+			}
+			g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+		})
+	}
 }
 
 func TestRecordBroadcasterEvictionTimeout_WithOnTimeout(t *testing.T) {

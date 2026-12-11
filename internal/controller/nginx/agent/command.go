@@ -192,8 +192,7 @@ func (cs *commandService) CreateConnection(
 // If any connection or unrecoverable errors occur, return and agent should re-establish a subscription.
 // If errors occur with applying the config, log and put those errors into the status queue to be written
 // to the Gateway status.
-//
-//nolint:gocyclo // could be room for improvement here
+
 func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error {
 	ctx := in.Context()
 
@@ -264,6 +263,18 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	deployment.FileLock.RUnlock()
 	defer broadcaster.CancelSubscription(channels.ID)
 
+	return cs.serveSubscription(ctx, &grpcInfo, deployment, conn, msgr, broadcaster, channels)
+}
+
+func (cs *commandService) serveSubscription(
+	ctx context.Context,
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	broadcaster broadcast.Broadcaster,
+	channels broadcast.SubscriberChannels,
+) error {
 	// pendingCorrelationID tracks the correlation ID of the in-flight broadcast request so that
 	// a stray or duplicate response (e.g. a delayed response from a previous request) can be
 	// distinguished from the actual response to the current request. Without this check, a stray
@@ -274,24 +285,13 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	var pendingCorrelationID string
 	var pendingMsgType broadcast.MessageType
 	var ackStart time.Time
-	var ackTimer *time.Timer
-	var ackTimerCh <-chan time.Time
-	stopAckTimer := func() {
-		if ackTimer != nil {
-			ackTimer.Stop()
-			ackTimer = nil
-		}
-		ackTimerCh = nil
-	}
-	defer stopAckTimer()
+	var ackTimer subscriptionAckTimer
+	defer ackTimer.stop()
 
 	handleEvictionTimeout := func() error {
-		elapsed := cs.configAckTimeout
-		if pendingCorrelationID != "" && !ackStart.IsZero() {
-			elapsed = time.Since(ackStart)
-		}
+		elapsed := evictionElapsed(cs.configAckTimeout, pendingCorrelationID, ackStart)
 		return cs.handleBroadcasterEvictionTimeout(
-			&grpcInfo,
+			grpcInfo,
 			deployment,
 			conn,
 			pendingCorrelationID,
@@ -311,20 +311,16 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 		// which releases the lock.
 		select {
 		case <-ctx.Done():
-			if pendingCorrelationID != "" {
-				trySignalBroadcastResponse(channels.ResponseCh)
-			}
+			signalPendingSubscriptionResponse(pendingCorrelationID, channels.ResponseCh)
 			return grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
 		case <-cs.resetConnChan:
-			if pendingCorrelationID != "" {
-				trySignalBroadcastResponse(channels.ResponseCh)
-			}
+			signalPendingSubscriptionResponse(pendingCorrelationID, channels.ResponseCh)
 			return grpcStatus.Error(codes.Unavailable, "TLS files updated")
 		case <-channels.TimedOut:
-			stopAckTimer()
+			ackTimer.stop()
 			return handleEvictionTimeout()
 		case <-channels.Done:
-			stopAckTimer()
+			ackTimer.stop()
 			select {
 			case <-channels.TimedOut:
 				return handleEvictionTimeout()
@@ -332,84 +328,18 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 			}
 			return grpcStatus.Error(codes.Aborted, "broadcaster subscription canceled")
 		case msg := <-channels.ListenCh:
-			var req *pb.ManagementPlaneRequest
-			switch msg.Type {
-			case broadcast.ConfigApplyRequest:
-				req = buildRequest(msg.FileOverviews, conn.InstanceID, msg.ConfigVersion)
-				cs.logger.V(1).Info(
-					"Sending configuration to agent",
-					"requestType", msg.Type,
-					"uuid", grpcInfo.UUID,
-					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-					"numberOfFiles", len(msg.FileOverviews),
-				)
-			case broadcast.ContentUpdateRequest:
-				req = buildContentUpdateRequest(msg.FileOverviews, conn.InstanceID)
-				cs.logger.V(1).Info(
-					"Sending file content update to agent",
-					"requestType", msg.Type,
-					"uuid", grpcInfo.UUID,
-					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-					"numberOfFiles", len(msg.FileOverviews),
-				)
-			case broadcast.APIRequest:
-				req = buildPlusAPIRequest(msg.NGINXPlusAction, conn.InstanceID)
-				cs.logger.V(1).Info(
-					"Sending configuration to agent",
-					"requestType", msg.Type,
-					"uuid", grpcInfo.UUID,
-					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-				)
-			default:
-				panic(fmt.Sprintf("unknown request type %d", msg.Type))
-			}
-
-			ackStart = time.Now()
-			sendCtx, sendCancel := context.WithTimeout(ctx, cs.configAckTimeout)
-			err := msgr.Send(sendCtx, req)
-			sendCancel()
+			correlationID, started, remaining, err := cs.sendSubscriptionBroadcast(
+				ctx, grpcInfo, deployment, conn, msgr, broadcaster, channels, msg,
+			)
 			if err != nil {
-				if ctx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
-					return cs.handleBroadcastTimeout(
-						&grpcInfo,
-						deployment,
-						conn,
-						req.GetMessageMeta().GetCorrelationId(),
-						time.Since(ackStart),
-						broadcaster,
-						channels.ID,
-					)
-				}
-				cs.logger.Error(err, "Error sending request to agent")
-				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-				trySignalBroadcastResponse(channels.ResponseCh)
-
-				return grpcStatus.Error(codes.Internal, err.Error())
+				return err
 			}
-
-			// Track this broadcast request to distinguish it from initial config operations.
-			// Only broadcast operations should signal ResponseCh for coordination.
-			pendingCorrelationID = req.GetMessageMeta().GetCorrelationId()
-			pendingMsgType = msg.Type
-			stopAckTimer()
-			remaining := cs.configAckTimeout - time.Since(ackStart)
-			if remaining <= 0 {
-				return cs.handleBroadcastTimeout(
-					&grpcInfo,
-					deployment,
-					conn,
-					pendingCorrelationID,
-					time.Since(ackStart),
-					broadcaster,
-					channels.ID,
-				)
-			}
-			ackTimer = time.NewTimer(remaining)
-			ackTimerCh = ackTimer.C
-		case <-ackTimerCh:
-			stopAckTimer()
+			pendingCorrelationID, pendingMsgType, ackStart = correlationID, msg.Type, started
+			ackTimer.start(remaining)
+		case <-ackTimer.ch:
+			ackTimer.stop()
 			return cs.handleBroadcastTimeout(
-				&grpcInfo,
+				grpcInfo,
 				deployment,
 				conn,
 				pendingCorrelationID,
@@ -417,58 +347,24 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 				broadcaster,
 				channels.ID,
 			)
-		case err = <-msgr.Errors():
-			cs.logger.Error(err, "Connection error",
-				"connectionParentType", conn.ParentType, "connectionParentName", conn.ParentName,
-				"uuid", grpcInfo.UUID)
-			deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-			if pendingCorrelationID != "" {
-				trySignalBroadcastResponse(channels.ResponseCh)
-				cs.logger.V(1).Info(
-					"Connection error during pending request, operation failed",
-					"uuid", grpcInfo.UUID,
-				)
-			}
-
-			if errors.Is(err, io.EOF) {
-				return grpcStatus.Error(codes.Aborted, err.Error())
-			}
-			return grpcStatus.Error(codes.Internal, err.Error())
+		case err := <-msgr.Errors():
+			return cs.subscriptionConnectionError(grpcInfo, deployment, conn, channels, pendingCorrelationID, err)
 		case msg := <-msgr.Messages():
-			correlationID := msg.GetMessageMeta().GetCorrelationId()
-			if pendingCorrelationID != "" && correlationID != "" && correlationID != pendingCorrelationID {
-				cs.logger.V(1).Info(
-					"Ignoring response with unexpected correlation id, likely stale or duplicate",
-					"wantCorrelationId", pendingCorrelationID,
-					"gotCorrelationId", correlationID,
-					"uuid", grpcInfo.UUID,
-				)
+			if !cs.recordSubscriptionResponse(
+				grpcInfo, deployment, msg.GetMessageMeta().GetCorrelationId(), msg.GetCommandResponse(),
+				pendingCorrelationID, pendingMsgType,
+			) {
 				continue
-			}
-
-			res := msg.GetCommandResponse()
-			if res.GetStatus() != pb.CommandResponse_COMMAND_STATUS_OK {
-				if isRollbackMessage(res.GetMessage()) {
-					// we don't care about these messages, so ignore them
-					continue
-				}
-				err := fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
-				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-			} else {
-				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), nil)
-				if pendingCorrelationID != "" && pendingMsgType != broadcast.APIRequest {
-					deployment.ClearPodPushTimeout(grpcInfo.ConnectionKey())
-				}
 			}
 
 			// Signal broadcast completion only for tracked broadcast operations.
 			// Initial config responses are ignored to prevent spurious success messages.
 			if pendingCorrelationID != "" {
-				stopAckTimer()
+				ackTimer.stop()
 				cs.observeConfigAck(
 					configPushPhaseBroadcast,
 					conn,
-					&grpcInfo,
+					grpcInfo,
 					pendingCorrelationID,
 					time.Since(ackStart),
 				)
@@ -484,6 +380,182 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 			}
 		}
 	}
+}
+
+// subscriptionAckTimer keeps a select case disabled when no acknowledgment is pending.
+type subscriptionAckTimer struct {
+	timer *time.Timer
+	ch    <-chan time.Time
+}
+
+func (t *subscriptionAckTimer) start(timeout time.Duration) {
+	t.stop()
+	t.timer = time.NewTimer(timeout)
+	t.ch = t.timer.C
+}
+
+func (t *subscriptionAckTimer) stop() {
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	t.ch = nil
+}
+
+func signalPendingSubscriptionResponse(correlationID string, ch chan<- struct{}) {
+	if correlationID != "" {
+		trySignalBroadcastResponse(ch)
+	}
+}
+
+func evictionElapsed(ackTimeout time.Duration, correlationID string, started time.Time) time.Duration {
+	if correlationID == "" || started.IsZero() {
+		return ackTimeout
+	}
+	return time.Since(started)
+}
+
+func (cs *commandService) sendSubscriptionBroadcast(
+	ctx context.Context,
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	broadcaster broadcast.Broadcaster,
+	channels broadcast.SubscriberChannels,
+	msg broadcast.NginxAgentMessage,
+) (string, time.Time, time.Duration, error) {
+	var req *pb.ManagementPlaneRequest
+	switch msg.Type {
+	case broadcast.ConfigApplyRequest:
+		req = buildRequest(msg.FileOverviews, conn.InstanceID, msg.ConfigVersion)
+		cs.logger.V(1).Info(
+			"Sending configuration to agent",
+			"requestType", msg.Type,
+			"uuid", grpcInfo.UUID,
+			"correlationId", req.GetMessageMeta().GetCorrelationId(),
+			"numberOfFiles", len(msg.FileOverviews),
+		)
+	case broadcast.ContentUpdateRequest:
+		req = buildContentUpdateRequest(msg.FileOverviews, conn.InstanceID)
+		cs.logger.V(1).Info(
+			"Sending file content update to agent",
+			"requestType", msg.Type,
+			"uuid", grpcInfo.UUID,
+			"correlationId", req.GetMessageMeta().GetCorrelationId(),
+			"numberOfFiles", len(msg.FileOverviews),
+		)
+	case broadcast.APIRequest:
+		req = buildPlusAPIRequest(msg.NGINXPlusAction, conn.InstanceID)
+		cs.logger.V(1).Info(
+			"Sending configuration to agent",
+			"requestType", msg.Type,
+			"uuid", grpcInfo.UUID,
+			"correlationId", req.GetMessageMeta().GetCorrelationId(),
+		)
+	default:
+		panic(fmt.Sprintf("unknown request type %d", msg.Type))
+	}
+
+	ackStart := time.Now()
+	sendCtx, sendCancel := context.WithTimeout(ctx, cs.configAckTimeout)
+	err := msgr.Send(sendCtx, req)
+	sendCancel()
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
+			return "", time.Time{}, 0, cs.handleBroadcastTimeout(
+				grpcInfo,
+				deployment,
+				conn,
+				req.GetMessageMeta().GetCorrelationId(),
+				time.Since(ackStart),
+				broadcaster,
+				channels.ID,
+			)
+		}
+		cs.logger.Error(err, "Error sending request to agent")
+		deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
+		trySignalBroadcastResponse(channels.ResponseCh)
+
+		return "", time.Time{}, 0, grpcStatus.Error(codes.Internal, err.Error())
+	}
+
+	// Track this broadcast request to distinguish it from initial config operations.
+	// Only broadcast operations should signal ResponseCh for coordination.
+	correlationID := req.GetMessageMeta().GetCorrelationId()
+	remaining := cs.configAckTimeout - time.Since(ackStart)
+	if remaining <= 0 {
+		return "", time.Time{}, 0, cs.handleBroadcastTimeout(
+			grpcInfo,
+			deployment,
+			conn,
+			correlationID,
+			time.Since(ackStart),
+			broadcaster,
+			channels.ID,
+		)
+	}
+	return correlationID, ackStart, remaining, nil
+}
+
+func (cs *commandService) subscriptionConnectionError(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	channels broadcast.SubscriberChannels,
+	pendingCorrelationID string,
+	err error,
+) error {
+	cs.logger.Error(err, "Connection error",
+		"connectionParentType", conn.ParentType, "connectionParentName", conn.ParentName,
+		"uuid", grpcInfo.UUID)
+	deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
+	if pendingCorrelationID != "" {
+		trySignalBroadcastResponse(channels.ResponseCh)
+		cs.logger.V(1).Info(
+			"Connection error during pending request, operation failed",
+			"uuid", grpcInfo.UUID,
+		)
+	}
+
+	if errors.Is(err, io.EOF) {
+		return grpcStatus.Error(codes.Aborted, err.Error())
+	}
+	return grpcStatus.Error(codes.Internal, err.Error())
+}
+
+func (cs *commandService) recordSubscriptionResponse(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	correlationID string,
+	res *pb.CommandResponse,
+	pendingCorrelationID string,
+	pendingMsgType broadcast.MessageType,
+) bool {
+	if pendingCorrelationID != "" && correlationID != "" && correlationID != pendingCorrelationID {
+		cs.logger.V(1).Info(
+			"Ignoring response with unexpected correlation id, likely stale or duplicate",
+			"wantCorrelationId", pendingCorrelationID,
+			"gotCorrelationId", correlationID,
+			"uuid", grpcInfo.UUID,
+		)
+		return false
+	}
+
+	if res.GetStatus() != pb.CommandResponse_COMMAND_STATUS_OK {
+		if isRollbackMessage(res.GetMessage()) {
+			// we don't care about these messages, so ignore them
+			return false
+		}
+		err := fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
+		deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
+	} else {
+		deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), nil)
+		if pendingCorrelationID != "" && pendingMsgType != broadcast.APIRequest {
+			deployment.ClearPodPushTimeout(grpcInfo.ConnectionKey())
+		}
+	}
+	return true
 }
 
 func (cs *commandService) handleBroadcastTimeout(

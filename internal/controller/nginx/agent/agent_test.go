@@ -704,6 +704,54 @@ func TestUpdateConfig_NotAppliedDoesNotRecordVersion(t *testing.T) {
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
 }
 
+func TestUpdateConfig_RevertAfterUnsuccessfulDelivery(t *testing.T) {
+	t.Parallel()
+
+	for _, acknowledged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("acknowledged=%t", acknowledged), func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			broadcaster := newFakeBroadcaster()
+			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+			d := newDeployment(broadcaster, "gateway")
+			fileA := File{Meta: &pb.FileMeta{Name: "test.conf", Hash: "hash-a"}, Contents: []byte("a")}
+			fileB := File{Meta: &pb.FileMeta{Name: "test.conf", Hash: "hash-b"}, Contents: []byte("b")}
+
+			d.FileLock.Lock()
+			defer d.FileLock.Unlock()
+
+			g.Expect(updater.UpdateConfig(d, []File{fileA}, nil, nil, nil)).To(BeTrue())
+			_, versionA := d.GetFileOverviews()
+
+			broadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool {
+				if acknowledged {
+					d.SetPodErrorStatus("pod", errors.New("config apply failed"))
+				}
+				return acknowledged
+			}
+			updater.UpdateConfig(d, []File{fileB}, nil, nil, nil)
+			_, versionB := d.GetFileOverviews()
+			g.Expect(versionB).NotTo(Equal(versionA))
+
+			d.SetPodErrorStatus("pod", nil)
+			broadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return false }
+			g.Expect(updater.UpdateConfig(d, []File{fileA}, nil, nil, nil)).To(BeFalse())
+			g.Expect(broadcaster.SendCalls()).To(HaveLen(3))
+			overviews, version := d.GetFileOverviews()
+			g.Expect(version).To(Equal(versionA))
+			g.Expect(overviews).To(ContainElement(&pb.File{FileMeta: fileA.Meta}))
+			for _, file := range overviews {
+				if file.GetFileMeta().GetName() == fileA.Meta.GetName() {
+					data, _, ok := d.GetFile(file.GetFileMeta().GetName(), file.GetFileMeta().GetHash())
+					g.Expect(ok).To(BeTrue())
+					g.Expect(data).To(Equal(fileA.Contents))
+				}
+			}
+		})
+	}
+}
+
 func TestSetMetricsCollector_NilFallsBackToNoop(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
