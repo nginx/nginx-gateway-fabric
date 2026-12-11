@@ -3387,7 +3387,9 @@ func buildAuxiliarySecrets(
 
 	for _, secretFiles := range secretsMap {
 		for _, file := range secretFiles {
-			auxSecrets[file.Type] = file.Content
+			if file.Content != nil {
+				auxSecrets[file.Type] = file.Content
+			}
 		}
 	}
 
