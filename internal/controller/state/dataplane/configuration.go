@@ -205,7 +205,11 @@ func BuildConfiguration(
 		refCertBundles,
 	))
 
+	logging := buildLogging(gateway)
 	modFlags := detectModuleFlags(httpServers, sslServers)
+	if accessLogUsesExtAuthBody(logging) {
+		modFlags.ExtAuthBodyEnabled = true
+	}
 
 	config := Configuration{
 		HTTPServers:   httpServers,
@@ -228,9 +232,10 @@ func BuildConfiguration(
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
 		InferenceEnabled:     modFlags.InferenceEnabled,
+		ExtAuthBodyEnabled:   modFlags.ExtAuthBodyEnabled,
 		BaseHTTPConfig:       baseHTTPConfig,
 		BaseStreamConfig:     baseStreamConfig,
-		Logging:              buildLogging(gateway),
+		Logging:              logging,
 		NginxPlus:            nginxPlus,
 		MainSnippets:         buildSnippetsForContext(gatewaySnippetsFilters, ngfAPIv1alpha1.NginxContextMain),
 		Policies:             buildPolicies(gateway, gateway.Policies),
@@ -2546,6 +2551,8 @@ type moduleFlags struct {
 	GuardrailsEnabled bool
 	// InferenceEnabled is true when at least one location has inference backends.
 	InferenceEnabled bool
+	// ExtAuthBodyEnabled is true when at least one location has an ExternalAuth filter with forwardBody.
+	ExtAuthBodyEnabled bool
 }
 
 // detectModuleFlags iterates the given server groups once and returns which optional
@@ -2562,15 +2569,32 @@ func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
 					if mr.Guardrails != nil {
 						flags.GuardrailsEnabled = true
 					}
+					if ea := mr.Filters.ExternalAuthFilter; ea != nil && ea.ForwardBody {
+						flags.ExtAuthBodyEnabled = true
+					}
 				}
 			}
 		}
-		if flags.GuardrailsEnabled && flags.InferenceEnabled {
+		if flags.GuardrailsEnabled && flags.InferenceEnabled && flags.ExtAuthBodyEnabled {
 			return flags
 		}
 	}
 
 	return flags
+}
+
+// extAuthBodyVarPrefix is the prefix of the variables the ext-auth-body module registers.
+const extAuthBodyVarPrefix = "ext_auth_body_header_"
+
+// accessLogUsesExtAuthBody reports whether the access log format references an ext-auth-body
+// variable, which needs the module loaded even when no route uses forwardBody.
+func accessLogUsesExtAuthBody(logging Logging) bool {
+	if logging.AccessLog == nil {
+		return false
+	}
+	format := logging.AccessLog.Format
+
+	return strings.Contains(format, "$"+extAuthBodyVarPrefix) || strings.Contains(format, "${"+extAuthBodyVarPrefix)
 }
 
 // buildOIDCProviderFromAuthenticationFilters builds the OIDC provider configs from the processed
@@ -3419,8 +3443,11 @@ func buildNginxPlus(gateway *graph.Gateway) NginxPlus {
 }
 
 func GetDefaultConfiguration(logger logr.Logger, g *graph.Graph, gateway *graph.Gateway) Configuration {
+	logging := buildLogging(gateway)
+
 	return Configuration{
-		Logging:            buildLogging(gateway),
+		Logging:            logging,
+		ExtAuthBodyEnabled: accessLogUsesExtAuthBody(logging),
 		NginxPlus:          NginxPlus{},
 		AuxiliarySecrets:   buildAuxiliarySecrets(g.PlusSecrets),
 		WorkerConnections:  buildWorkerConnections(gateway),

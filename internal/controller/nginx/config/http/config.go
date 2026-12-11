@@ -156,7 +156,8 @@ type AuthExternalRequest struct {
 	AllowedRequestHeaders []string
 	// AllowedResponseHeaders are headers to copy from auth response via auth_request_set.
 	AllowedResponseHeaders []string
-	// ForwardBody, if true, enables proxy_pass_request_body in the internal location.
+	// ForwardBody, if true, uses ext_auth_body_request instead of auth_request so the request body is
+	// forwarded. AllowedResponseHeaders are then read from $ext_auth_body_header_<name>.
 	ForwardBody bool
 }
 

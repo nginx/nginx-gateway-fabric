@@ -274,10 +274,17 @@ server {
         {{- end }}
 
         {{- if and $l.AuthExternalRequest $l.AuthExternalRequest.InternalPath }}
+            {{- if $l.AuthExternalRequest.ForwardBody }}
+        ext_auth_body_request {{ $l.AuthExternalRequest.InternalPath }};
+                {{- range $h := $l.AuthExternalRequest.AllowedResponseHeaders }}
+        proxy_set_header {{ $h }} {{ extAuthBodyHeaderVar $h }};
+                {{- end }}
+            {{- else }}
         auth_request {{ $l.AuthExternalRequest.InternalPath }};
-            {{- range $h := $l.AuthExternalRequest.AllowedResponseHeaders }}
+                {{- range $h := $l.AuthExternalRequest.AllowedResponseHeaders }}
         auth_request_set {{ extAuthResponseVar $h }} {{ upstreamHTTPVar $h }};
         proxy_set_header {{ $h }} {{ extAuthResponseVar $h }};
+                {{- end }}
             {{- end }}
         {{- end }}
 

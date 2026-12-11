@@ -89,6 +89,9 @@ type Configuration struct {
 	// GuardrailsEnabled indicates whether the ai-guardrails NGINX module must be loaded because at least
 	// one location has a Guardrails (PayloadProcessor ExtProcess) configuration.
 	GuardrailsEnabled bool
+	// ExtAuthBodyEnabled indicates whether the ext-auth-body NGINX module must be loaded because at least
+	// one location has an ExternalAuth filter with forwardBody enabled.
+	ExtAuthBodyEnabled bool
 	// InferenceEnabled indicates whether the inference_epp Rust module must be loaded because at least
 	// one location has an inference endpoint picker configuration.
 	InferenceEnabled bool

@@ -8909,6 +8909,8 @@ func TestExecuteServers_ExternalAuth(t *testing.T) {
 												InternalPath: "/_ngf-internal-ext-auth-test_route1_rule0",
 												ForwardBody:  true,
 												MaxBodySize:  512,
+
+												AllowedResponseHeaders: []string{"X-Auth-User"},
 											},
 										},
 									},
@@ -8920,8 +8922,12 @@ func TestExecuteServers_ExternalAuth(t *testing.T) {
 			},
 			expPresent: []string{
 				"client_max_body_size 512;",
+				"ext_auth_body_request /_ngf-internal-ext-auth-test_route1_rule0;",
+				"proxy_set_header X-Auth-User $ext_auth_body_header_x_auth_user;",
 			},
 			expAbsent: []string{
+				"auth_request ",
+				"auth_request_set",
 				`proxy_set_header Content-Length "";`,
 				"proxy_pass_request_body",
 			},
@@ -9521,15 +9527,46 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 		},
 		{
-			name: "generates internal location with body forwarding on",
+			name: "generates internal location with body forwarding on and the route's body size limit",
+			locations: []http.Location{
+				{
+					Path:              "/coffee",
+					Type:              http.ExternalLocationType,
+					ClientMaxBodySize: 2097152,
+					AuthExternalRequest: &http.AuthExternalRequest{
+						InternalPath: "/_ngf-internal-ext-auth-default_route_rule0",
+						UpstreamName: "default_ext-auth_80",
+						ForwardBody:  true,
+					},
+				},
+			},
+			expected: []http.Location{
+				{
+					Path:              "/_ngf-internal-ext-auth-default_route_rule0",
+					Type:              http.AuxiliaryInternalLocationType,
+					ClientMaxBodySize: 2097152,
+					ProxyPass:         "http://default_ext-auth_80",
+					ProxySetHeaders: []http.Header{
+						{Name: "Host", Value: "$gw_api_compliant_host"},
+						{Name: "Path", Value: "$request_uri"},
+						{Name: "Method", Value: "$request_method"},
+						{Name: "Authorization", Value: "$http_authorization"},
+					},
+					ProxyPassRequestHeaders: "off",
+				},
+			},
+		},
+		{
+			name: "skips body framing headers in allowed request headers",
 			locations: []http.Location{
 				{
 					Path: "/coffee",
 					Type: http.ExternalLocationType,
 					AuthExternalRequest: &http.AuthExternalRequest{
-						InternalPath: "/_ngf-internal-ext-auth-default_route_rule0",
-						UpstreamName: "default_ext-auth_80",
-						ForwardBody:  true,
+						InternalPath:          "/_ngf-internal-ext-auth-default_route_rule0",
+						UpstreamName:          "default_ext-auth_80",
+						ForwardBody:           true,
+						AllowedRequestHeaders: []string{"content-length", "Transfer-Encoding", "X-Custom-Token"},
 					},
 				},
 			},
@@ -9543,6 +9580,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 						{Name: "Path", Value: "$request_uri"},
 						{Name: "Method", Value: "$request_method"},
 						{Name: "Authorization", Value: "$http_authorization"},
+						{Name: "X-Custom-Token", Value: "$http_x_custom_token"},
 					},
 					ProxyPassRequestHeaders: "off",
 				},

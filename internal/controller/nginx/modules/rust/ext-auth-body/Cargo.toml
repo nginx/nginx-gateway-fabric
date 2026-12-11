@@ -1,0 +1,24 @@
+[package]
+name = "ext_auth_body"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Rust NGINX module that forwards the request body to an auth_request subrequest for HTTPRoute ExternalAuth forwardBody"
+
+[lib]
+name = "ext_auth_body"
+# cdylib produces the .so for nginx; rlib is needed for `cargo test` to link the test harness
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ngx = "0.5"
+nginx-sys = "0.5"
+
+[build-dependencies]
+# Compiles src/shim.c.
+cc = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

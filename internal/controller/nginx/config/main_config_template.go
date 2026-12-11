@@ -13,6 +13,10 @@ load_module modules/ngx_http_app_protect_module.so;
 load_module modules/libai_guardrails.so;
 {{ end -}}
 
+{{ if .Conf.ExtAuthBodyEnabled -}}
+load_module modules/libext_auth_body.so;
+{{ end -}}
+
 {{ if .Conf.InferenceEnabled -}}
 load_module modules/libinference.so;
 {{ end -}}

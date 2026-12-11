@@ -234,9 +234,10 @@ gatewaylink-test: ## Run the GatewayLink integration test on a GCP VM against a 
 		$(if $(TEST_OUTDIR),--test-outdir=$(TEST_OUTDIR))
 
 .PHONY: test
-test: build-crossplane-image build-guardrails-mock-image build-large-response-backend-image ## Runs the functional tests on your kind k8s cluster
+test: build-crossplane-image build-guardrails-mock-image build-ext-auth-mock-image build-large-response-backend-image ## Runs the functional tests on your kind k8s cluster
 	kind load docker-image nginx-crossplane:latest --name $(CLUSTER_NAME)
 	kind load docker-image guardrails-mock:latest --name $(CLUSTER_NAME)
+	kind load docker-image ext-auth-mock:latest --name $(CLUSTER_NAME)
 	kind load docker-image large-response-backend:latest --name $(CLUSTER_NAME)
 	go run github.com/onsi/ginkgo/v2/ginkgo --race --randomize-all --randomize-suites --keep-going --fail-on-pending \
 		--trace -r -v --buildvcs --force-newlines $(GITHUB_OUTPUT) --procs $(GINKGO_PROCS) \
@@ -257,6 +258,10 @@ test-with-plus: check-for-plus-usage-endpoint test ## Runs the functional tests 
 .PHONY: build-guardrails-mock-image
 build-guardrails-mock-image: ## Build the guardrails mock (Guardrails API + mock LLM) image
 	docker build --platform $(GOOS)/$(GOARCH) -t guardrails-mock:latest -f guardrails-mock/Dockerfile ..
+
+.PHONY: build-ext-auth-mock-image
+build-ext-auth-mock-image: ## Build the ExternalAuth mock (auth server + backend) image
+	docker build --platform $(GOOS)/$(GOARCH) -t ext-auth-mock:latest -f ext-auth-mock/Dockerfile ..
 
 .PHONY: build-large-response-backend-image
 build-large-response-backend-image: ## Build the large-response backend image used by the ProxySettingsPolicy tests
