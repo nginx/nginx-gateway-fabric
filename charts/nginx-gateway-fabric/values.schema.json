@@ -62,6 +62,12 @@
           "title": "overwrite",
           "type": "boolean"
         },
+        "resources": {
+          "description": "The resource requests and/or limits of the cert-generator container.",
+          "required": [],
+          "title": "resources",
+          "type": "object"
+        },
         "serverTLSSecretName": {
           "default": "server-tls",
           "description": "The name of the Secret containing TLS CA, certificate, and key for the NGINX Gateway Fabric control plane\nto securely communicate with the NGINX Agent. Must exist in the same namespace that the NGINX Gateway Fabric\ncontrol plane is running in (default namespace: nginx-gateway).",
