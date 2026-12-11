@@ -60,7 +60,8 @@
     },
     {
       "matchPackageNames": [
-        "registry.access.redhat.com/ubi10/**"
+        "redhat/ubi10-minimal",
+        "docker.io/redhat/ubi10-minimal"
       ],
       "matchUpdateTypes": [
         "patch"
