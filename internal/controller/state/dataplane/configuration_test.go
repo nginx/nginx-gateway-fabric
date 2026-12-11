@@ -14900,3 +14900,34 @@ func TestDetectModuleFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestAccessLogUsesExtAuthBody(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		logging Logging
+		exp     bool
+	}{
+		{name: "no access log", logging: Logging{}, exp: false},
+		{
+			name:    "format without module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$remote_addr $status"}},
+			exp:     false,
+		},
+		{
+			name:    "format with module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status user=$ext_auth_body_header_x_user"}},
+			exp:     true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(accessLogUsesExtAuthBody(test.logging)).To(Equal(test.exp))
+		})
+	}
+}

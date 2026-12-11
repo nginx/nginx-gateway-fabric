@@ -205,7 +205,11 @@ func BuildConfiguration(
 		refCertBundles,
 	))
 
+	logging := buildLogging(gateway)
 	modFlags := detectModuleFlags(httpServers, sslServers)
+	if accessLogUsesExtAuthBody(logging) {
+		modFlags.ExtAuthBodyEnabled = true
+	}
 
 	config := Configuration{
 		HTTPServers:   httpServers,
@@ -231,7 +235,7 @@ func BuildConfiguration(
 		ExtAuthBodyEnabled:   modFlags.ExtAuthBodyEnabled,
 		BaseHTTPConfig:       baseHTTPConfig,
 		BaseStreamConfig:     baseStreamConfig,
-		Logging:              buildLogging(gateway),
+		Logging:              logging,
 		NginxPlus:            nginxPlus,
 		MainSnippets:         buildSnippetsForContext(gatewaySnippetsFilters, ngfAPIv1alpha1.NginxContextMain),
 		Policies:             buildPolicies(gateway, gateway.Policies),
@@ -2579,6 +2583,15 @@ func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
 	return flags
 }
 
+// extAuthBodyVarPrefix is the prefix of the variables the ext-auth-body module registers.
+const extAuthBodyVarPrefix = "$ext_auth_body_header_"
+
+// accessLogUsesExtAuthBody reports whether the access log format references an ext-auth-body
+// variable, which needs the module loaded even when no route uses forwardBody.
+func accessLogUsesExtAuthBody(logging Logging) bool {
+	return logging.AccessLog != nil && strings.Contains(logging.AccessLog.Format, extAuthBodyVarPrefix)
+}
+
 // buildOIDCProviderFromAuthenticationFilters builds the OIDC provider configs from the processed
 // authentication filters. It also returns any certificate bundles (CA certs and CRLs) that are needed.
 func buildOIDCProviderFromAuthenticationFilters(
@@ -3425,8 +3438,11 @@ func buildNginxPlus(gateway *graph.Gateway) NginxPlus {
 }
 
 func GetDefaultConfiguration(logger logr.Logger, g *graph.Graph, gateway *graph.Gateway) Configuration {
+	logging := buildLogging(gateway)
+
 	return Configuration{
-		Logging:            buildLogging(gateway),
+		Logging:            logging,
+		ExtAuthBodyEnabled: accessLogUsesExtAuthBody(logging),
 		NginxPlus:          NginxPlus{},
 		AuxiliarySecrets:   buildAuxiliarySecrets(g.PlusSecrets),
 		WorkerConnections:  buildWorkerConnections(gateway),

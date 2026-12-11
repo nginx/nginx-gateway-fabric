@@ -18,7 +18,8 @@
 //     sends it in the Path header (falling back to the request URI). Substring match, first hit wins:
 //     deny401 -> 401 with one WWW-Authenticate; www2 -> 401 with two; deny403 -> 403;
 //     statusNNN -> NNN; as-alice -> 200 with X-Auth-User: alice; xother -> 200 with X-Other: leak;
-//     anything else -> 200. Response bodies are always empty.
+//     as-groups -> 200 with two X-Auth-Groups values; anything else -> 200.
+//     Response bodies are always empty.
 //
 //   - -role=backend: responds 200 with the record as JSON.
 package main
@@ -115,6 +116,10 @@ func authVerdict(w http.ResponseWriter, path string) {
 		w.WriteHeader(http.StatusOK)
 	case strings.Contains(path, "xother"):
 		w.Header().Set("X-Other", "leak")
+		w.WriteHeader(http.StatusOK)
+	case strings.Contains(path, "as-groups"):
+		w.Header().Add("X-Auth-Groups", "admin")
+		w.Header().Add("X-Auth-Groups", "dev")
 		w.WriteHeader(http.StatusOK)
 	default:
 		w.WriteHeader(http.StatusOK)

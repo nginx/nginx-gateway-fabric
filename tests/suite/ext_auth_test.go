@@ -333,6 +333,7 @@ var _ = Describe("ExternalAuth forwardBody", Ordered, Label("functional", "ext-a
 		Entry("client copy is replaced by the auth value", "as-alice",
 			map[string]string{"X-Auth-User": "client-value"}, "X-Auth-User", []string{"alice"}),
 		Entry("header outside the allowlist is not copied", "xother", nil, "X-Other", nil),
+		Entry("repeated allowed header values are joined", "as-groups", nil, "X-Auth-Groups", []string{"admin, dev"}),
 	)
 
 	It("sends only allowed client headers to auth", func() {
