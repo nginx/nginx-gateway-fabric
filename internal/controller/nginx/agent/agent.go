@@ -50,10 +50,14 @@ type NginxUpdater interface {
 	// It returns true when a ConfigApplyRequest was broadcast; false when files were unchanged.
 	// configApplyFiles are files whose changes require an NGINX reload (ConfigApplyRequest).
 	// contentUpdateFiles are files whose changes do NOT require an NGINX reload (ContentUpdateRequest).
+	// volumeMounts are the user-configured volume mounts, used to mark mounted files as unmanaged.
+	// mountedFileNames are file names the control plane deterministically resolved from the volume
+	// mounts' backing Secrets/ConfigMaps
 	UpdateConfig(
 		deployment *Deployment,
 		configApplyFiles, contentUpdateFiles []File,
 		volumeMounts []v1.VolumeMount,
+		mountedFileNames []string,
 	) bool
 	UpdateUpstreamServers(deployment *Deployment, conf dataplane.Configuration)
 }
@@ -126,8 +130,9 @@ func (n *NginxUpdaterImpl) UpdateConfig(
 	deployment *Deployment,
 	configApplyFiles, contentUpdateFiles []File,
 	volumeMounts []v1.VolumeMount,
+	mountedFileNames []string,
 ) bool {
-	msg := deployment.SetFiles(configApplyFiles, contentUpdateFiles, volumeMounts)
+	msg := deployment.SetFiles(configApplyFiles, contentUpdateFiles, volumeMounts, mountedFileNames)
 	if msg == nil {
 		deployment.SetLatestConfigError(deployment.GetConfigurationStatus())
 		n.logger.V(1).Info("No changes to nginx configuration files, not sending to agent")

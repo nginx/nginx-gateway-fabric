@@ -660,7 +660,7 @@ func TestSubscribe(t *testing.T) {
 			Contents: []byte("file contents"),
 		},
 	}
-	deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	initialAction := &pb.NGINXPlusAction{
@@ -829,7 +829,7 @@ func TestSubscribe_Reset(t *testing.T) {
 			Contents: []byte("file contents"),
 		},
 	}
-	deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -1208,7 +1208,7 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 					Contents: []byte("file contents"),
 				},
 			}
-			msg := deployment.SetFiles(files, nil, []v1.VolumeMount{})
+			msg := deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 			g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
 			g.Expect(deployment.appliedConfigVersion).To(Equal(msg.ConfigVersion))
 

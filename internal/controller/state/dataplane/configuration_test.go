@@ -9360,40 +9360,62 @@ func TestBuildSnippetsForContext_DeterministicOrder(t *testing.T) {
 func TestBuildAuxiliarySecrets(t *testing.T) {
 	t.Parallel()
 
-	secretsMap := map[types.NamespacedName][]graph.PlusSecretFile{
-		{Name: "license", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportJWTToken,
-				Content: []byte("license"),
+	tests := []struct {
+		secretsMap map[types.NamespacedName][]graph.PlusSecretFile
+		expSecrets map[graph.SecretFileType][]byte
+		name       string
+	}{
+		{
+			name: "all content present",
+			secretsMap: map[types.NamespacedName][]graph.PlusSecretFile{
+				{Name: "license", Namespace: "ngf"}: {
+					{Type: graph.PlusReportJWTToken, Content: []byte("license")},
+				},
+				{Name: "ca", Namespace: "ngf"}: {
+					{Type: graph.PlusReportCACertificate, Content: []byte("ca")},
+				},
+				{Name: "client", Namespace: "ngf"}: {
+					{Type: graph.PlusReportClientSSLCertificate, Content: []byte("cert")},
+					{Type: graph.PlusReportClientSSLKey, Content: []byte("key")},
+				},
+				{Name: "proxy-creds", Namespace: "ngf"}: {
+					{Type: graph.PlusReportProxyUsername, Content: []byte("myuser")},
+					{Type: graph.PlusReportProxyPassword, Content: []byte("mypass")},
+				},
+			},
+			expSecrets: map[graph.SecretFileType][]byte{
+				graph.PlusReportJWTToken:             []byte("license"),
+				graph.PlusReportCACertificate:        []byte("ca"),
+				graph.PlusReportClientSSLCertificate: []byte("cert"),
+				graph.PlusReportClientSSLKey:         []byte("key"),
+				graph.PlusReportProxyUsername:        []byte("myuser"),
+				graph.PlusReportProxyPassword:        []byte("mypass"),
 			},
 		},
-		{Name: "ca", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportCACertificate,
-				Content: []byte("ca"),
+		{
+			name: "nil proxy credential content is excluded",
+			secretsMap: map[types.NamespacedName][]graph.PlusSecretFile{
+				{Name: "license", Namespace: "ngf"}: {
+					{Type: graph.PlusReportJWTToken, Content: []byte("license")},
+				},
+				{Name: "proxy-creds", Namespace: "ngf"}: {
+					{Type: graph.PlusReportProxyUsername, Content: nil},
+					{Type: graph.PlusReportProxyPassword, Content: nil},
+				},
 			},
-		},
-		{Name: "client", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportClientSSLCertificate,
-				Content: []byte("cert"),
-			},
-			{
-				Type:    graph.PlusReportClientSSLKey,
-				Content: []byte("key"),
+			expSecrets: map[graph.SecretFileType][]byte{
+				graph.PlusReportJWTToken: []byte("license"),
 			},
 		},
 	}
-	expSecrets := map[graph.SecretFileType][]byte{
-		graph.PlusReportJWTToken:             []byte("license"),
-		graph.PlusReportCACertificate:        []byte("ca"),
-		graph.PlusReportClientSSLCertificate: []byte("cert"),
-		graph.PlusReportClientSSLKey:         []byte("key"),
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(buildAuxiliarySecrets(test.secretsMap)).To(Equal(test.expSecrets))
+		})
 	}
-
-	g := NewWithT(t)
-
-	g.Expect(buildAuxiliarySecrets(secretsMap)).To(Equal(expSecrets))
 }
 
 func TestBuildNginxPlus(t *testing.T) {
