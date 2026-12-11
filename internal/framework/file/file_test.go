@@ -67,6 +67,7 @@ func TestWriteFilesIOErrors(t *testing.T) {
 	}
 
 	t.Run("returns a close error from the deferred close path", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		tmpFile, err := os.CreateTemp(t.TempDir(), "close-error-*.conf")
 		g.Expect(err).ToNot(HaveOccurred())
@@ -106,6 +107,7 @@ func TestWriteFilesIOErrors(t *testing.T) {
 		{
 			name: "chmod",
 			setup: func(t *testing.T) *filefakes.OSFileManagerMock {
+				t.Helper()
 				return &filefakes.OSFileManagerMock{
 					CreateFunc: func(_ string) (*os.File, error) {
 						return os.CreateTemp(t.TempDir(), "chmod-error-*")
@@ -119,6 +121,7 @@ func TestWriteFilesIOErrors(t *testing.T) {
 		{
 			name: "write",
 			setup: func(t *testing.T) *filefakes.OSFileManagerMock {
+				t.Helper()
 				return &filefakes.OSFileManagerMock{
 					CreateFunc: func(_ string) (*os.File, error) {
 						return os.CreateTemp(t.TempDir(), "write-error-*")
@@ -136,6 +139,7 @@ func TestWriteFilesIOErrors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			g := NewWithT(t)
 			mgr := tt.setup(t)
 			for _, f := range files {
@@ -151,6 +155,7 @@ func TestConvertAgentFile(t *testing.T) {
 	t.Parallel()
 
 	t.Run("converts agent files to internal files", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		agentFile := agent.File{
 			Contents: []byte("file contents"),
@@ -188,6 +193,7 @@ func TestConvertAgentFile(t *testing.T) {
 	})
 
 	t.Run("rejects agent files with unsupported permissions", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		_, err := file.Convert(agent.File{
 			Contents: []byte("file contents"),
@@ -201,6 +207,7 @@ func TestConvertAgentFile(t *testing.T) {
 	})
 
 	t.Run("rejects agent files without metadata", func(t *testing.T) {
+		t.Parallel()
 		g := NewWithT(t)
 		_, err := file.Convert(agent.File{})
 
