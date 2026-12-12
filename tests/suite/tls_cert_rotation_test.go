@@ -11,8 +11,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/tests/framework"
@@ -188,6 +190,57 @@ var _ = Describe("TLS Certificate Rotation", Ordered,
 				expect200(url1)
 				expect200(url2)
 			})
+		})
+
+		It("keeps serving on the same pod when a listener port is added", func(ctx SpecContext) {
+			port := helpers.BuildPortFwdPort(443, portFwdHTTPSPort)
+			url := helpers.BuildPortFwdURL("https://app1.example.com/", port)
+			expect200(url)
+
+			podBefore, err := resourceManager.GetPod(namespace, nginxPodName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(podBefore.Status.ContainerStatuses).To(HaveLen(1))
+			restarts := podBefore.Status.ContainerStatuses[0].RestartCount
+
+			var gateway gatewayv1.Gateway
+			key := client.ObjectKey{Namespace: namespace, Name: "gateway"}
+			Expect(resourceManager.Get(ctx, key, &gateway)).To(Succeed())
+			extra := *gateway.Spec.Listeners[0].DeepCopy()
+			extra.Name = "extra-https"
+			extra.Port = 8443
+			gateway.Spec.Listeners = append(gateway.Spec.Listeners, extra)
+			Expect(resourceManager.Update(ctx, &gateway, nil)).To(Succeed())
+			generation := gateway.Generation
+
+			checkExistingListener := func(g Gomega) {
+				resp, err := framework.Get(framework.Request{
+					URL: url, Address: address, Timeout: timeoutConfig.RequestTimeout,
+				})
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
+				pod, err := resourceManager.GetPod(namespace, nginxPodName)
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(pod.UID).To(Equal(podBefore.UID))
+				g.Expect(pod.DeletionTimestamp).To(BeNil())
+				g.Expect(pod.Status.ContainerStatuses).To(HaveLen(1))
+				g.Expect(pod.Status.ContainerStatuses[0].RestartCount).To(Equal(restarts))
+			}
+			Eventually(func(g Gomega) {
+				checkExistingListener(Default)
+				var observed gatewayv1.Gateway
+				g.Expect(resourceManager.Get(ctx, key, &observed)).To(Succeed())
+				for _, listener := range observed.Status.Listeners {
+					if listener.Name == extra.Name {
+						condition := meta.FindStatusCondition(listener.Conditions, string(gatewayv1.ListenerConditionProgrammed))
+						g.Expect(condition).ToNot(BeNil())
+						g.Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+						g.Expect(condition.ObservedGeneration).To(Equal(generation))
+						return
+					}
+				}
+				g.Expect(observed.Status.Listeners).To(ContainElement(HaveField("Name", extra.Name)))
+			}).WithTimeout(timeoutConfig.GatewayListenerUpdateTimeout).Should(Succeed())
+			Consistently(checkExistingListener, 10*time.Second, time.Second).Should(Succeed())
 		})
 	})
 

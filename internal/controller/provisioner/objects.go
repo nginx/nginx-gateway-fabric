@@ -1736,13 +1736,31 @@ func (p *NginxProvisioner) buildContainerPortsAndAnnotations(
 	nProxyCfg *graph.EffectiveNginxProxy,
 	baseAnnotations map[string]string,
 ) ([]corev1.ContainerPort, map[string]string) {
-	// Determine which port numbers have multiple protocols for naming.
+	hostPorts := configuredHostPorts(nProxyCfg)
+	var exposedReadinessPort int32
+	if isNginxReadinessProbeExposed(nProxyCfg) {
+		exposedReadinessPort = dataplane.GetNginxReadinessProbePort(nProxyCfg)
+	}
+
+	// Keep only ports with hostPort mappings and the exposed readiness port,
+	// and count protocols only across retained entries so omitted listeners
+	// cannot change declared port names.
+	declaredPorts := make([]portProtoEntry, 0, len(ports))
 	protocolsPerPort := make(map[int32]int)
 	for _, entry := range ports {
+		_, bound := hostPorts[entry.Port]
+		isExposedReadiness := exposedReadinessPort != 0 &&
+			entry.Port == exposedReadinessPort &&
+			entry.Protocol == corev1.ProtocolTCP
+		if !bound && !isExposedReadiness {
+			continue
+		}
+		declaredPorts = append(declaredPorts, entry)
 		protocolsPerPort[entry.Port]++
 	}
-	containerPorts := make([]corev1.ContainerPort, 0, len(ports))
-	for _, entry := range ports {
+
+	containerPorts := make([]corev1.ContainerPort, 0, len(declaredPorts))
+	for _, entry := range declaredPorts {
 		name := fmt.Sprintf("port-%d", entry.Port)
 		if protocolsPerPort[entry.Port] > 1 {
 			name = fmt.Sprintf("port-%d-%s", entry.Port, strings.ToLower(string(entry.Protocol)))
@@ -1751,6 +1769,7 @@ func (p *NginxProvisioner) buildContainerPortsAndAnnotations(
 			Name:          name,
 			ContainerPort: entry.Port,
 			Protocol:      entry.Protocol,
+			HostPort:      hostPorts[entry.Port],
 		}
 		containerPorts = append(containerPorts, containerPort)
 	}
@@ -1768,6 +1787,7 @@ func (p *NginxProvisioner) buildContainerPortsAndAnnotations(
 		containerPorts = append(containerPorts, corev1.ContainerPort{
 			Name:          "metrics",
 			ContainerPort: metricsPort,
+			HostPort:      hostPorts[metricsPort],
 		})
 
 		podAnnotations["prometheus.io/scrape"] = "true"
@@ -1784,6 +1804,26 @@ func (p *NginxProvisioner) buildContainerPortsAndAnnotations(
 	})
 
 	return containerPorts, podAnnotations
+}
+
+// configuredHostPorts returns host port mappings for the effective workload.
+func configuredHostPorts(nProxyCfg *graph.EffectiveNginxProxy) map[int32]int32 {
+	if nProxyCfg == nil || nProxyCfg.Kubernetes == nil {
+		return nil
+	}
+
+	var mappings []ngfAPIv1alpha2.HostPort
+	if nProxyCfg.Kubernetes.Deployment != nil {
+		mappings = nProxyCfg.Kubernetes.Deployment.Container.HostPorts
+	} else if nProxyCfg.Kubernetes.DaemonSet != nil {
+		mappings = nProxyCfg.Kubernetes.DaemonSet.Container.HostPorts
+	}
+
+	ports := make(map[int32]int32, len(mappings))
+	for _, mapping := range mappings {
+		ports[mapping.ContainerPort] = mapping.Port
+	}
+	return ports
 }
 
 // buildNginxContainer builds the base NGINX container.
@@ -2031,14 +2071,6 @@ func (p *NginxProvisioner) applyUserConfiguration(
 		if containerSpec.Debug != nil && *containerSpec.Debug {
 			container.Command = append(container.Command, "/agent/entrypoint.sh")
 			container.Args = append(container.Args, "debug")
-		}
-
-		for _, hostPort := range containerSpec.HostPorts {
-			for i, port := range container.Ports {
-				if hostPort.ContainerPort == port.ContainerPort {
-					container.Ports[i].HostPort = hostPort.Port
-				}
-			}
 		}
 
 		spec.Spec.Containers[0] = container
