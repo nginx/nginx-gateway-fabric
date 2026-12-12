@@ -2,9 +2,9 @@ package licensing_test
 
 import (
 	"context"
+	"testing"
 
 	"github.com/go-logr/logr"
-	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -15,23 +15,23 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
-var _ = Describe("DeploymentContextCollector", func() {
-	var (
-		clusterID = "test-uid"
+func TestDeploymentContextCollector(t *testing.T) {
+	t.Parallel()
 
-		kubeNamespace = &v1.Namespace{
+	t.Run("collects the deployment context", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+		clusterID := "test-uid"
+		kubeNamespace := &v1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: metav1.NamespaceSystem,
 				UID:  "test-uid",
 			},
 		}
 
-		nodeList = &v1.NodeList{
+		nodeList := &v1.NodeList{
 			Items: []v1.Node{{}},
 		}
-	)
-
-	It("collects the deployment context", func() {
 		collector := licensing.NewDeploymentContextCollector(licensing.DeploymentContextCollectorConfig{
 			K8sClientReader: fake.NewFakeClient(kubeNamespace, nodeList),
 			PodUID:          "pod-uid",
@@ -45,11 +45,13 @@ var _ = Describe("DeploymentContextCollector", func() {
 		}
 
 		depCtx, err := collector.Collect(context.Background(), logr.Discard())
-		Expect(err).ToNot(HaveOccurred())
-		Expect(depCtx).To(Equal(expCtx))
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(depCtx).To(Equal(expCtx))
 	})
 
-	It("returns an error and default deployment context if cluster info isn't found", func() {
+	t.Run("returns an error and default deployment context if cluster info isn't found", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
 		collector := licensing.NewDeploymentContextCollector(licensing.DeploymentContextCollectorConfig{
 			K8sClientReader: fake.NewFakeClient(),
 			PodUID:          "pod-uid",
@@ -61,8 +63,8 @@ var _ = Describe("DeploymentContextCollector", func() {
 		}
 
 		depCtx, err := collector.Collect(context.Background(), logr.Discard())
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("error collecting cluster ID and cluster node count"))
-		Expect(depCtx).To(Equal(expCtx))
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring("error collecting cluster ID and cluster node count"))
+		g.Expect(depCtx).To(Equal(expCtx))
 	})
-})
+}
