@@ -93,7 +93,7 @@ on:
           BuildKit version to use for Docker builds.
         required: false
         type: string
-        default: 'v0.32.2' # renovate: datasource=docker depName=moby/buildkit
+        default: 'v0.35.1' # renovate: datasource=docker depName=moby/buildkit
       binfmt_version:
         description: |
           Binfmt version to use for multi-arch builds.
