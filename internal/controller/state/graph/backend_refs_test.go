@@ -2246,6 +2246,131 @@ func TestCreateBackend(t *testing.T) {
 	g.Expect(backend.IsMirrorBackend).To(BeTrue())
 }
 
+func TestCreateBackendRefForBackendSessionPersistence(t *testing.T) {
+	t.Parallel()
+
+	routeNsName := types.NamespacedName{Namespace: "test", Name: "route"}
+	backendNsName := types.NamespacedName{Namespace: "test", Name: "backend"}
+	sessionType := gatewayv1.CookieBasedSessionPersistence
+
+	spConfig := &SessionPersistenceConfig{
+		Name:        "sp_backend_test_backend",
+		Idx:         "backend_test_backend",
+		Path:        "/",
+		SessionType: gatewayv1.CookieBasedSessionPersistence,
+		Valid:       true,
+	}
+
+	makeReferencedBackend := func(sp *SessionPersistenceConfig) map[types.NamespacedName]*ReferencedBackend {
+		return map[types.NamespacedName]*ReferencedBackend{
+			backendNsName: {
+				Source: &apisx.XBackend{
+					Spec: apisx.BackendSpec{
+						Type: apisx.BackendTypeEndpointSelector,
+						Port: apisx.BackendPort{Number: 8080},
+					},
+				},
+				PodSelector:              map[string]string{"app": "backend"},
+				SessionPersistenceConfig: sp,
+				Valid:                    true,
+				Conditions:               []conditions.Condition{conditions.NewBackendAccepted()},
+			},
+		}
+	}
+
+	makeRef := func(routeSP *SessionPersistenceConfig) RouteBackendRef {
+		return RouteBackendRef{
+			BackendRef: gatewayv1.BackendRef{
+				BackendObjectReference: gatewayv1.BackendObjectReference{
+					Group: helpers.GetPointer[gatewayv1.Group](apisx.GroupName),
+					Kind:  helpers.GetPointer[gatewayv1.Kind](kinds.Backend),
+					Name:  gatewayv1.ObjectName(backendNsName.Name),
+				},
+			},
+			SessionPersistence: routeSP,
+		}
+	}
+
+	refPath := field.NewPath("spec").Child("rules").Index(0).Child("backendRefs").Index(0)
+
+	t.Run("backend SP applied when no route-level SP", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		referencedBackends := makeReferencedBackend(spConfig)
+		ref := makeRef(nil)
+
+		backendRef, conds := createBackendRefForBackend(ref, routeNsName.Namespace, referencedBackends, refPath, 1)
+
+		g.Expect(conds).To(BeEmpty())
+		g.Expect(backendRef.Valid).To(BeTrue())
+		g.Expect(backendRef.SessionPersistence).To(Equal(spConfig))
+		g.Expect(referencedBackends[backendNsName].Conditions).To(HaveLen(1))
+		g.Expect(referencedBackends[backendNsName].Conditions[0].Status).
+			To(Equal(metav1.ConditionTrue))
+	})
+
+	t.Run("no SP on backend — route-level SP passes through unchanged", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		routeSP := &SessionPersistenceConfig{
+			Name:        "sp_route_test_0",
+			Idx:         "route_test_0",
+			Path:        "/",
+			SessionType: sessionType,
+			Valid:       true,
+		}
+
+		referencedBackends := makeReferencedBackend(nil)
+		ref := makeRef(routeSP)
+
+		backendRef, conds := createBackendRefForBackend(ref, routeNsName.Namespace, referencedBackends, refPath, 1)
+
+		g.Expect(conds).To(BeEmpty())
+		g.Expect(backendRef.Valid).To(BeTrue())
+		g.Expect(backendRef.SessionPersistence).To(BeNil())
+	})
+
+	t.Run("conflict: both backend and route-level SP set", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		routeSP := &SessionPersistenceConfig{
+			Name:        "sp_route_test_0",
+			Idx:         "route_test_0",
+			Path:        "/",
+			SessionType: sessionType,
+			Valid:       true,
+		}
+
+		referencedBackends := makeReferencedBackend(spConfig)
+		ref := makeRef(routeSP)
+
+		backendRef, conds := createBackendRefForBackend(ref, routeNsName.Namespace, referencedBackends, refPath, 1)
+
+		// Route gets an UnsupportedValue condition.
+		g.Expect(conds).To(HaveLen(1))
+		g.Expect(conds[0].Type).To(Equal(string(gatewayv1.RouteConditionResolvedRefs)))
+		g.Expect(conds[0].Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(conds[0].Reason).To(Equal(string(gatewayv1.RouteReasonUnsupportedValue)))
+		g.Expect(conds[0].Message).To(ContainSubstring("sessionPersistence is set on both"))
+
+		// BackendRef remains valid for routing
+		g.Expect(backendRef.Valid).To(BeTrue())
+		g.Expect(backendRef.SessionPersistence).To(BeNil())
+
+		// Backend gets an Accepted=False condition appended (overrides the initial Accepted=True).
+		backendConds := referencedBackends[backendNsName].Conditions
+		g.Expect(backendConds).To(HaveLen(2))
+		last := backendConds[len(backendConds)-1]
+		g.Expect(last.Type).To(Equal(string(apisx.BackendConditionAccepted)))
+		g.Expect(last.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(last.Reason).To(Equal(string(conditions.BackendReasonUnsupportedValue)))
+		g.Expect(last.Message).To(ContainSubstring("sessionPersistence is set on both"))
+	})
+}
+
 func TestGetServicePort(t *testing.T) {
 	t.Parallel()
 	svc := &v1.Service{

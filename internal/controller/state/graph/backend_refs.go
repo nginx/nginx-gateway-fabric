@@ -344,6 +344,11 @@ func resolveBackendRef(
 // createBackendRefForBackend builds the BackendRef for a validated backendRef that targets a Backend.
 // A Backend is not a Service: it has no Service port, ExternalName, BackendTLSPolicy, or AppProtocol. Its
 // endpoints and port come from the Backend itself.
+//
+// If the Backend has sessionPersistence configured and the route rule also has sessionPersistence,
+// both are disallowed simultaneously: a condition is added to the route and the Backend's Accepted
+// condition is overridden to False. This is a temporary safeguard for the transition period while
+// route-level sessionPersistence is deprecated in favor of the Backend resource.
 func createBackendRefForBackend(
 	ref RouteBackendRef,
 	routeNs string,
@@ -351,14 +356,14 @@ func createBackendRefForBackend(
 	refPath *field.Path,
 	weight int32,
 ) (BackendRef, []conditions.Condition) {
+	backendNsName := backendNsNameFromRef(ref.BackendRef, routeNs)
 	backendRef := BackendRef{
-		BackendNsName:         backendNsNameFromRef(ref.BackendRef, routeNs),
+		BackendNsName:         backendNsName,
 		Weight:                weight,
 		IsMirrorBackend:       ref.MirrorBackendIdx != nil,
 		IsExternalAuthBackend: ref.ExternalAuthBackendIdx != nil,
 		IsBackend:             true,
 		EndpointPickerConfig:  ref.EndpointPickerConfig,
-		SessionPersistence:    ref.SessionPersistence,
 	}
 
 	refBackend, conds := resolveBackendRef(ref, routeNs, referencedBackends, refPath)
@@ -371,7 +376,21 @@ func createBackendRefForBackend(
 	backendRef.BackendPort = int32(refBackend.Source.Spec.Port.Number)
 	backendRef.Valid = true
 
-	return backendRef, nil
+	if refBackend.SessionPersistenceConfig != nil {
+		if ref.SessionPersistence != nil {
+			conflictMsg := fmt.Sprintf(
+				"sessionPersistence is set on both the route rule and the referenced Backend %s/%s; "+
+					"remove sessionPersistence from one of them",
+				backendNsName.Namespace, backendNsName.Name,
+			)
+			refBackend.Conditions = append(refBackend.Conditions, conditions.NewBackendNotAccepted(conflictMsg))
+			conds = append(conds, conditions.NewRouteBackendRefUnsupportedValue(conflictMsg))
+		} else {
+			backendRef.SessionPersistence = refBackend.SessionPersistenceConfig
+		}
+	}
+
+	return backendRef, conds
 }
 
 // invalidateRuleIfExternalAuthBackendUnresolved marks a rule's filters invalid when it carries an

@@ -17,9 +17,14 @@ import (
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation/validationfakes"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
+
+// emptyMockValidator is a zero-value HTTP fields validator mock used in tests that do not exercise
+// session persistence — all methods return their zero values.
+var emptyMockValidator = &validationfakes.HTTPFieldsValidatorMock{}
 
 var backendNsName = types.NamespacedName{Namespace: "test", Name: "xbackend"}
 
@@ -243,7 +248,7 @@ func TestBuildReferencedBackends(t *testing.T) {
 			expectMessage:  "The Backend sets fields that are not supported: spec.tls",
 		},
 		{
-			name:      "XBackend with a protocol is not accepted",
+			name:      "XBackend with unsupported protocol is not accepted",
 			routeRefs: []RouteBackendRef{backendRef},
 			backends: backendWith(func(b *apisx.XBackend) {
 				b.Spec.Protocol = helpers.GetPointer(apisx.BackendProtocolH2C)
@@ -253,27 +258,35 @@ func TestBuildReferencedBackends(t *testing.T) {
 			expectMessage:  "The Backend sets fields that are not supported: spec.protocol",
 		},
 		{
-			name:      "XBackend with session persistence is not accepted",
+			name:      "XBackend with protocol GRPC is accepted",
 			routeRefs: []RouteBackendRef{backendRef},
 			backends: backendWith(func(b *apisx.XBackend) {
-				b.Spec.SessionPersistence = &apisx.SessionPersistence{}
+				b.Spec.Protocol = helpers.GetPointer(apisx.BackendProtocolGRPC)
 			}),
 			expectSource:   true,
+			expectValid:    true,
 			expectSelector: map[string]string{"app": "app1"},
-			expectMessage:  "The Backend sets fields that are not supported: spec.sessionPersistence",
 		},
 		{
-			name:      "XBackend with several unsupported fields lists all of them",
+			name:      "XBackend with protocol HTTP is accepted",
 			routeRefs: []RouteBackendRef{backendRef},
 			backends: backendWith(func(b *apisx.XBackend) {
-				b.Spec.TLS = &apisx.BackendTLS{Mode: apisx.BackendTLSModeClientAndServer}
-				b.Spec.Protocol = helpers.GetPointer(apisx.BackendProtocolHTTP2)
-				b.Spec.SessionPersistence = &apisx.SessionPersistence{}
+				b.Spec.Protocol = helpers.GetPointer(apisx.BackendProtocolHTTP)
 			}),
 			expectSource:   true,
+			expectValid:    true,
 			expectSelector: map[string]string{"app": "app1"},
-			expectMessage: "The Backend sets fields that are not supported: " +
-				"spec.tls, spec.protocol, spec.sessionPersistence",
+		},
+		{
+			name:      "XBackend with session persistence is accepted",
+			routeRefs: []RouteBackendRef{backendRef},
+			backends: backendWith(func(b *apisx.XBackend) {
+				cookieType := gatewayv1.CookieBasedSessionPersistence
+				b.Spec.SessionPersistence = &gatewayv1.SessionPersistence{Type: &cookieType}
+			}),
+			expectSource:   true,
+			expectValid:    true,
+			expectSelector: map[string]string{"app": "app1"},
 		},
 	}
 
@@ -285,7 +298,7 @@ func TestBuildReferencedBackends(t *testing.T) {
 			routes := createBackendHTTPRoute(routeNsName, gwNsName, test.routeRefs...)
 			gws := createBackendTestGateway(gwNsName)
 
-			referenced := buildReferencedBackends(routes, gws, test.backends, nil, logr.Discard())
+			referenced := buildReferencedBackends(routes, gws, test.backends, nil, emptyMockValidator, logr.Discard())
 
 			if test.expectNilMap {
 				g.Expect(referenced).To(BeNil())
@@ -340,6 +353,155 @@ func TestBuildReferencedBackends(t *testing.T) {
 	}
 }
 
+func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gw"}
+	routeNsName := types.NamespacedName{Namespace: "test", Name: "route"}
+	appLabel := map[gatewayv1.LabelKey]gatewayv1.LabelValue{"app": "app1"}
+
+	cookieName := gatewayv1.CookieName("my-cookie")
+	cookiePath := "/api"
+	sessionType := gatewayv1.CookieBasedSessionPersistence
+	headerType := gatewayv1.HeaderBasedSessionPersistence
+
+	backendRef := createBackendResourceRef(
+		nil,
+		helpers.GetPointer(apisx.GroupName),
+		helpers.GetPointer(kinds.Backend),
+	)
+
+	backendWith := func(sp *gatewayv1.SessionPersistence) map[types.NamespacedName]*apisx.XBackend {
+		backend := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, appLabel)
+		backend.Spec.SessionPersistence = sp
+		return map[types.NamespacedName]*apisx.XBackend{backendNsName: backend}
+	}
+
+	validDuration := gatewayv1.Duration("1h")
+
+	// validator that returns the duration string unchanged (simulates valid duration).
+	durationValidator := &validationfakes.HTTPFieldsValidatorMock{
+		ValidateDurationFunc: func(duration string) (string, error) {
+			return duration, nil
+		},
+	}
+
+	tests := []struct {
+		sp               *gatewayv1.SessionPersistence
+		expectedSPConfig *SessionPersistenceConfig
+		name             string
+		expectValid      bool
+		expectAccepted   bool
+	}{
+		{
+			name:             "no session persistence — SP config is nil",
+			sp:               nil,
+			expectedSPConfig: nil,
+			expectValid:      true,
+			expectAccepted:   true,
+		},
+		{
+			name: "cookie SP with no name — name is auto-generated",
+			sp:   &gatewayv1.SessionPersistence{Type: &sessionType},
+			expectedSPConfig: &SessionPersistenceConfig{
+				Name:        "sp_xbackend_test_backend",
+				Idx:         "xbackend_test_backend",
+				Path:        "/",
+				SessionType: gatewayv1.CookieBasedSessionPersistence,
+				Valid:       true,
+			},
+			expectValid:    true,
+			expectAccepted: true,
+		},
+		{
+			name: "cookie SP with explicit name and path",
+			sp: &gatewayv1.SessionPersistence{
+				Type: &sessionType,
+				Cookie: &gatewayv1.CookieConfig{
+					Name: &cookieName,
+					Path: &cookiePath,
+				},
+			},
+			expectedSPConfig: &SessionPersistenceConfig{
+				Name:        "my-cookie",
+				Idx:         "xbackend_test_backend",
+				Path:        "/api",
+				SessionType: gatewayv1.CookieBasedSessionPersistence,
+				Valid:       true,
+			},
+			expectValid:    true,
+			expectAccepted: true,
+		},
+		{
+			name: "cookie SP with absoluteTimeout on permanent cookie",
+			sp: &gatewayv1.SessionPersistence{
+				Type:            &sessionType,
+				AbsoluteTimeout: &validDuration,
+				Cookie: &gatewayv1.CookieConfig{
+					LifetimeType: helpers.GetPointer(gatewayv1.PermanentCookieLifetimeType),
+				},
+			},
+			expectedSPConfig: &SessionPersistenceConfig{
+				Name:        "sp_xbackend_test_backend",
+				Idx:         "xbackend_test_backend",
+				Expiry:      "1h",
+				Path:        "/",
+				SessionType: gatewayv1.CookieBasedSessionPersistence,
+				Valid:       true,
+			},
+			expectValid:    true,
+			expectAccepted: true,
+		},
+		{
+			// Header SP is an unsupported field: Backend is not valid for routing (same
+			// treatment as spec.tls and spec.protocol) and Accepted=False is set.
+			name:             "header SP — not supported, Backend rejected with Accepted=False",
+			sp:               &gatewayv1.SessionPersistence{Type: &headerType},
+			expectedSPConfig: nil,
+			expectValid:      false,
+			expectAccepted:   false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			routes := createBackendHTTPRoute(routeNsName, gwNsName, backendRef)
+			gws := createBackendTestGateway(gwNsName)
+
+			referenced := buildReferencedBackends(
+				routes,
+				gws,
+				backendWith(test.sp),
+				nil,
+				durationValidator,
+				logr.Discard(),
+			)
+
+			g.Expect(referenced).To(HaveKey(backendNsName))
+			refBackend := referenced[backendNsName]
+
+			g.Expect(refBackend.Valid).To(Equal(test.expectValid))
+			g.Expect(refBackend.SessionPersistenceConfig).To(Equal(test.expectedSPConfig))
+
+			// The last condition in the slice is the effective one (DeduplicateConditions
+			// is applied later in status prep; here we check the raw slice).
+			g.Expect(refBackend.Conditions).NotTo(BeEmpty())
+			lastCond := refBackend.Conditions[len(refBackend.Conditions)-1]
+			if test.expectAccepted {
+				g.Expect(lastCond.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(lastCond.Reason).To(Equal(string(apisx.BackendReasonAccepted)))
+			} else {
+				g.Expect(lastCond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(lastCond.Reason).To(Equal(string(conditions.BackendReasonUnsupportedValue)))
+				g.Expect(lastCond.Message).NotTo(BeEmpty())
+			}
+		})
+	}
+}
+
 func TestBuildReferencedBackendsWithoutGatewaysAndRoutes(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -353,9 +515,9 @@ func TestBuildReferencedBackendsWithoutGatewaysAndRoutes(t *testing.T) {
 		createBackendResourceRef(nil, helpers.GetPointer(apisx.GroupName), helpers.GetPointer(kinds.Backend)),
 	)
 
-	g.Expect(buildReferencedBackends(routes, nil, nil, nil, logr.Discard())).To(BeNil())
+	g.Expect(buildReferencedBackends(routes, nil, nil, nil, emptyMockValidator, logr.Discard())).To(BeNil())
 	g.Expect(
-		buildReferencedBackends(nil, createBackendTestGateway(gwNsName), nil, nil, logr.Discard()),
+		buildReferencedBackends(nil, createBackendTestGateway(gwNsName), nil, nil, emptyMockValidator, logr.Discard()),
 	).To(BeNil())
 }
 
@@ -382,6 +544,7 @@ func TestBuildReferencedBackendsRouteNotBelongingToGateway(t *testing.T) {
 			),
 		},
 		nil,
+		emptyMockValidator,
 		logr.Discard(),
 	)
 
@@ -435,6 +598,7 @@ func TestBuildReferencedBackendsRouteWithoutUpstreams(t *testing.T) {
 					),
 				},
 				nil,
+				emptyMockValidator,
 				logr.Discard(),
 			)
 
