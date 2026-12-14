@@ -100,6 +100,35 @@ on:
         required: false
         type: string
         default: 'qemu-v10.2.3' # renovate: datasource=docker depName=tonistiigi/binfmt
+      f5_repo_host:
+        description: |
+          F5 Artifactory hostname for OS package mirroring. When non-empty,
+          Artifactory credentials are mounted as build secrets and OS package
+          repos are routed through this host. Callers gate this so that PR
+          builds use the public repos (empty default).
+        required: false
+        type: string
+        default: ''
+      f5_alpine_repo:
+        description: Artifactory repository path for Alpine packages.
+        required: false
+        type: string
+        default: ''
+      f5_debian_repo:
+        description: Artifactory repository path for Debian packages.
+        required: false
+        type: string
+        default: ''
+      f5_debian_security_repo:
+        description: Artifactory repository path for Debian security packages.
+        required: false
+        type: string
+        default: ''
+      f5_ubi_repo:
+        description: Artifactory repository path for UBI packages.
+        required: false
+        type: string
+        default: ''
       staging:
         description: |
           Build for release prep: push to the staging registry and install
@@ -461,18 +490,18 @@ jobs:
             HTTPS_PROXY=${{ env.HTTPS_PROXY }}
             NO_PROXY=${{ env.NO_PROXY }}
             ${{ inputs.rust_modules_artifact != '' && 'RUST_MODULES_DIR=rust-modules' || '' }}
-            ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' && format('F5_REPO_HOST={0}', vars.F5_REPO_HOST) || '' }}
-            ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' && format('F5_ALPINE_REPO={0}', vars.F5_ALPINE_REPO) || '' }}
-            ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' && format('F5_DEBIAN_REPO={0}', vars.F5_DEBIAN_REPO) || '' }}
-            ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' && format('F5_DEBIAN_SECURITY_REPO={0}', vars.F5_DEBIAN_SECURITY_REPO) || '' }}
-            ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' && format('F5_UBI_REPO={0}', vars.F5_UBI_REPO) || '' }}
+            ${{ inputs.f5_repo_host != '' && format('F5_REPO_HOST={0}', inputs.f5_repo_host) || '' }}
+            ${{ inputs.f5_alpine_repo != '' && format('F5_ALPINE_REPO={0}', inputs.f5_alpine_repo) || '' }}
+            ${{ inputs.f5_debian_repo != '' && format('F5_DEBIAN_REPO={0}', inputs.f5_debian_repo) || '' }}
+            ${{ inputs.f5_debian_security_repo != '' && format('F5_DEBIAN_SECURITY_REPO={0}', inputs.f5_debian_security_repo) || '' }}
+            ${{ inputs.f5_ubi_repo != '' && format('F5_UBI_REPO={0}', inputs.f5_ubi_repo) || '' }}
           secret-envs: |
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.crt=NGINX_CRT' || '' }}
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.key=NGINX_KEY' || '' }}
             ${{ inputs.staging && 'nginx-pkg-hosts=NGINX_PKG_HOSTS' || '' }}
             ${{ env.GOPROXY != '' && 'goproxy=GOPROXY' || '' }}
-            ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
-            ${{ inputs.docker_registry != 'docker.io' && inputs.docker_registry != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
+            ${{ inputs.f5_repo_host != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
+            ${{ inputs.f5_repo_host != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
 
       # Minted after the build: one from before it expires during a long build.
       - name: Get an Id Token for the staging push

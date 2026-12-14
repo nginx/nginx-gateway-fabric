@@ -510,6 +510,11 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      f5_repo_host: ${{ vars.F5_REPO_HOST }}
+      f5_alpine_repo: ${{ vars.F5_ALPINE_REPO }}
+      f5_debian_repo: ${{ vars.F5_DEBIAN_REPO }}
+      f5_debian_security_repo: ${{ vars.F5_DEBIAN_SECURITY_REPO }}
+      f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
       # OSS images go to staging too, so publish promotes every image from
       # one place rather than testing a mix of staged and public builds.
       goproxy: 'artifactory'
@@ -542,6 +547,11 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      f5_repo_host: ${{ vars.F5_REPO_HOST }}
+      f5_alpine_repo: ${{ vars.F5_ALPINE_REPO }}
+      f5_debian_repo: ${{ vars.F5_DEBIAN_REPO }}
+      f5_debian_security_repo: ${{ vars.F5_DEBIAN_SECURITY_REPO }}
+      f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
       # Licensed packages come from the staging package host: a release ships
       # a specific patched NGINX Plus build, so it must resolve that package.
       goproxy: 'artifactory'
@@ -574,6 +584,11 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      f5_repo_host: ${{ vars.F5_REPO_HOST }}
+      f5_alpine_repo: ${{ vars.F5_ALPINE_REPO }}
+      f5_debian_repo: ${{ vars.F5_DEBIAN_REPO }}
+      f5_debian_security_repo: ${{ vars.F5_DEBIAN_SECURITY_REPO }}
+      f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
       goproxy: 'artifactory'
       staging: true
     permissions:
@@ -599,6 +614,11 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      f5_repo_host: ${{ vars.F5_REPO_HOST }}
+      f5_alpine_repo: ${{ vars.F5_ALPINE_REPO }}
+      f5_debian_repo: ${{ vars.F5_DEBIAN_REPO }}
+      f5_debian_security_repo: ${{ vars.F5_DEBIAN_SECURITY_REPO }}
+      f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
       staging: true
       goproxy: 'artifactory'
     permissions:
