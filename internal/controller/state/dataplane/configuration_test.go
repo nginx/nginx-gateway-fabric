@@ -14926,6 +14926,11 @@ func TestAccessLogUsesExtAuthBody(t *testing.T) {
 			exp:     true,
 		},
 		{
+			name:    "format with uppercase module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status user=$EXT_AUTH_BODY_HEADER_X_User"}},
+			exp:     true,
+		},
+		{
 			name:    "module variable name as literal text",
 			logging: Logging{AccessLog: &AccessLog{Format: "$status ext_auth_body_header_x_user"}},
 			exp:     false,
