@@ -2592,7 +2592,7 @@ func accessLogUsesExtAuthBody(logging Logging) bool {
 	if logging.AccessLog == nil {
 		return false
 	}
-	format := logging.AccessLog.Format
+	format := strings.ToLower(logging.AccessLog.Format)
 
 	return strings.Contains(format, "$"+extAuthBodyVarPrefix) || strings.Contains(format, "${"+extAuthBodyVarPrefix)
 }
