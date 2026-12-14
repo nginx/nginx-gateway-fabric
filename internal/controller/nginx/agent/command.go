@@ -823,7 +823,9 @@ func (cs *commandService) setInitialConfig(
 	errs = append(errs, upstreamErrs...)
 
 	allErr := errors.Join(errs...)
-	if allErr == nil {
+	// Initial configuration only replays the last cached upstream actions. If a desired update
+	// failed, keep the timeout so its scheduled retry cannot be cancelled by this reconnect.
+	if allErr == nil && deployment.GetLatestUpstreamError() == nil {
 		deployment.ClearPodPushTimeout(grpcInfo.ConnectionKey())
 	}
 

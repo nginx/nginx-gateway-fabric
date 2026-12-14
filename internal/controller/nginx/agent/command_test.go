@@ -2597,13 +2597,14 @@ func TestSetInitialConfig_ConnectionKeyScopedClearPodPushTimeout(t *testing.T) {
 	g.Expect(err).ToNot(HaveOccurred())
 
 	store := NewDeploymentStore(&connTracker)
+	retryScheduler := &recordingRetryScheduler{}
 	cs := newCommandService(
 		logr.Discard(),
 		fakeClient,
 		store,
 		&connTracker,
 		status.NewQueue(),
-		nil,
+		retryScheduler,
 		nil,
 	)
 
@@ -2659,9 +2660,25 @@ func TestSetInitialConfig_ConnectionKeyScopedClearPodPushTimeout(t *testing.T) {
 	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoB, deployment, conn, newOKMessenger())).To(Succeed())
 	g.Expect(deployment.GetConfigurationStatus()).To(MatchError(timeoutErr))
 
+	// An acknowledged replay of cached upstream actions does not acknowledge the failed desired update.
+	deployment.SetNGINXPlusActions([]*pb.NGINXPlusAction{{
+		Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
+			UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{HttpUpstreamName: "cached"},
+		},
+	}})
+	deployment.SetLatestUpstreamError(timeoutErr)
+	msg := newOKMessenger()
+	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoA, deployment, conn, msg)).To(Succeed())
+	g.Expect(msg.SendCalls()).To(HaveLen(2))
+	g.Expect(deployment.GetConfigurationStatus()).To(MatchError(timeoutErr))
+	g.Expect(retryScheduler.snapshot()).To(BeEmpty())
+
+	deployment.SetLatestUpstreamError(nil)
+
 	// Pod A completing initial config cleanly must clear its own ConnectionKey timeout.
 	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoA, deployment, conn, newOKMessenger())).To(Succeed())
 	g.Expect(deployment.GetConfigurationStatus()).ToNot(HaveOccurred())
+	g.Expect(retryScheduler.snapshot()).To(Equal([]retryCall{{deployment: conn.ParentName}}))
 }
 
 func TestApplyInitialNGINXPlusActions_BusinessErrorThenStallTreatedAsAckTimeout(t *testing.T) {
