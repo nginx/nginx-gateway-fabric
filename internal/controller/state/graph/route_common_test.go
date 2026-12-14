@@ -4086,6 +4086,20 @@ func TestIsolateL4Listeners(t *testing.T) {
 		}
 	}
 
+	createL4RouteWithParentRef := func(
+		source *gatewayv1.TLSRoute,
+		parentRef ParentRef,
+		hostnames []gatewayv1.Hostname,
+	) *L4Route {
+		return &L4Route{
+			Source: source,
+			Spec: L4RouteSpec{
+				Hostnames: hostnames,
+			},
+			ParentRefs: []ParentRef{parentRef},
+		}
+	}
+
 	listenersAttachmentEmptyHostname := []ListenerAttachmentStatus{
 		{
 			Key:  CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "empty-hostname"),
@@ -4422,6 +4436,158 @@ func TestIsolateL4Listeners(t *testing.T) {
 		"test",
 		"collector.example.com",
 	)
+
+	sameGatewayShadowHostnames := []gatewayv1.Hostname{"api.example.com", "web.example.com"}
+	gwShadowRouteSource := createTLSRouteWithSectionNameAndPort(
+		"tls-gw-shadow-route",
+		[]parentRef{
+			{
+				parentRefNsName: client.ObjectKeyFromObject(gw),
+				sectionName:     helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+			},
+		},
+		"test",
+		sameGatewayShadowHostnames...,
+	)
+	lsShadowRouteSource := createTLSRouteWithSectionNameAndPort(
+		"tls-ls-shadow-route",
+		[]parentRef{
+			{
+				parentRefNsName: ls,
+				sectionName:     helpers.GetPointer[gatewayv1.SectionName]("api-listener"),
+			},
+		},
+		"test",
+		sameGatewayShadowHostnames...,
+	)
+	otherGwShadowRouteSource := createTLSRouteWithSectionNameAndPort(
+		"tls-other-gw-shadow-route",
+		[]parentRef{
+			{
+				parentRefNsName: client.ObjectKeyFromObject(gw1),
+				sectionName:     helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+			},
+		},
+		"test",
+		sameGatewayShadowHostnames...,
+	)
+
+	sameGatewayRoutes := []*L4Route{
+		createL4RouteWithParentRef(
+			gwShadowRouteSource,
+			ParentRef{
+				NamespacedName: client.ObjectKeyFromObject(gw),
+				GatewayNsName:  client.ObjectKeyFromObject(gw),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+							Port:              443,
+							AcceptedHostnames: []string{"api.example.com", "web.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+		createL4RouteWithParentRef(
+			lsShadowRouteSource,
+			ParentRef{
+				NamespacedName: ls,
+				GatewayNsName:  client.ObjectKeyFromObject(gw),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("api-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key:               CreateParentRefListenerKey(ls, "api-listener"),
+							Port:              443,
+							AcceptedHostnames: []string{"api.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+	}
+	sameGatewayListenerMap := map[string]hostPort{
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"): {
+			hostname:        "*.example.com",
+			port:            443,
+			parentRefNsName: client.ObjectKeyFromObject(gw),
+			gatewayNsName:   client.ObjectKeyFromObject(gw),
+		},
+		CreateParentRefListenerKey(ls, "api-listener"): {
+			hostname:        "api.example.com",
+			port:            443,
+			parentRefNsName: ls,
+			gatewayNsName:   client.ObjectKeyFromObject(gw),
+		},
+	}
+
+	unrelatedGatewayRoutes := []*L4Route{
+		createL4RouteWithParentRef(
+			gwShadowRouteSource,
+			ParentRef{
+				NamespacedName: client.ObjectKeyFromObject(gw),
+				GatewayNsName:  client.ObjectKeyFromObject(gw),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+							Port:              443,
+							AcceptedHostnames: []string{"api.example.com", "web.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+		createL4RouteWithParentRef(
+			otherGwShadowRouteSource,
+			ParentRef{
+				NamespacedName: client.ObjectKeyFromObject(gw1),
+				GatewayNsName:  client.ObjectKeyFromObject(gw1),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key: CreateParentRefListenerKey(
+								client.ObjectKeyFromObject(gw1),
+								"api-listener",
+							),
+							Port:              443,
+							AcceptedHostnames: []string{"api.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+	}
+	unrelatedGatewayListenerMap := map[string]hostPort{
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"): {
+			hostname:        "*.example.com",
+			port:            443,
+			parentRefNsName: client.ObjectKeyFromObject(gw),
+			gatewayNsName:   client.ObjectKeyFromObject(gw),
+		},
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw1), "api-listener"): {
+			hostname:        "api.example.com",
+			port:            443,
+			parentRefNsName: client.ObjectKeyFromObject(gw1),
+			gatewayNsName:   client.ObjectKeyFromObject(gw1),
+		},
+	}
 
 	tests := []struct {
 		expectedResult map[string][]ParentRef
@@ -5030,6 +5196,95 @@ func TestIsolateL4Listeners(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:        "isolate Gateway and ListenerSet listeners attached to the same Gateway",
+			routes:      sameGatewayRoutes,
+			listenerMap: sameGatewayListenerMap,
+			expectedResult: map[string][]ParentRef{
+				"tls-gw-shadow-route": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw),
+						GatewayNsName:  client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+									Port:              443,
+									AcceptedHostnames: []string{"web.example.com"},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+				"tls-ls-shadow-route": {
+					{
+						NamespacedName: ls,
+						GatewayNsName:  client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("api-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key:               CreateParentRefListenerKey(ls, "api-listener"),
+									Port:              443,
+									AcceptedHostnames: []string{"api.example.com"},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+			},
+		},
+		{
+			name:        "do not isolate listeners from unrelated Gateways",
+			routes:      unrelatedGatewayRoutes,
+			listenerMap: unrelatedGatewayListenerMap,
+			expectedResult: map[string][]ParentRef{
+				"tls-gw-shadow-route": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw),
+						GatewayNsName:  client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+									Port:              443,
+									AcceptedHostnames: []string{"api.example.com", "web.example.com"},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+				"tls-other-gw-shadow-route": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw1),
+						GatewayNsName:  client.ObjectKeyFromObject(gw1),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key: CreateParentRefListenerKey(
+										client.ObjectKeyFromObject(gw1),
+										"api-listener",
+									),
+									Port:              443,
+									AcceptedHostnames: []string{"api.example.com"},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -5144,6 +5399,20 @@ func TestIsolateL7Listeners(t *testing.T) {
 					},
 				},
 			},
+		}
+	}
+
+	createL7RouteWithParentRef := func(
+		source *gatewayv1.HTTPRoute,
+		parentRef ParentRef,
+		hostnames []gatewayv1.Hostname,
+	) *L7Route {
+		return &L7Route{
+			Source: source,
+			Spec: L7RouteSpec{
+				Hostnames: hostnames,
+			},
+			ParentRefs: []ParentRef{parentRef},
 		}
 	}
 
@@ -5516,6 +5785,158 @@ func TestIsolateL7Listeners(t *testing.T) {
 		"test",
 		routeHostname...,
 	)
+
+	sameGatewayShadowHostnames := []gatewayv1.Hostname{"api.example.com", "web.example.com"}
+	gwShadowRouteSource := createHTTPRouteWithSectionNameAndPort(
+		"gw-shadow-route",
+		[]parentRef{
+			{
+				parentRefNsName: client.ObjectKeyFromObject(gw),
+				sectionName:     helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+			},
+		},
+		"test",
+		sameGatewayShadowHostnames...,
+	)
+	lsShadowRouteSource := createHTTPRouteWithSectionNameAndPort(
+		"ls-shadow-route",
+		[]parentRef{
+			{
+				parentRefNsName: ls,
+				sectionName:     helpers.GetPointer[gatewayv1.SectionName]("api-listener"),
+			},
+		},
+		"test",
+		sameGatewayShadowHostnames...,
+	)
+	otherGwShadowRouteSource := createHTTPRouteWithSectionNameAndPort(
+		"other-gw-shadow-route",
+		[]parentRef{
+			{
+				parentRefNsName: client.ObjectKeyFromObject(gw1),
+				sectionName:     helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+			},
+		},
+		"test",
+		sameGatewayShadowHostnames...,
+	)
+
+	sameGatewayRoutes := []*L7Route{
+		createL7RouteWithParentRef(
+			gwShadowRouteSource,
+			ParentRef{
+				NamespacedName: client.ObjectKeyFromObject(gw),
+				GatewayNsName:  client.ObjectKeyFromObject(gw),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+							Port:              80,
+							AcceptedHostnames: []string{"api.example.com", "web.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+		createL7RouteWithParentRef(
+			lsShadowRouteSource,
+			ParentRef{
+				NamespacedName: ls,
+				GatewayNsName:  client.ObjectKeyFromObject(gw),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("api-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key:               CreateParentRefListenerKey(ls, "api-listener"),
+							Port:              80,
+							AcceptedHostnames: []string{"api.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+	}
+	sameGatewayListenerMap := map[string]hostPort{
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"): {
+			hostname:        "*.example.com",
+			port:            80,
+			parentRefNsName: client.ObjectKeyFromObject(gw),
+			gatewayNsName:   client.ObjectKeyFromObject(gw),
+		},
+		CreateParentRefListenerKey(ls, "api-listener"): {
+			hostname:        "api.example.com",
+			port:            80,
+			parentRefNsName: ls,
+			gatewayNsName:   client.ObjectKeyFromObject(gw),
+		},
+	}
+
+	unrelatedGatewayRoutes := []*L7Route{
+		createL7RouteWithParentRef(
+			gwShadowRouteSource,
+			ParentRef{
+				NamespacedName: client.ObjectKeyFromObject(gw),
+				GatewayNsName:  client.ObjectKeyFromObject(gw),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+							Port:              80,
+							AcceptedHostnames: []string{"api.example.com", "web.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+		createL7RouteWithParentRef(
+			otherGwShadowRouteSource,
+			ParentRef{
+				NamespacedName: client.ObjectKeyFromObject(gw1),
+				GatewayNsName:  client.ObjectKeyFromObject(gw1),
+				Idx:            0,
+				SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+				Attachment: &ParentRefAttachmentStatus{
+					Listeners: []ListenerAttachmentStatus{
+						{
+							Key: CreateParentRefListenerKey(
+								client.ObjectKeyFromObject(gw1),
+								"api-listener",
+							),
+							Port:              80,
+							AcceptedHostnames: []string{"api.example.com"},
+						},
+					},
+					Attached: true,
+				},
+			},
+			sameGatewayShadowHostnames,
+		),
+	}
+	unrelatedGatewayListenerMap := map[string]hostPort{
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"): {
+			hostname:        "*.example.com",
+			port:            80,
+			parentRefNsName: client.ObjectKeyFromObject(gw),
+			gatewayNsName:   client.ObjectKeyFromObject(gw),
+		},
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw1), "api-listener"): {
+			hostname:        "api.example.com",
+			port:            80,
+			parentRefNsName: client.ObjectKeyFromObject(gw1),
+			gatewayNsName:   client.ObjectKeyFromObject(gw1),
+		},
+	}
 
 	tests := []struct {
 		expectedResult map[string][]ParentRef
@@ -6041,6 +6462,95 @@ func TestIsolateL7Listeners(t *testing.T) {
 									AcceptedHostnames: []string{
 										"api.example.com", // Only api.example.com since listener only accepts this
 									},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+			},
+		},
+		{
+			name:         "isolate Gateway and ListenerSet listeners attached to the same Gateway",
+			routes:       sameGatewayRoutes,
+			listenersMap: sameGatewayListenerMap,
+			expectedResult: map[string][]ParentRef{
+				"gw-shadow-route": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw),
+						GatewayNsName:  client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+									Port:              80,
+									AcceptedHostnames: []string{"web.example.com"},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+				"ls-shadow-route": {
+					{
+						NamespacedName: ls,
+						GatewayNsName:  client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("api-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key:               CreateParentRefListenerKey(ls, "api-listener"),
+									Port:              80,
+									AcceptedHostnames: []string{"api.example.com"},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+			},
+		},
+		{
+			name:         "do not isolate listeners from unrelated Gateways",
+			routes:       unrelatedGatewayRoutes,
+			listenersMap: unrelatedGatewayListenerMap,
+			expectedResult: map[string][]ParentRef{
+				"gw-shadow-route": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw),
+						GatewayNsName:  client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard-listener"),
+									Port:              80,
+									AcceptedHostnames: []string{"api.example.com", "web.example.com"},
+								},
+							},
+							Attached: true,
+						},
+					},
+				},
+				"other-gw-shadow-route": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw1),
+						GatewayNsName:  client.ObjectKeyFromObject(gw1),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard-listener"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: []ListenerAttachmentStatus{
+								{
+									Key: CreateParentRefListenerKey(
+										client.ObjectKeyFromObject(gw1),
+										"api-listener",
+									),
+									Port:              80,
+									AcceptedHostnames: []string{"api.example.com"},
 								},
 							},
 							Attached: true,

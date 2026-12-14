@@ -172,7 +172,11 @@ function headersMatch(requestHeaders, headers, authHeaders, variables) {
 		//
 		// A header controlled by a pre-routing auth filter takes its value from the merged NGINX variable
 		// set by the auth response, so a client-supplied value for that header is ignored.
-		const authVar = authHeaders ? authHeaders[name.toLowerCase()] : undefined;
+		const authKey = name.toLowerCase();
+		const authVar =
+			authHeaders && Object.prototype.hasOwnProperty.call(authHeaders, authKey)
+				? authHeaders[authKey]
+				: undefined;
 		const val = authVar ? variables[authVar] : requestHeaders[name];
 
 		if (!val) {

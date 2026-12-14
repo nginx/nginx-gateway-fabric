@@ -862,6 +862,38 @@ func TestApplyPreRoutingHeaders(t *testing.T) {
 	}
 }
 
+func TestApplyPreRoutingHeadersGuardrailsAcceptEncoding(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	pr := newPreRoutingCtx("0", &dataplane.PreRouting{
+		Filters: []dataplane.HTTPExternalAuthFilter{
+			{
+				UpstreamName:           "default_auth1_8080",
+				AllowedResponseHeaders: []string{"Accept-Encoding", "X-User-Id"},
+			},
+		},
+	})
+
+	loc := http.Location{
+		ProxySetHeaders: []http.Header{
+			{Name: "Host", Value: "$gw_api_compliant_host"},
+			{Name: "Accept-Encoding", Value: ""},
+		},
+		Guardrails: &http.GuardrailsConfig{Enabled: true},
+	}
+
+	applyPreRoutingHeaders(&loc, pr, nil)
+
+	g.Expect(loc.ProxySetHeaders).To(Equal([]http.Header{
+		{Name: "Host", Value: "$gw_api_compliant_host"},
+		{Name: "Accept-Encoding", Value: ""},
+	}))
+	g.Expect(loc.PreRoutingSetHeaders).To(Equal([]http.Header{
+		{Name: "X-User-Id", Value: "$ngf_pf_0_h1"},
+	}))
+}
+
 func TestBuildPreRoutingMapsAddHeaders(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -902,6 +934,32 @@ func TestBuildPreRoutingMapsAddHeaders(t *testing.T) {
 		PathRules:  []dataplane.PathRule{testPreRoutingPathRule()},
 		PreRouting: testPreRouting(),
 	}, "0")).NotTo(ContainElement(HaveField("Variable", "$ngf_pf_0_h1_add")))
+}
+
+// Route-level ExternalAuth runs after the listener chain, so a request header forwarded to its auth
+// backend must come from the merged pre-routing value when the listener filters control it.
+func TestCreateLocationsPreRoutingRouteExternalAuthUsesMergedHeaders(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	rule := testPreRoutingPathRule()
+	internalPath := "/_ngf-internal-ext-auth-test_route_rule0"
+	rule.MatchRules[0].Filters.ExternalAuthFilter = &dataplane.HTTPExternalAuthFilter{
+		UpstreamName:          "default_route_auth_8080",
+		InternalPath:          internalPath,
+		AllowedRequestHeaders: []string{"X-User-Id", "X-Custom-Token"},
+	}
+
+	byPath := preRoutingLocs(t, testPreRouting(), rule)
+
+	g.Expect(byPath[internalPath].ProxySetHeaders).To(Equal([]http.Header{
+		{Name: "Host", Value: "$gw_api_compliant_host"},
+		{Name: "Path", Value: "$request_uri"},
+		{Name: "Method", Value: "$request_method"},
+		{Name: "Authorization", Value: "$http_authorization"},
+		{Name: "X-User-Id", Value: "$ngf_pf_0_h1"},
+		{Name: "X-Custom-Token", Value: "$http_x_custom_token"},
+	}))
 }
 
 func TestCreateLocationsPreRoutingCatchAll(t *testing.T) {
@@ -1014,9 +1072,9 @@ func TestCreateLocationsPreRoutingOIDCCallbacks(t *testing.T) {
 
 		byPath := preRoutingLocs(t, testPreRouting(), oidcRule())
 
-		// The callback and logout locations only run the chain, and the chain ends in the location
-		// that runs auth_oidc.
-		for i, path := range []string{"= /oidc/callback", "= /oidc/logout"} {
+		// The callback, logout, and front-channel logout locations only run the chain, and the chain
+		// ends in the location that runs auth_oidc.
+		for i, path := range []string{"= /oidc/callback", "= /oidc/logout", "= /oidc/fclogout"} {
 			entry := byPath[path]
 			g.Expect(entry.AuthOIDC).To(BeNil(), path)
 			g.Expect(entry.PreRoutingFilter).NotTo(BeNil(), path)
@@ -1032,13 +1090,6 @@ func TestCreateLocationsPreRoutingOIDCCallbacks(t *testing.T) {
 			g.Expect(oidc.AuthOIDC.ProviderName).To(Equal(providerName), path)
 			g.Expect(oidc.PreRoutingFilter).To(BeNil(), path)
 		}
-
-		// The front-channel logout endpoint is loaded by the IdP in an iframe, so it stays out of the
-		// chain: only the cross-site request carries the session cookie.
-		frontChannel := byPath["= /oidc/fclogout"]
-		g.Expect(frontChannel.AuthOIDC).NotTo(BeNil())
-		g.Expect(frontChannel.AuthOIDC.ProviderName).To(Equal(providerName))
-		g.Expect(frontChannel.PreRoutingFilter).To(BeNil())
 	})
 }
 
@@ -1264,8 +1315,9 @@ func TestExecuteServersPreRoutingInferenceRedirectBudget(t *testing.T) {
 }
 
 // A mirror path rule is reached only by the mirror subrequest of a request that has already run the
-// chain, so it stays out of pre-routing: entering the chain would drop internal; from its location,
-// exposing the mirror backend to clients, and would authenticate and match the copy a second time.
+// chain, so it stays out of the chain itself: entering the chain would drop internal; from its
+// location, exposing the mirror backend to clients, and would authenticate and match the copy a
+// second time. The copy still gets the headers produced by that first chain.
 func TestCreateLocationsPreRoutingMirrorRoute(t *testing.T) {
 	t.Parallel()
 
@@ -1320,7 +1372,10 @@ func TestCreateLocationsPreRoutingMirrorRoute(t *testing.T) {
 	g.Expect(mirrorLoc.Type).To(Equal(http.InternalLocationType))
 	g.Expect(mirrorLoc.PreRoutingFilter).To(BeNil())
 	g.Expect(mirrorLoc.HTTPMatchKey).To(BeEmpty())
-	g.Expect(mirrorLoc.PreRoutingSetHeaders).To(BeNil())
+	g.Expect(mirrorLoc.PreRoutingSetHeaders).To(Equal([]http.Header{
+		{Name: "X-Group", Value: "$ngf_pf_0_h0"},
+		{Name: "X-User-Id", Value: "$ngf_pf_0_h1"},
+	}))
 	g.Expect(mirrorLoc.ProxyPass).To(Equal("http://default_mirror_svc_8080$request_uri"))
 
 	entry := byPath["= /foo"]

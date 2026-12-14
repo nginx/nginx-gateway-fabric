@@ -659,6 +659,7 @@ func bindRoutesToListeners(
 
 type hostPort struct {
 	parentRefNsName types.NamespacedName
+	gatewayNsName   types.NamespacedName
 	hostname        string
 	port            v1.PortNumber
 }
@@ -668,8 +669,9 @@ func getListenerHostPortMap(listeners []*Listener) map[string]hostPort {
 
 	for _, l := range listeners {
 		hostport := hostPort{
-			hostname: getHostname(l.Source.Hostname),
-			port:     l.Source.Port,
+			hostname:      getHostname(l.Source.Hostname),
+			gatewayNsName: l.GatewayName,
+			port:          l.Source.Port,
 		}
 
 		if l.ListenerSetName.Name != "" {
@@ -715,33 +717,18 @@ func isolateHostnamesForParentRefs(parentRef []ParentRef, listenerHostnameMap ma
 		hostnamesToRemoves := make(map[string]struct{})
 		for i := range ref.Attachment.Listeners {
 			listenerAttachment := &ref.Attachment.Listeners[i]
-			key := listenerAttachment.Key
-			hostnames := listenerAttachment.AcceptedHostnames
-			if len(hostnames) == 0 {
+			currentHostname, ok := listenerHostnameMap[listenerAttachment.Key]
+			if !ok || len(listenerAttachment.AcceptedHostnames) == 0 {
 				continue
 			}
-			for _, h := range hostnames {
-				for lName, lHostPort := range listenerHostnameMap {
-					// we only want to compare the hostnames of listeners that belong to the same parentRef,
-					// because it is valid for listeners of different parentRefs to have the same hostname,
-					// even if they are on the same port.
-					if ref.NamespacedName != lHostPort.parentRefNsName {
-						continue
-					}
 
-					// skip comparison if it is a catch all listener block
-					if lHostPort.hostname == "" {
-						continue
-					}
-
-					// A listener on another port is a separate listener, so a shared hostname needs no isolation.
-					if h == lHostPort.hostname && key != lName && lHostPort.port == listenerAttachment.Port {
-						hostnamesToRemoves[h] = struct{}{}
-					}
+			for _, h := range listenerAttachment.AcceptedHostnames {
+				if hostnameShadowedByAnotherListener(ref, listenerAttachment, currentHostname.hostname, h, listenerHostnameMap) {
+					hostnamesToRemoves[h] = struct{}{}
 				}
 			}
 
-			isolatedHostnames := removeHostnames(hostnames, hostnamesToRemoves)
+			isolatedHostnames := removeHostnames(listenerAttachment.AcceptedHostnames, hostnamesToRemoves)
 			listenerAttachment.AcceptedHostnames = isolatedHostnames
 		}
 	}
@@ -756,6 +743,98 @@ func removeHostnames(hostnames []string, toRemove map[string]struct{}) []string 
 		}
 	}
 	return result
+}
+
+// hostnameShadowedByAnotherListener reports whether an accepted hostname is shadowed by another listener.
+func hostnameShadowedByAnotherListener(
+	ref ParentRef,
+	attachment *ListenerAttachmentStatus,
+	currentHostname, hostname string,
+	listenerHostnameMap map[string]hostPort,
+) bool {
+	key := attachment.Key
+
+	for lName, lHostPort := range listenerHostnameMap {
+		if lName == key || !listenerCanShadowCurrentListener(ref, currentHostname, attachment.Port, lHostPort) {
+			continue
+		}
+
+		if hostnameIsShadowed(currentHostname, hostname, lHostPort.hostname) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// listenerCanShadowCurrentListener reports whether the other listener can make the current listener hostname-less.
+func listenerCanShadowCurrentListener(
+	ref ParentRef,
+	currentHostname string,
+	port v1.PortNumber,
+	other hostPort,
+) bool {
+	if !listenersInSameGateway(ref, other) {
+		return false
+	}
+
+	// skip comparison if it is a catch all listener block
+	if other.hostname == "" {
+		return false
+	}
+
+	// Two listeners with the same hostname are peers, not shadowers.
+	if currentHostname != "" && other.hostname == currentHostname {
+		return false
+	}
+
+	// A listener on another port is a separate listener, so a shared hostname needs no isolation.
+	return other.port == port
+}
+
+// listenersInSameGateway reports whether a parentRef and listener belong to the same Gateway.
+func listenersInSameGateway(ref ParentRef, hp hostPort) bool {
+	var zero types.NamespacedName
+	if ref.GatewayNsName != zero && hp.gatewayNsName != zero {
+		return ref.GatewayNsName == hp.gatewayNsName
+	}
+	return ref.NamespacedName == hp.parentRefNsName
+}
+
+// hostnameIsShadowed reports whether an accepted hostname is fully covered by a more specific listener hostname.
+func hostnameIsShadowed(currentHostname, hostname, otherHostname string) bool {
+	if otherHostname == "" || otherHostname == currentHostname {
+		return false
+	}
+	if !listenerHostnameIsMoreSpecific(otherHostname, currentHostname) {
+		return false
+	}
+	return hostnameCoveredBy(hostname, otherHostname)
+}
+
+// listenerHostnameIsMoreSpecific reports whether the candidate listener hostname is more specific than current.
+func listenerHostnameIsMoreSpecific(candidate, current string) bool {
+	if candidate == "" || candidate == current {
+		return false
+	}
+	if current == "" {
+		return true
+	}
+	if !match(candidate, current) {
+		return false
+	}
+	return GetMoreSpecificHostname(candidate, current) == candidate
+}
+
+// hostnameCoveredBy reports whether an accepted hostname is fully covered by the candidate listener hostname.
+func hostnameCoveredBy(hostname, candidate string) bool {
+	if hostname == candidate {
+		return true
+	}
+	if strings.HasPrefix(hostname, "*.") {
+		return false
+	}
+	return match(candidate, hostname)
 }
 
 func validateParentRef(

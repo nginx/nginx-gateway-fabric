@@ -597,7 +597,7 @@ func createLocations(
 	locs = append(locs, extractUniqueJWKSLocations(locs)...)
 
 	// Add internal auth_request locations for ExternalAuth filters
-	locs = append(locs, extractExternalAuthInternalLocations(locs)...)
+	locs = append(locs, extractExternalAuthInternalLocations(locs, prCtx)...)
 
 	// Add internal locations for ai-guardrails inspection subrequests
 	locs = append(locs, extractGuardrailsInternalLocations(locs)...)
@@ -639,15 +639,19 @@ func createLocationsForRule(
 
 	switch {
 	case !needsInternalLocationsForMatches(rule) && !rule.HasInferenceBackends && !rulePR:
-		return updateExternalLocationsForRule(
-			serverID,
-			pathRuleIdx,
+		return applyPreRoutingHeadersToMirrorLocations(
+			updateExternalLocationsForRule(
+				serverID,
+				pathRuleIdx,
+				rule,
+				extLocations,
+				port,
+				keepAliveCheck,
+				disableBaseProxySetHeaders,
+				mirrorPercentage,
+			),
+			prCtx,
 			rule,
-			extLocations,
-			port,
-			keepAliveCheck,
-			disableBaseProxySetHeaders,
-			mirrorPercentage,
 		)
 	case needsInternalLocationsForMatches(rule) || rulePR:
 		chainID := strconv.Itoa(pathRuleIdx)
@@ -672,23 +676,50 @@ func createLocationsForRule(
 		locs = append(locs, internalLocations...)
 		locs = append(locs, chainLocs...)
 
-		return locs
+		return applyPreRoutingHeadersToMirrorLocations(locs, prCtx, rule)
 	case rule.HasInferenceBackends:
-		return createInferenceLocationsForRule(
-			serverID,
-			pathRuleIdx,
+		return applyPreRoutingHeadersToMirrorLocations(
+			createInferenceLocationsForRule(
+				serverID,
+				pathRuleIdx,
+				rule,
+				extLocations,
+				generator,
+				port,
+				keepAliveCheck,
+				disableBaseProxySetHeaders,
+				mirrorPercentage,
+				eppTLS,
+			),
+			prCtx,
 			rule,
-			extLocations,
-			generator,
-			port,
-			keepAliveCheck,
-			disableBaseProxySetHeaders,
-			mirrorPercentage,
-			eppTLS,
 		)
 	default:
 		return nil
 	}
+}
+
+// applyPreRoutingHeadersToMirrorLocations carries the listener auth response headers into the
+// mirror location without putting the mirror subrequest through the pre-routing chain.
+func applyPreRoutingHeadersToMirrorLocations(
+	locs []http.Location,
+	prCtx *preRoutingCtx,
+	rule dataplane.PathRule,
+) []http.Location {
+	if prCtx == nil || !strings.HasPrefix(rule.Path, http.InternalMirrorRoutePathPrefix) {
+		return locs
+	}
+
+	var mod *dataplane.HTTPHeaderFilter
+	if len(rule.MatchRules) > 0 {
+		mod = rule.MatchRules[len(rule.MatchRules)-1].Filters.RequestHeaderModifiers
+	}
+
+	for i := range locs {
+		applyPreRoutingHeaders(&locs[i], prCtx, mod)
+	}
+
+	return locs
 }
 
 // hasPrefixRootPath reports whether a path rule already catches every path on the server, in which
@@ -1030,6 +1061,10 @@ func preRoutingHeaderOwnership(
 		for _, h := range oidc.AuthZConfig.ProxySetHeaders {
 			addLower(owned, h.Name)
 		}
+	}
+	if guardrails := location.Guardrails; guardrails != nil && guardrails.Enabled {
+		addLower(owned, "Accept-Encoding")
+		addLower(kept, "Accept-Encoding")
 	}
 
 	if mod == nil {
@@ -1982,10 +2017,17 @@ func newExternalAuthLocation(
 	}
 }
 
-// extractExternalAuthInternalLocations extracts unique internal auth_request locations from a list of locations.
-func extractExternalAuthInternalLocations(locations []http.Location) []http.Location {
+// extractExternalAuthInternalLocations extracts unique internal auth_request locations from a list of
+// locations. On a server with pre-routing filters, route-level auth runs after the listener chain, so
+// headers controlled by that chain are read from their merged variables.
+func extractExternalAuthInternalLocations(locations []http.Location, pr *preRoutingCtx) []http.Location {
 	seen := make(map[string]struct{})
 	var result []http.Location
+
+	var headerValue func(string) string
+	if pr != nil {
+		headerValue = pr.finalAuthHeaderValue
+	}
 
 	for _, loc := range locations {
 		if loc.AuthExternalRequest == nil {
@@ -2005,10 +2047,21 @@ func extractExternalAuthInternalLocations(locations []http.Location) []http.Loca
 			ar.ProxySSLVerify,
 			ar.AllowedRequestHeaders,
 			ar.ForwardBody,
-			nil,
+			headerValue,
 		))
 	}
 	return result
+}
+
+// finalAuthHeaderValue returns the variable for a header read after the whole pre-routing chain has
+// run: the merged auth value for auth-controlled headers, and the client-supplied value otherwise.
+func (pr *preRoutingCtx) finalAuthHeaderValue(header string) string {
+	idx, ok := pr.indexes[strings.ToLower(header)]
+	if !ok {
+		return httpHeaderVarPrefix + headerToNginxVar(header)
+	}
+
+	return generatePreRoutingMergedVarName(pr.serverID, idx)
 }
 
 // guardrailsScansPath is the guardrails backend endpoint that inspection requests are POSTed to.
@@ -2937,8 +2990,8 @@ func findOIDCProviders(pathRules []dataplane.PathRule) []*dataplane.OIDCProvider
 
 // createOIDCLocations creates the locations for the OIDC callback paths of every provider on the
 // server: redirectURI, logoutURI and frontChannelLogoutURI. When the server has pre-routing filters,
-// the redirect and logout paths run the filter chain first and only then hand off to a named location
-// that runs auth_oidc, so a request the filters reject never reaches the IdP.
+// the callback paths run the filter chain first and only then hand off to a named location that runs
+// auth_oidc, so a request the filters reject never reaches the IdP.
 func createOIDCLocations(pathRules []dataplane.PathRule, prCtx *preRoutingCtx) []http.Location {
 	existingExact := existingExactPathSet(pathRules)
 
@@ -2969,11 +3022,7 @@ func createOIDCLocations(pathRules []dataplane.PathRule, prCtx *preRoutingCtx) [
 
 			callback := createOIDCCallbackLocation(provider, path)
 
-			// The front-channel logout endpoint is loaded by the IdP in a cross-site iframe. Keeping it
-			// out of the chain is deliberate: the chain would turn it into a same-origin request, and the
-			// session cookie is only sent on the cross-site one.
-			frontChannelLogout := provider.FrontChannelLogoutURI != nil && path == *provider.FrontChannelLogoutURI
-			if prCtx == nil || frontChannelLogout {
+			if prCtx == nil {
 				locs = append(locs, callback)
 				continue
 			}

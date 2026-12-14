@@ -361,6 +361,16 @@ describe('headersMatch', () => {
 			variables: { ngf_pf_0_x_user_id: 'admin' },
 			expected: true,
 		},
+		{
+			name: 'ignores inherited authHeaders properties',
+			headers: ['hasOwnProperty:Exact:admin'],
+			requestHeaders: {
+				hasOwnProperty: 'admin',
+			},
+			authHeaders: Object.create({ hasOwnProperty: 'ngf_pf_0_inherited' }),
+			variables: { ngf_pf_0_inherited: 'wrong' },
+			expected: true,
+		},
 	];
 
 	tests.forEach((test) => {

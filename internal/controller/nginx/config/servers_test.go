@@ -9657,7 +9657,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			result := extractExternalAuthInternalLocations(test.locations)
+			result := extractExternalAuthInternalLocations(test.locations, nil)
 			g.Expect(result).To(Equal(test.expected))
 		})
 	}
