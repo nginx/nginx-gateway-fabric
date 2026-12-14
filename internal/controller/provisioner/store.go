@@ -42,6 +42,7 @@ type NginxResources struct {
 	DataplaneKeySecret   metav1.ObjectMeta
 	DockerSecrets        []metav1.ObjectMeta
 	PlusClientSSLSecret  metav1.ObjectMeta
+	MgmtBootstrapSecret  metav1.ObjectMeta
 	ExternalLoadBalancer metav1.ObjectMeta
 	ServiceMonitor       metav1.ObjectMeta
 	MetricsService       metav1.ObjectMeta
@@ -245,6 +246,8 @@ func hasSuffix(str, suffix string) bool {
 // Callers must hold s.lock.
 func (s *store) assignNamedSecret(cfg *NginxResources, obj *corev1.Secret) bool {
 	switch name := obj.GetName(); {
+	case hasSuffix(name, NginxMgmtBootstrapSecretNameSuffix):
+		cfg.MgmtBootstrapSecret = obj.ObjectMeta
 	case hasSuffix(name, s.agentTLSSecretName):
 		cfg.AgentTLSSecret = obj.ObjectMeta
 	case hasSuffix(name, s.jwtSecretName):
@@ -469,7 +472,11 @@ func secretResourceMatches(resources *NginxResources, nsName types.NamespacedNam
 		return true
 	}
 
-	return resourceMatches(resources.PlusCASecret, nsName)
+	if resourceMatches(resources.PlusCASecret, nsName) {
+		return true
+	}
+
+	return resourceMatches(resources.MgmtBootstrapSecret, nsName)
 }
 
 func resourceMatches(objMeta metav1.ObjectMeta, nsName types.NamespacedName) bool {
@@ -557,6 +564,9 @@ func getResourceVersionForSecret(resources *NginxResources, secret *corev1.Secre
 	}
 	if resources.DataplaneKeySecret.GetName() == secret.GetName() {
 		return resources.DataplaneKeySecret.GetResourceVersion()
+	}
+	if resources.MgmtBootstrapSecret.GetName() == secret.GetName() {
+		return resources.MgmtBootstrapSecret.GetResourceVersion()
 	}
 
 	return ""
