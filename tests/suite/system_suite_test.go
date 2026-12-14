@@ -443,8 +443,12 @@ var _ = SynchronizedBeforeSuite(
 		output, err := framework.InstallGatewayAPI(*gatewayAPIVersion)
 		Expect(err).ToNot(HaveOccurred(), string(output))
 
-		output, err = framework.InstallNGFCRDs(chartPath)
-		Expect(err).ToNot(HaveOccurred(), string(output))
+		// Upgrade tests install a released chart whose helm install manages its own CRDs;
+		// pre-applying the local CRDs here would cause a field-manager conflict.
+		if !strings.Contains(GinkgoLabelFilter(), "upgrade") {
+			output, err = framework.InstallNGFCRDs(chartPath)
+			Expect(err).ToNot(HaveOccurred(), string(output))
+		}
 
 		// Install PLM once for the whole suite (it is a cluster-scoped singleton). Doing it here,
 		// before any per-proc NGF install in phase 2, ensures the storage Service and credentials
