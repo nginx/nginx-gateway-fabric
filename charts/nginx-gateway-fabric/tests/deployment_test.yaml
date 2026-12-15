@@ -53,6 +53,36 @@ tests:
           path: spec.replicas
           value: 3
 
+  - it: should omit the rollout strategy by default
+    asserts:
+      - notExists:
+          path: spec.strategy
+
+  - it: should preserve zero and percentage values for rolling updates
+    set:
+      nginxGateway.strategy:
+        type: RollingUpdate
+        rollingUpdate:
+          maxSurge: 0
+          maxUnavailable: "25%"
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 0
+              maxUnavailable: "25%"
+
+  - it: should render a recreate strategy
+    set:
+      nginxGateway.strategy.type: Recreate
+    asserts:
+      - equal:
+          path: spec.strategy
+          value:
+            type: Recreate
+
   - it: should not render pod annotations when neither podAnnotations nor metrics are enabled
     set:
       nginxGateway.podAnnotations: {}
