@@ -3199,6 +3199,99 @@ func TestBuildConfiguration_Guardrails(t *testing.T) {
 	})
 }
 
+func extAuthBodyAccessLogGateway(format string) *graph.Gateway {
+	return &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+		},
+		EffectiveNginxProxy: &graph.EffectiveNginxProxy{
+			Logging: &ngfAPIv1alpha2.NginxLogging{
+				AccessLog: &ngfAPIv1alpha2.NginxAccessLog{Format: helpers.GetPointer(format)},
+			},
+		},
+	}
+}
+
+func TestBuildConfiguration_ExtAuthBodyAccessLog(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		format string
+		exp    bool
+	}{
+		{
+			name:   "access log format references the module variable",
+			format: "$status user=$ext_auth_body_header_x_user",
+			exp:    true,
+		},
+		{
+			name:   "access log format does not reference the module variable",
+			format: "$remote_addr $status",
+			exp:    false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			gr := getNormalGraph()
+			gw := extAuthBodyAccessLogGateway(test.format)
+			gr.Gateways[gatewayNsName] = gw
+
+			result := BuildConfiguration(
+				t.Context(),
+				logr.Discard(),
+				gr,
+				gw,
+				&resolverfakes.ServiceResolverMock{},
+				false,
+				ngfAPIv1alpha2.Dual,
+			)
+
+			g.Expect(result.ExtAuthBodyEnabled).To(Equal(test.exp))
+		})
+	}
+}
+
+func TestGetDefaultConfiguration_ExtAuthBodyAccessLog(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		format string
+		exp    bool
+	}{
+		{
+			name:   "access log format references the module variable",
+			format: "$status user=$ext_auth_body_header_x_user",
+			exp:    true,
+		},
+		{
+			name:   "access log format does not reference the module variable",
+			format: "$remote_addr $status",
+			exp:    false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := GetDefaultConfiguration(
+				logr.Discard(),
+				getNormalGraph(),
+				extAuthBodyAccessLogGateway(test.format),
+			)
+
+			g.Expect(result.ExtAuthBodyEnabled).To(Equal(test.exp))
+		})
+	}
+}
+
 func TestBuildConfiguration_Plus(t *testing.T) {
 	t.Parallel()
 	fooEndpoints := []resolver.Endpoint{
