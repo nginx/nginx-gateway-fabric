@@ -282,10 +282,10 @@ jobs:
             ${{ matrix.nginx-flavor == 'plus' && format('NGINX_VERSION={0}', steps.nginx-version.outputs.nginx_version) || '' }}
             DOCKER_REGISTRY=${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
             ${{ needs.vars.outputs.buildkit_syntax != '' && format('BUILDKIT_SYNTAX={0}', needs.vars.outputs.buildkit_syntax) || '' }}
-            ${{ vars.F5_REPO_HOST != '' && format('F5_REPO_HOST={0}', vars.F5_REPO_HOST) || '' }}
-            ${{ vars.F5_ALPINE_REPO != '' && format('F5_ALPINE_REPO={0}', vars.F5_ALPINE_REPO) || '' }}
-            ${{ vars.F5_DEBIAN_REPO != '' && format('F5_DEBIAN_REPO={0}', vars.F5_DEBIAN_REPO) || '' }}
-            ${{ vars.F5_DEBIAN_SECURITY_REPO != '' && format('F5_DEBIAN_SECURITY_REPO={0}', vars.F5_DEBIAN_SECURITY_REPO) || '' }}
+            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_REPO_HOST != '' && format('F5_REPO_HOST={0}', vars.F5_REPO_HOST) || '' }}
+            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_ALPINE_REPO != '' && format('F5_ALPINE_REPO={0}', vars.F5_ALPINE_REPO) || '' }}
+            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_DEBIAN_REPO != '' && format('F5_DEBIAN_REPO={0}', vars.F5_DEBIAN_REPO) || '' }}
+            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_DEBIAN_SECURITY_REPO != '' && format('F5_DEBIAN_SECURITY_REPO={0}', vars.F5_DEBIAN_SECURITY_REPO) || '' }}
           secret-envs: |
             ${{ env.NGINX_CRT != '' && 'nginx-repo.crt=NGINX_CRT' || '' }}
             ${{ env.NGINX_KEY != '' && 'nginx-repo.key=NGINX_KEY' || '' }}
