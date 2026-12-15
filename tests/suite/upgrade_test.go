@@ -46,6 +46,7 @@ var _ = Describe("Upgrade testing", Label("nfr", "upgrade"), func() {
 		// this test is unique in that it needs to install the previous version of NGF,
 		// so we need to uninstall the version installed at the suite level, then install the custom version
 		teardown(releaseName)
+		Expect(framework.DeleteNGFCRDs(resourceManager)).To(Succeed())
 
 		cfg := setupConfig{
 			releaseName:   releaseName,

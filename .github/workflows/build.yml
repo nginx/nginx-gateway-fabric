@@ -99,7 +99,7 @@ on:
           Binfmt version to use for multi-arch builds.
         required: false
         type: string
-        default: 'qemu-v9.2.0' # renovate: datasource=docker depName=tonistiigi/binfmt
+        default: 'qemu-v10.2.3' # renovate: datasource=docker depName=tonistiigi/binfmt
       staging:
         description: |
           Build for release prep: push to the staging registry and install
@@ -571,7 +571,7 @@ jobs:
           fail-build: false
 
       - name: Upload scan result to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: ${{ !inputs.dry_run }}
         continue-on-error: true
         with:
