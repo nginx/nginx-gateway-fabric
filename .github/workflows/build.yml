@@ -484,7 +484,6 @@ jobs:
             ${{ inputs.rust_modules_artifact != '' && 'RUST_MODULES_DIR=rust-modules' || '' }}
             ${{ inputs.f5_repo_host != '' && format('F5_REPO_HOST={0}', inputs.f5_repo_host) || '' }}
             ${{ inputs.f5_alpine_repo != '' && format('F5_ALPINE_REPO={0}', inputs.f5_alpine_repo) || '' }}
-
             ${{ inputs.f5_ubi_repo != '' && format('F5_UBI_REPO={0}', inputs.f5_ubi_repo) || '' }}
           secret-envs: |
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.crt=NGINX_CRT' || '' }}
