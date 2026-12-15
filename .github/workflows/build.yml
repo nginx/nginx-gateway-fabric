@@ -102,25 +102,17 @@ on:
         default: 'qemu-v10.2.3' # renovate: datasource=docker depName=tonistiigi/binfmt
       f5_repo_host:
         description: |
-          F5 Artifactory hostname for OS package mirroring. When non-empty,
+          F5 Artifactory hostname for OS package mirroring. When set,
           Artifactory credentials are mounted as build secrets and OS package
-          repos are routed through this host. Callers gate this so that PR
-          builds use the public repos (empty default).
+          repos are routed through this host.
+          The OS repo input for the image must also be set
+          e.g, f5_alpine_repo for Alpine images, f5_ubi_repo for UBI/operator images.
+          Leave empty to use the public OS package repos.
         required: false
         type: string
         default: ''
       f5_alpine_repo:
         description: Artifactory repository path for Alpine packages.
-        required: false
-        type: string
-        default: ''
-      f5_debian_repo:
-        description: Artifactory repository path for Debian packages.
-        required: false
-        type: string
-        default: ''
-      f5_debian_security_repo:
-        description: Artifactory repository path for Debian security packages.
         required: false
         type: string
         default: ''
@@ -492,8 +484,7 @@ jobs:
             ${{ inputs.rust_modules_artifact != '' && 'RUST_MODULES_DIR=rust-modules' || '' }}
             ${{ inputs.f5_repo_host != '' && format('F5_REPO_HOST={0}', inputs.f5_repo_host) || '' }}
             ${{ inputs.f5_alpine_repo != '' && format('F5_ALPINE_REPO={0}', inputs.f5_alpine_repo) || '' }}
-            ${{ inputs.f5_debian_repo != '' && format('F5_DEBIAN_REPO={0}', inputs.f5_debian_repo) || '' }}
-            ${{ inputs.f5_debian_security_repo != '' && format('F5_DEBIAN_SECURITY_REPO={0}', inputs.f5_debian_security_repo) || '' }}
+
             ${{ inputs.f5_ubi_repo != '' && format('F5_UBI_REPO={0}', inputs.f5_ubi_repo) || '' }}
           secret-envs: |
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.crt=NGINX_CRT' || '' }}
