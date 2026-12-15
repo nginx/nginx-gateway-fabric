@@ -7,34 +7,33 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	policies "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
-	policiesfakes "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/policiesfakes"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/policiesfakes"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 )
 
-func TestPolicyCompositeValidator(t *testing.T) {
-	t.Parallel()
-
-	orangeGVK := schema.GroupVersionKind{Group: "fruit", Version: "1", Kind: "orange"}
-	orangePolicy := &policiesfakes.PolicyMock{
-		GetNameFunc: func() string {
-			return "orange"
-		},
+func newPolicy(name string) *policiesfakes.PolicyMock {
+	return &policiesfakes.PolicyMock{
+		GetNameFunc: func() string { return name },
 	}
+}
 
+func newValidator(validateMsg, globalMsg string, conflicts bool) *policiesfakes.FakeValidator {
+	return &policiesfakes.FakeValidator{
+		ValidateStub: func(_ policies.Policy) []conditions.Condition {
+			return []conditions.Condition{conditions.NewPolicyInvalid(validateMsg)}
+		},
+		ValidateGlobalSettingsStub: func(_ policies.Policy, _ *policies.GlobalSettings) []conditions.Condition {
+			return []conditions.Condition{conditions.NewPolicyInvalid(globalMsg)}
+		},
+		ConflictsStub: func(_, _ policies.Policy) bool { return conflicts },
+	}
+}
+
+func newTestManager() *policies.CompositeValidator {
 	appleGVK := schema.GroupVersionKind{Group: "fruit", Version: "1", Kind: "apple"}
-	applePolicy := &policiesfakes.PolicyMock{
-		GetNameFunc: func() string {
-			return "apple"
-		},
-	}
-
+	orangeGVK := schema.GroupVersionKind{Group: "fruit", Version: "1", Kind: "orange"}
 	bananaGVK := schema.GroupVersionKind{Group: "fruit", Version: "1", Kind: "banana"}
-	bananaPolicy := &policiesfakes.PolicyMock{
-		GetNameFunc: func() string {
-			return "banana"
-		},
-	}
 
 	mustExtractGVK := func(object client.Object) schema.GroupVersionKind {
 		switch object.GetName() {
@@ -47,98 +46,104 @@ func TestPolicyCompositeValidator(t *testing.T) {
 		}
 	}
 
-	mgr := policies.NewManager(
+	return policies.NewManager(
 		mustExtractGVK,
 		policies.ManagerConfig{
-			Validator: &policiesfakes.FakeValidator{
-				ValidateStub: func(_ policies.Policy) []conditions.Condition {
-					return []conditions.Condition{conditions.NewPolicyInvalid("Apple error")}
-				},
-				ValidateGlobalSettingsStub: func(_ policies.Policy, _ *policies.GlobalSettings) []conditions.Condition {
-					return []conditions.Condition{conditions.NewPolicyInvalid("Apple global settings error")}
-				},
-				ConflictsStub: func(_ policies.Policy, _ policies.Policy) bool { return true },
-			},
-			GVK: appleGVK,
+			Validator: newValidator("Apple error", "Apple global settings error", true),
+			GVK:       appleGVK,
 		},
 		policies.ManagerConfig{
-			Validator: &policiesfakes.FakeValidator{
-				ValidateStub: func(_ policies.Policy) []conditions.Condition {
-					return []conditions.Condition{conditions.NewPolicyInvalid("Orange error")}
-				},
-				ValidateGlobalSettingsStub: func(_ policies.Policy, _ *policies.GlobalSettings) []conditions.Condition {
-					return []conditions.Condition{conditions.NewPolicyInvalid("Orange global settings error")}
-				},
-				ConflictsStub: func(_ policies.Policy, _ policies.Policy) bool { return false },
-			},
-			GVK: orangeGVK,
+			Validator: newValidator("Orange error", "Orange global settings error", false),
+			GVK:       orangeGVK,
 		},
 		policies.ManagerConfig{
 			Validator: &policiesfakes.FakeValidator{},
 			GVK:       bananaGVK,
 		},
 	)
+}
 
-	t.Run("Validation", func(t *testing.T) {
-		t.Parallel()
-		t.Run("Policy is registered with manager", func(t *testing.T) {
+func TestPolicyCompositeValidator(t *testing.T) {
+	t.Parallel()
+
+	mgr := newTestManager()
+
+	tests := []struct {
+		policy       policies.Policy
+		name         string
+		expValidate  string
+		expGlobal    string
+		expConflicts bool
+	}{
+		{
+			name:         "apple",
+			policy:       newPolicy("apple"),
+			expValidate:  "Apple error",
+			expGlobal:    "Apple global settings error",
+			expConflicts: true,
+		},
+		{
+			name:         "orange",
+			policy:       newPolicy("orange"),
+			expValidate:  "Orange error",
+			expGlobal:    "Orange global settings error",
+			expConflicts: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			t.Run("Validates the policy", func(t *testing.T) {
-				t.Parallel()
-				g := NewWithT(t)
-				globalSettings := &policies.GlobalSettings{}
+			g := NewWithT(t)
 
-				conds := mgr.Validate(applePolicy)
-				g.Expect(conds).To(HaveLen(1))
-				g.Expect(conds[0].Message).To(Equal("Apple error"))
+			conds := mgr.Validate(test.policy)
+			g.Expect(conds).To(HaveLen(1))
+			g.Expect(conds[0].Message).To(Equal(test.expValidate))
 
-				conds = mgr.ValidateGlobalSettings(applePolicy, globalSettings)
-				g.Expect(conds).To(HaveLen(1))
-				g.Expect(conds[0].Message).To(Equal("Apple global settings error"))
-				conds = mgr.Validate(orangePolicy)
-				g.Expect(conds).To(HaveLen(1))
-				g.Expect(conds[0].Message).To(Equal("Orange error"))
+			conds = mgr.ValidateGlobalSettings(test.policy, &policies.GlobalSettings{})
+			g.Expect(conds).To(HaveLen(1))
+			g.Expect(conds[0].Message).To(Equal(test.expGlobal))
 
-				conds = mgr.ValidateGlobalSettings(orangePolicy, globalSettings)
-				g.Expect(conds).To(HaveLen(1))
-				g.Expect(conds[0].Message).To(Equal("Orange global settings error"))
-			})
-			t.Run("Returns whether the policies conflict", func(t *testing.T) {
-				t.Parallel()
-				g := NewWithT(t)
-				g.Expect(mgr.Conflicts(applePolicy, applePolicy)).To(BeTrue())
-				g.Expect(mgr.Conflicts(orangePolicy, orangePolicy)).To(BeFalse())
-			})
+			g.Expect(mgr.Conflicts(test.policy, test.policy)).To(Equal(test.expConflicts))
 		})
-		t.Run("Policy is not registered with manager", func(t *testing.T) {
+	}
+}
+
+func TestPolicyCompositeValidatorPanics(t *testing.T) {
+	t.Parallel()
+
+	mgr := newTestManager()
+	bananaPolicy := newPolicy("banana")
+
+	tests := []struct {
+		fn   func()
+		name string
+	}{
+		{
+			name: "panics on call to validate when policy is not registered",
+			fn: func() {
+				_ = mgr.Validate(&policiesfakes.PolicyMock{})
+			},
+		},
+		{
+			name: "panics on call to conflicts when policy is not registered",
+			fn: func() {
+				_ = mgr.Conflicts(&policiesfakes.PolicyMock{}, &policiesfakes.PolicyMock{})
+			},
+		},
+		{
+			name: "panics on call to conflicts when no validator is registered for policy",
+			fn: func() {
+				_ = mgr.Conflicts(bananaPolicy, bananaPolicy)
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			t.Run("Panics on call to validate", func(t *testing.T) {
-				t.Parallel()
-				g := NewWithT(t)
-				validate := func() {
-					_ = mgr.Validate(&policiesfakes.PolicyMock{})
-				}
-
-				g.Expect(validate).To(Panic())
-			})
-			t.Run("panics on call to conflicts", func(t *testing.T) {
-				t.Parallel()
-				g := NewWithT(t)
-				conflict := func() {
-					_ = mgr.Conflicts(&policiesfakes.PolicyMock{}, &policiesfakes.PolicyMock{})
-				}
-
-				g.Expect(conflict).To(Panic())
-			})
-			t.Run("panics on call to conflicts when no validator is registered for policy", func(t *testing.T) {
-				t.Parallel()
-				g := NewWithT(t)
-				conflict := func() {
-					_ = mgr.Conflicts(bananaPolicy, bananaPolicy)
-				}
-
-				g.Expect(conflict).To(Panic())
-			})
+			g := NewWithT(t)
+			g.Expect(test.fn).To(Panic())
 		})
-	})
+	}
 }

@@ -60,49 +60,52 @@ func TestCompositePolicyGenerator(t *testing.T) {
 
 	generator := policies.NewCompositeGenerator(fakeGen1, fakeGen2)
 
-	t.Run("returns proper server content", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		expFiles := policies.GenerateResultFiles{
-			{Name: "gen1Server", Content: []byte("gen1Server-content")},
-			{Name: "gen2Server", Content: []byte("gen2Server-content")},
-		}
+	tests := []struct {
+		generate func() policies.GenerateResultFiles
+		name     string
+		expFiles policies.GenerateResultFiles
+	}{
+		{
+			name:     "returns proper server content",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForServer(nil, http.Server{}) },
+			expFiles: policies.GenerateResultFiles{
+				{Name: "gen1Server", Content: []byte("gen1Server-content")},
+				{Name: "gen2Server", Content: []byte("gen2Server-content")},
+			},
+		},
+		{
+			name:     "returns proper location content",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForLocation(nil, http.Location{}) },
+			expFiles: policies.GenerateResultFiles{
+				{Name: "gen1Location", Content: []byte("gen1Location-content")},
+				{Name: "gen2Location", Content: []byte("gen2Location-content")},
+			},
+		},
+		{
+			name:     "returns proper stream server content",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForStreamServer(nil) },
+			expFiles: policies.GenerateResultFiles{
+				{Name: "gen1StreamServer", Content: []byte("gen1StreamServer-content")},
+				{Name: "gen2StreamServer", Content: []byte("gen2StreamServer-content")},
+			},
+		},
+		{
+			name:     "returns proper internal location content",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForInternalLocation(nil) },
+			expFiles: policies.GenerateResultFiles{
+				{Name: "gen1IntLocation", Content: []byte("gen1IntLocation-content")},
+				{Name: "gen2IntLocation", Content: []byte("gen2IntLocation-content")},
+			},
+		},
+	}
 
-		g.Expect(generator.GenerateForServer(nil, http.Server{})).To(BeEquivalentTo(expFiles))
-	})
-
-	t.Run("returns proper location content", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		expFiles := policies.GenerateResultFiles{
-			{Name: "gen1Location", Content: []byte("gen1Location-content")},
-			{Name: "gen2Location", Content: []byte("gen2Location-content")},
-		}
-
-		g.Expect(generator.GenerateForLocation(nil, http.Location{})).To(BeEquivalentTo(expFiles))
-	})
-
-	t.Run("returns proper stream server content", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		expFiles := policies.GenerateResultFiles{
-			{Name: "gen1StreamServer", Content: []byte("gen1StreamServer-content")},
-			{Name: "gen2StreamServer", Content: []byte("gen2StreamServer-content")},
-		}
-
-		g.Expect(generator.GenerateForStreamServer(nil)).To(BeEquivalentTo(expFiles))
-	})
-
-	t.Run("returns proper internal location content", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		expFiles := policies.GenerateResultFiles{
-			{Name: "gen1IntLocation", Content: []byte("gen1IntLocation-content")},
-			{Name: "gen2IntLocation", Content: []byte("gen2IntLocation-content")},
-		}
-
-		g.Expect(generator.GenerateForInternalLocation(nil)).To(BeEquivalentTo(expFiles))
-	})
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(test.generate()).To(BeEquivalentTo(test.expFiles))
+		})
+	}
 }
 
 func TestUnimplementedPolicyGenerator(t *testing.T) {
@@ -110,27 +113,33 @@ func TestUnimplementedPolicyGenerator(t *testing.T) {
 
 	generator := policies.UnimplementedGenerator{}
 
-	t.Run("returns nil for GenerateForServer", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		g.Expect(generator.GenerateForServer(nil, http.Server{})).To(BeNil())
-	})
+	tests := []struct {
+		generate func() policies.GenerateResultFiles
+		name     string
+	}{
+		{
+			name:     "GenerateForServer",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForServer(nil, http.Server{}) },
+		},
+		{
+			name:     "GenerateForLocation",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForLocation(nil, http.Location{}) },
+		},
+		{
+			name:     "GenerateForStreamServer",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForStreamServer(nil) },
+		},
+		{
+			name:     "GenerateForInternalLocation",
+			generate: func() policies.GenerateResultFiles { return generator.GenerateForInternalLocation(nil) },
+		},
+	}
 
-	t.Run("returns nil for GenerateForLocation", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		g.Expect(generator.GenerateForLocation(nil, http.Location{})).To(BeNil())
-	})
-
-	t.Run("returns nil for GenerateForStreamServer", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		g.Expect(generator.GenerateForStreamServer(nil)).To(BeNil())
-	})
-
-	t.Run("returns nil for GenerateForInternalLocation", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-		g.Expect(generator.GenerateForInternalLocation(nil)).To(BeNil())
-	})
+	for _, test := range tests {
+		t.Run("returns nil for "+test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(test.generate()).To(BeNil())
+		})
+	}
 }
