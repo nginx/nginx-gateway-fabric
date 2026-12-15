@@ -272,7 +272,7 @@ var _ = Describe("ExternalAuth forwardBody", Ordered, Label("functional", "ext-a
 				Should(Succeed())
 		},
 		// The fixed-length entries can be removed once NGF runs the HTTPRouteExternalAuthForwardBodyLimit
-		// conformance test.
+		// conformance test (kubernetes-sigs/gateway-api#5527, not yet in a release).
 		Entry("fixed-length body at maxSize",
 			extAuthBodyCase{name: "atlimit", method: http.MethodPost, size: 1024}, http.StatusOK),
 		Entry("fixed-length body over maxSize",
