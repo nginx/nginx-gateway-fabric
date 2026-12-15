@@ -6,7 +6,7 @@
 //! set `preserve_body`). Unlike `auth_request`, the subrequest keeps the body and client method.
 //!
 //! Re-entry: no state -> read body; not done -> NGX_AGAIN; done -> apply verdict.
-//! Body read errors (e.g. 413) are returned unchanged.
+//! Body read errors (NGX_ERROR, or a status such as 413) are returned unchanged.
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
@@ -64,9 +64,9 @@ pub(crate) unsafe extern "C" fn ext_auth_body_access_handler(
         }
 
         // As in the mirror module: body_read_handler runs inline or later from a read event.
-        // Errors (e.g. 413) are returned as-is; the handler then never runs.
+        // Errors are returned as-is; the handler then never runs.
         let rc = ngx_http_read_client_request_body(r, Some(body_read_handler));
-        if rc >= NGX_HTTP_SPECIAL_RESPONSE as ngx_int_t {
+        if body_read_failed(rc) {
             return rc;
         }
 
@@ -74,6 +74,11 @@ pub(crate) unsafe extern "C" fn ext_auth_body_access_handler(
         ngx::ffi::ngx_http_finalize_request(r, Status::NGX_DONE.into());
         Status::NGX_DONE.into()
     }
+}
+
+/// A failed read returns NGX_ERROR (from a body filter) or an HTTP status, and never calls the handler.
+fn body_read_failed(rc: ngx_int_t) -> bool {
+    rc == Status::NGX_ERROR.into() || rc >= NGX_HTTP_SPECIAL_RESPONSE as ngx_int_t
 }
 
 unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
@@ -279,4 +284,27 @@ unsafe fn list_elts(list: &ngx::ffi::ngx_list_t) -> impl Iterator<Item = *const 
         }
         None
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_read_failed_detects_errors() {
+        let cases: [(ngx_int_t, bool); 9] = [
+            (Status::NGX_OK.into(), false),
+            (Status::NGX_AGAIN.into(), false),
+            (Status::NGX_DONE.into(), false),
+            (Status::NGX_DECLINED.into(), false),
+            (Status::NGX_ERROR.into(), true),
+            (NGX_HTTP_SPECIAL_RESPONSE as ngx_int_t, true),
+            (400, true),
+            (413, true),
+            (NGX_HTTP_INTERNAL_SERVER_ERROR as ngx_int_t, true),
+        ];
+        for (rc, want) in cases {
+            assert_eq!(body_read_failed(rc), want, "rc {rc}");
+        }
+    }
 }
