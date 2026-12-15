@@ -213,9 +213,12 @@ var _ = Describe("TLS Certificate Rotation", Ordered,
 			generation := gateway.Generation
 
 			checkExistingListener := func(g Gomega) {
-				resp, err := framework.Get(framework.Request{
-					URL: url, Address: address, Timeout: timeoutConfig.RequestTimeout,
-				})
+				resp, err := framework.Get(
+					framework.Request{
+						URL: url, Address: address, Timeout: timeoutConfig.RequestTimeout,
+					},
+					framework.WithContextDisabled(),
+				)
 				g.Expect(err).ToNot(HaveOccurred())
 				g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
 				pod, err := resourceManager.GetPod(namespace, nginxPodName)
@@ -239,7 +242,10 @@ var _ = Describe("TLS Certificate Rotation", Ordered,
 					}
 				}
 				g.Expect(observed.Status.Listeners).To(ContainElement(HaveField("Name", extra.Name)))
-			}).WithTimeout(timeoutConfig.GatewayListenerUpdateTimeout).Should(Succeed())
+			}).
+				WithTimeout(timeoutConfig.GatewayListenerUpdateTimeout).
+				WithPolling(500 * time.Millisecond).
+				Should(Succeed())
 			Consistently(checkExistingListener, 10*time.Second, time.Second).Should(Succeed())
 		})
 	})
