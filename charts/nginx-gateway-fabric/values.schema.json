@@ -1604,6 +1604,12 @@
           "title": "snippetsFilters",
           "type": "object"
         },
+        "strategy": {
+          "description": "The rollout strategy for the NGINX Gateway Fabric control plane Deployment. Leave empty to use Kubernetes defaults.",
+          "required": [],
+          "title": "strategy",
+          "type": "object"
+        },
         "terminationGracePeriodSeconds": {
           "default": 30,
           "description": "The termination grace period of the NGINX Gateway Fabric control plane pod.",
