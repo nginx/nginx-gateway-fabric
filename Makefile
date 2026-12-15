@@ -30,11 +30,11 @@ GO_LINKER_FLAGS = $(GO_LINKER_FLAGS_OPTIMIZATIONS) $(GO_LINKER_FlAGS_VARS)
 # renovate: datasource=github-tags depName=golangci/golangci-lint
 GOLANGCI_LINT_VERSION = v2.15.0
 # renovate: datasource=github-tags depName=gardener/gardener
-LOGCHECK_VERSION = v1.155.2
+LOGCHECK_VERSION = v1.156.0
 # renovate: datasource=docker depName=kindest/node
 KIND_K8S_VERSION = v1.37.0
 # renovate: datasource=github-tags depName=norwoodj/helm-docs
-HELM_DOCS_VERSION = v1.14.2
+HELM_DOCS_VERSION = v1.15.1
 # helm unit-test download URL for helm 4
 HELM_UNITTEST_INSTALL = https://github.com/helm-unittest/helm-unittest.git --verify=false
 # renovate: datasource=github-tags depName=ahmetb/gen-crd-api-reference-docs
