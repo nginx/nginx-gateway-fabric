@@ -373,22 +373,26 @@ func TestGenerateMCP(t *testing.T) {
 		"otel_span_attr \"mcp.server.name\" $ngf_mcp_server_name;",
 		"otel_span_name $ngf_mcp_span_name;",
 		"client_body_buffer_size 64k;",
-		"js_body_filter ngf_mcp.observe buffer_type=buffer;",
+		"js_var $ngf_mcp_sampled on;\njs_body_filter ngf_mcp.observe buffer_type=buffer;",
 	}
 
 	tests := []struct {
 		annotations   map[string]string
 		policySpan    *string
+		ratio         *int32
 		policyAttrs   []ngfAPIv1alpha1.SpanAttribute
 		expStrings    []string
 		notExpStrings []string
 		name          string
 		telemetryConf dataplane.Telemetry
+		// expRedirectBuffer is true when the redirect location must set the MCP request body buffer.
+		expRedirectBuffer bool
 	}{
 		{
-			name:        "all MCP keys from the policy",
-			policyAttrs: allMCPKeys,
-			expStrings:  allMCPStrings,
+			name:              "all MCP keys from the policy",
+			policyAttrs:       allMCPKeys,
+			expStrings:        allMCPStrings,
+			expRedirectBuffer: true,
 		},
 		{
 			name: "all MCP keys from NginxProxy",
@@ -405,7 +409,8 @@ func TestGenerateMCP(t *testing.T) {
 					{Key: "mcp.server.name"},
 				},
 			},
-			expStrings: allMCPStrings,
+			expStrings:        allMCPStrings,
+			expRedirectBuffer: true,
 		},
 		{
 			name: "request-side keys only, no body filter",
@@ -416,7 +421,8 @@ func TestGenerateMCP(t *testing.T) {
 				"otel_span_attr \"gen_ai.tool.name\" $ngf_mcp_tool_name;",
 				"client_body_buffer_size 64k;",
 			},
-			notExpStrings: []string{"js_body_filter", "$ngf_mcp_span_name"},
+			notExpStrings:     []string{"js_body_filter", "$ngf_mcp_sampled", "$ngf_mcp_span_name"},
+			expRedirectBuffer: true,
 		},
 		{
 			name: "response-side keys only, no buffer size",
@@ -444,7 +450,8 @@ func TestGenerateMCP(t *testing.T) {
 				"otel_span_attr \"mcp.server.name\" \"weather\";\notel_span_attr \"mcp.method.name\" $ngf_mcp_method;",
 				"otel_span_name $ngf_mcp_span_name;",
 			},
-			notExpStrings: []string{"js_body_filter", "$ngf_mcp_server_name"},
+			notExpStrings:     []string{"js_body_filter", "$ngf_mcp_server_name"},
+			expRedirectBuffer: true,
 		},
 		{
 			name: "policy span name wins over MCP span name",
@@ -455,7 +462,8 @@ func TestGenerateMCP(t *testing.T) {
 			expStrings: []string{
 				"otel_span_name \"my-span\";",
 			},
-			notExpStrings: []string{"$ngf_mcp_span_name"},
+			notExpStrings:     []string{"$ngf_mcp_span_name"},
+			expRedirectBuffer: true,
 		},
 		{
 			name:        "gRPC location leaves out MCP keys",
@@ -492,6 +500,23 @@ func TestGenerateMCP(t *testing.T) {
 			},
 			notExpStrings: []string{"client_body_buffer_size"},
 		},
+		{
+			name:        "tracing off with ratio 0 doesn't read the bodies",
+			policyAttrs: allMCPKeys,
+			ratio:       helpers.GetPointer[int32](0),
+			expStrings: []string{
+				"otel_span_attr \"mcp.method.name\" $ngf_mcp_method;",
+			},
+			notExpStrings: []string{"client_body_buffer_size", "js_body_filter", "$ngf_mcp_sampled"},
+		},
+		{
+			name:        "sampled variable uses the ratio variable",
+			policyAttrs: []ngfAPIv1alpha1.SpanAttribute{{Key: "rpc.status_code"}},
+			ratio:       helpers.GetPointer[int32](25),
+			expStrings: []string{
+				"js_var $ngf_mcp_sampled $otel_ratio_25;",
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -508,6 +533,7 @@ func TestGenerateMCP(t *testing.T) {
 				Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
 					Tracing: &ngfAPIv1alpha2.Tracing{
 						Strategy:       ngfAPIv1alpha2.TraceStrategyRatio,
+						Ratio:          test.ratio,
 						SpanName:       test.policySpan,
 						SpanAttributes: test.policyAttrs,
 					},
@@ -535,7 +561,11 @@ func TestGenerateMCP(t *testing.T) {
 
 			g.Expect(string(redirect[0].Content)).ToNot(ContainSubstring("otel_span_attr"))
 			g.Expect(string(redirect[0].Content)).ToNot(ContainSubstring("js_body_filter"))
-			g.Expect(string(redirect[0].Content)).ToNot(ContainSubstring("client_body_buffer_size"))
+			if test.expRedirectBuffer {
+				g.Expect(string(redirect[0].Content)).To(ContainSubstring("client_body_buffer_size 64k;"))
+			} else {
+				g.Expect(string(redirect[0].Content)).ToNot(ContainSubstring("client_body_buffer_size"))
+			}
 		})
 	}
 }

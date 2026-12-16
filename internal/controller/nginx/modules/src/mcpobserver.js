@@ -5,6 +5,14 @@
 const MAX_BYTES = 65536;
 const RPC_STATUS_CODE_VAR = 'ngf_mcp_rpc_status_code';
 const SERVER_NAME_VAR = 'ngf_mcp_server_name';
+const SAMPLED_VAR = 'ngf_mcp_sampled';
+
+// Returns true if the request is traced. The variable holds the location's otel_trace value:
+// "on" or "1" when traced, "off" or "0" when not.
+function sampled(r) {
+	const value = r.variables[SAMPLED_VAR];
+	return value === 'on' || value === '1';
+}
 
 // Only uncompressed JSON responses are read. SSE (text/event-stream) responses are not.
 // The upstream Content-Encoding is checked rather than the response header, because the gzip filter,
@@ -53,13 +61,13 @@ function stop(r) {
 function observe(r, data, flags) {
 	r.sendBuffer(data, flags);
 
-	if (!observable(r)) {
-		stop(r);
-		return;
-	}
-
 	let state = r.ngfMCP;
 	if (state === undefined) {
+		if (!sampled(r) || !observable(r)) {
+			r.done();
+			return;
+		}
+
 		state = { chunks: [], bytes: 0 };
 		r.ngfMCP = state;
 	}
@@ -93,4 +101,13 @@ function observe(r, data, flags) {
 	r.variables[SERVER_NAME_VAR] = values.serverName;
 }
 
-export default { observe, extract, observable, MAX_BYTES, RPC_STATUS_CODE_VAR, SERVER_NAME_VAR };
+export default {
+	observe,
+	extract,
+	observable,
+	sampled,
+	MAX_BYTES,
+	RPC_STATUS_CODE_VAR,
+	SERVER_NAME_VAR,
+	SAMPLED_VAR,
+};

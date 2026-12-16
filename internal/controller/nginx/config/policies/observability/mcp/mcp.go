@@ -44,6 +44,10 @@ const (
 // BodyFilter is the js_body_filter handler that reads response-side values.
 const BodyFilter = "ngf_mcp.observe"
 
+// VarSampled holds the location's otel_trace value, so the body filter can skip requests that aren't traced.
+// It's set with js_var in each location that has the body filter.
+const VarSampled = "$ngf_mcp_sampled"
+
 // ClientBodyBufferSize is the in-memory request body buffer size set on locations that read
 // request-side values. A body larger than the buffer is written to a temporary file, which the
 // JSON module can't read, so its attributes are empty.
@@ -250,9 +254,9 @@ map ` + VarMethodName + ` ` + VarClientName + ` {
     default $ngf_mcp_client_value;
 }
 
-map ` + VarMethodName + `:$status ` + VarErrorType + ` {
+map $status ` + VarErrorType + ` {
     volatile;
-    "~^[^:]+:(?<ngf_mcp_status>[45]\d\d)$" $ngf_mcp_status;
+    "~^[45]\d\d$" $status;
     default "";
 }
 `

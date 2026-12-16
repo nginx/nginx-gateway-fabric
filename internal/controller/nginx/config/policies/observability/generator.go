@@ -30,6 +30,7 @@ otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
 client_body_buffer_size {{ .ClientBodyBufferSize }};
   {{- end }}
   {{- if .BodyFilter }}
+js_var {{ .SampledVariable }} {{ .Strategy }};
 js_body_filter {{ .BodyFilter }} buffer_type=buffer;
   {{- end }}`
 
@@ -64,6 +65,9 @@ const externalRedirectTemplate = `
 otel_trace {{ .Strategy }};
   {{- if .Tracing.Context }}
 otel_trace_context {{ .Tracing.Context }};
+  {{- end }}
+  {{- if .ClientBodyBufferSize }}
+client_body_buffer_size {{ .ClientBodyBufferSize }};
   {{- end }}
 {{- end }}
 `
@@ -131,32 +135,8 @@ func (g Generator) generate(
 			fileSuffix += "_grpc"
 		}
 
-		if includeAttrs && obs.Spec.Tracing != nil {
-			attrs := g.buildSpanAttributes(obs, grpc)
-			fields["SpanAttributes"] = attrs
-
-			var requestSide, responseSide bool
-			for _, attr := range attrs {
-				switch {
-				case attr.Variable == "":
-				case mcp.IsResponseSide(attr.Key):
-					responseSide = true
-				default:
-					requestSide = true
-				}
-
-				if attr.Key == mcp.KeyMethodName && attr.Variable != "" {
-					fields["SpanNameVariable"] = mcp.VarSpanName
-				}
-			}
-
-			if requestSide && !bufferSizeSet {
-				fields["ClientBodyBufferSize"] = mcp.ClientBodyBufferSize
-			}
-
-			if responseSide {
-				fields["BodyFilter"] = mcp.BodyFilter
-			}
+		if obs.Spec.Tracing != nil {
+			g.addMCPFields(fields, obs, grpc, bufferSizeSet, includeAttrs)
 		}
 
 		if bufferSizeSet {
@@ -172,6 +152,52 @@ func (g Generator) generate(
 	}
 
 	return nil
+}
+
+// addMCPFields adds the span attributes, and the MCP span name, request body buffer size and response body
+// filter, to the template fields.
+func (g Generator) addMCPFields(
+	fields map[string]any,
+	obs *ngfAPIv1alpha2.ObservabilityPolicy,
+	grpc, bufferSizeSet, includeAttrs bool,
+) {
+	attrs := g.buildSpanAttributes(obs, grpc)
+
+	var requestSide, responseSide bool
+	for _, attr := range attrs {
+		switch {
+		case attr.Variable == "":
+		case mcp.IsResponseSide(attr.Key):
+			responseSide = true
+		default:
+			requestSide = true
+		}
+
+		if attr.Key == mcp.KeyMethodName && attr.Variable != "" {
+			fields["SpanNameVariable"] = mcp.VarSpanName
+		}
+	}
+
+	// With tracing off, NGINX doesn't evaluate the span attributes, so the request and response bodies
+	// don't need to be read.
+	tracingOff := fields["Strategy"] == "off"
+
+	// The request body buffer is also set on the location that redirects to the internal location,
+	// since the redirect location reads the request body before the internal location runs.
+	if requestSide && !bufferSizeSet && !tracingOff {
+		fields["ClientBodyBufferSize"] = mcp.ClientBodyBufferSize
+	}
+
+	if !includeAttrs {
+		return
+	}
+
+	fields["SpanAttributes"] = attrs
+
+	if responseSide && !tracingOff {
+		fields["BodyFilter"] = mcp.BodyFilter
+		fields["SampledVariable"] = mcp.VarSampled
+	}
 }
 
 // buildSpanAttributes merges the policy span attributes with the NginxProxy span attributes. When both set the

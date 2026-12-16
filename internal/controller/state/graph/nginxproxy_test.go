@@ -282,6 +282,24 @@ func TestBuildEffectiveNginxProxy(t *testing.T) {
 			}),
 		},
 		{
+			name: "gateway nginx proxy span attribute without a value doesn't keep the gateway class value",
+			gcNp: &NginxProxy{Valid: true, Source: getNginxProxy()},
+			gwNp: &NginxProxy{
+				Valid: true,
+				Source: &ngfAPIv1alpha2.NginxProxy{
+					Spec: ngfAPIv1alpha2.NginxProxySpec{
+						Telemetry: &ngfAPIv1alpha2.Telemetry{
+							SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{{Key: "mcp.method.name"}},
+						},
+					},
+				},
+			},
+			exp: getModifiedExpSpec(func(np *ngfAPIv1alpha2.NginxProxy) *ngfAPIv1alpha2.NginxProxy {
+				np.Spec.Telemetry.SpanAttributes = []ngfAPIv1alpha1.SpanAttribute{{Key: "mcp.method.name"}}
+				return np
+			}),
+		},
+		{
 			name: "gateway nginx proxy unsets slices values",
 			gcNp: &NginxProxy{Valid: true, Source: getNginxProxy()},
 			gwNp: &NginxProxy{
