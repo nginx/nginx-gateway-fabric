@@ -608,3 +608,7 @@ jobs:
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: build-${{ inputs.image }}
+
+      - name: Stop local registry
+        if: always()
+        run: docker rm -f registry || true

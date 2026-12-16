@@ -418,6 +418,9 @@ jobs:
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
+      f5_repo_host: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST || '' }}
+      f5_alpine_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO || '' }}
+      f5_ubi_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBI_REPO || '' }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -450,6 +453,9 @@ jobs:
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
+      f5_repo_host: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST || '' }}
+      f5_alpine_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO || '' }}
+      f5_ubi_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBI_REPO || '' }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -480,6 +486,9 @@ jobs:
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
+      f5_repo_host: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST || '' }}
+      f5_alpine_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO || '' }}
+      f5_ubi_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBI_REPO || '' }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
@@ -504,6 +513,8 @@ jobs:
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
+      f5_repo_host: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST || '' }}
+      f5_ubi_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBI_REPO || '' }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results
