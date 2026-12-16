@@ -66,6 +66,8 @@ jobs:
       # to remember which form it needs.
       version: ${{ steps.version.outputs.version }}
       buildkit_syntax: ${{ steps.buildkit.outputs.buildkit_syntax }}
+      registry_version: ${{ steps.vars.outputs.registry_version }}
+      sbom_scanner_version: ${{ steps.vars.outputs.sbom_scanner_version }}
     steps:
       - name: Assert the proxy runner is configured
         env:
@@ -140,10 +142,14 @@ jobs:
         run: |
           K8S_KIND_VERSION=v1.37.0 # renovate: datasource=docker depName=kindest/node
           BUILDKIT_VERSION=v0.35.2 # renovate: datasource=docker depName=moby/buildkit
+          REGISTRY_VERSION=3.0.0 # renovate: datasource=docker depName=registry
+          SBOM_SCANNER_VERSION=1.13.0 # renovate: datasource=docker depName=docker/buildkit-syft-scanner
           echo "go_path=$(go env GOPATH)" >> $GITHUB_OUTPUT
           echo "min_k8s_version=v1.32.11" >> $GITHUB_OUTPUT
           echo "k8s_latest=${K8S_KIND_VERSION}" >> $GITHUB_OUTPUT
           echo "buildkit_version=${BUILDKIT_VERSION}" >> $GITHUB_OUTPUT
+          echo "registry_version=${REGISTRY_VERSION}" >> $GITHUB_OUTPUT
+          echo "sbom_scanner_version=${SBOM_SCANNER_VERSION}" >> $GITHUB_OUTPUT
 
       - name: Resolve Dockerfile syntax frontend
         id: buildkit
@@ -510,6 +516,8 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      registry_version: ${{ needs.vars.outputs.registry_version }}
+      sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       f5_repo_host: ${{ vars.F5_REPO_HOST }}
       f5_alpine_repo: ${{ vars.F5_ALPINE_REPO }}
       f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
@@ -545,6 +553,8 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      registry_version: ${{ needs.vars.outputs.registry_version }}
+      sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       f5_repo_host: ${{ vars.F5_REPO_HOST }}
       f5_alpine_repo: ${{ vars.F5_ALPINE_REPO }}
       f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
@@ -580,6 +590,8 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      registry_version: ${{ needs.vars.outputs.registry_version }}
+      sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       f5_repo_host: ${{ vars.F5_REPO_HOST }}
       f5_alpine_repo: ${{ vars.F5_ALPINE_REPO }}
       f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
@@ -608,6 +620,8 @@ jobs:
       docker_registry: ${{ vars.DOCKER_REGISTRY }}
       ghcr_registry: ${{ vars.GHCR_REGISTRY }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
+      registry_version: ${{ needs.vars.outputs.registry_version }}
+      sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       f5_repo_host: ${{ vars.F5_REPO_HOST }}
       f5_ubi_repo: ${{ vars.F5_UBI_REPO }}
       staging: true

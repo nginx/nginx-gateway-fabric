@@ -100,6 +100,18 @@ on:
         required: false
         type: string
         default: 'qemu-v10.2.3' # renovate: datasource=docker depName=tonistiigi/binfmt
+      registry_version:
+        description: |
+          Docker Distribution registry version for the service container.
+        required: false
+        type: string
+        default: '3.0.0' # renovate: datasource=docker depName=registry
+      sbom_scanner_version:
+        description: |
+          BuildKit SBOM scanner version for SBOM attestation generation.
+        required: false
+        type: string
+        default: '1.13.0' # renovate: datasource=docker depName=docker/buildkit-syft-scanner
       f5_repo_host:
         description: |
           F5 Artifactory hostname for OS package mirroring. When set,
@@ -159,11 +171,6 @@ jobs:
       packages: write # for docker/build-push-action to push to GHCR
       id-token: write # for docker/login to login to NGINX registry
     runs-on: ${{ inputs.runner }}
-    services:
-      registry:
-        image: registry:3
-        ports:
-          - 5000:5000
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -331,6 +338,11 @@ jobs:
           username: ${{ env.ARTIFACTORY_USER }}
           password: ${{ env.ARTIFACTORY_TOKEN }}
 
+      - name: Start local registry
+        run: |
+          docker run -d -p 5000:5000 --name registry \
+            "${{ inputs.docker_registry && format('{0}/library/registry:{1}', inputs.docker_registry, inputs.registry_version) || format('registry:{0}', inputs.registry_version) }}"
+
       - name: Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -355,7 +367,7 @@ jobs:
         with:
           username: ${{ env.DOCKER_USERNAME }}
           password: ${{ env.DOCKER_PASSWORD }}
-        if: ${{ env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != '' }}
+        if: ${{ env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != '' && (inputs.docker_registry == '' || inputs.docker_registry == 'docker.io') }}
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -466,7 +478,7 @@ jobs:
           cache-to: type=gha,scope=${{ inputs.image }}${{ inputs.build-os != '' && format('-{0}', inputs.build-os) || '' }},mode=max
           pull: true
           no-cache: ${{ github.event_name != 'pull_request' }}
-          sbom: true
+          sbom: generator=${{ inputs.docker_registry || 'docker.io' }}/docker/buildkit-syft-scanner:${{ inputs.sbom_scanner_version }}
           # Not mode=max: that embeds the full GitHub event payload, including
           # branch names and commit messages, in every published image.
           provenance: mode=min
@@ -596,3 +608,7 @@ jobs:
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: build-${{ inputs.image }}
+
+      - name: Stop local registry
+        if: always()
+        run: docker rm -f registry || true
