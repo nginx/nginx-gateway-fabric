@@ -385,6 +385,7 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 		ValidateDurationFunc: func(duration string) (string, error) {
 			return duration, nil
 		},
+		ValidatePathFunc: func(string) error { return nil },
 	}
 
 	tests := []struct {

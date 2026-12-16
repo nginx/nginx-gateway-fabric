@@ -2369,8 +2369,8 @@ func TestCreateBackendRefForBackendSessionPersistence(t *testing.T) {
 		g.Expect(conds[0].Reason).To(Equal(string(gatewayv1.RouteReasonUnsupportedValue)))
 		g.Expect(conds[0].Message).To(ContainSubstring("sessionPersistence is set on both"))
 
-		// BackendRef remains valid for routing.
-		g.Expect(backendRef.Valid).To(BeTrue())
+		// The conflicting BackendRef is marked invalid so no traffic flows without persistence.
+		g.Expect(backendRef.Valid).To(BeFalse())
 		g.Expect(backendRef.SessionPersistence).To(BeNil())
 
 		// The conflict is flagged on the Backend directly so all gateway ancestors see it.

@@ -397,6 +397,7 @@ func createBackendRefForBackend(
 					"remove sessionPersistence from one of them",
 				backendNsName.Namespace, backendNsName.Name,
 			)
+			backendRef.Valid = false
 			conds = append(conds, conditions.NewRouteBackendRefUnsupportedValue(conflictMsg))
 			refBackend.Conditions = conditions.DeduplicateConditions(
 				append(refBackend.Conditions, conditions.NewBackendNotAccepted(conflictMsg)),
