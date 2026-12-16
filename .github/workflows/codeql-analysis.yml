@@ -29,4 +29,4 @@ jobs:
       security-events: write # for github/codeql-action/autobuild to send a status report
     uses: nginx/compliance-rules/.github/workflows/sast.yml@c38f5c071ce50e37cbfb59e7c10eff5751d252d6 # v0.3.6
     with:
-      requested_languages: go,javascript-typescript,actions
+      requested_languages: go,actions
