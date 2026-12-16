@@ -72,6 +72,8 @@ func TestValidatePath(t *testing.T) {
 		"path",
 		"$path",
 		"/path$",
+		`/path\`,
+		`/app\;`,
 	)
 }
 

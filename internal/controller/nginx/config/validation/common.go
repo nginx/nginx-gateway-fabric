@@ -158,6 +158,10 @@ func validatePath(path string) error {
 		return errors.New("cannot contain $")
 	}
 
+	if strings.Contains(path, `\`) {
+		return errors.New(`cannot contain \`)
+	}
+
 	return nil
 }
 

@@ -6373,7 +6373,7 @@ func TestValidateSessionPersistence(t *testing.T) {
 		v := &validationfakes.HTTPFieldsValidatorMock{}
 		v.ValidateDurationFunc = func(string) (string, error) { return "", nil }
 		v.ValidatePathFunc = func(string) error {
-			return errors.New("must start with / and must not include any whitespace character, `{`, `}` or `;`")
+			return errors.New(`cannot contain \`)
 		}
 		return v
 	}
@@ -6445,15 +6445,15 @@ func TestValidateSessionPersistence(t *testing.T) {
 			sessionPersistence: &gatewayv1.SessionPersistence{
 				Type: helpers.GetPointer(gatewayv1.CookieBasedSessionPersistence),
 				Cookie: &gatewayv1.CookieConfig{
-					Path: helpers.GetPointer("/; keepalive 7; #"),
+					Path: helpers.GetPointer(`/app\`),
 				},
 			},
 			expectedErrors: routeRuleErrors{
 				warn: field.ErrorList{
 					field.Invalid(
 						sessionPersistencePath.Child("cookie").Child("path"),
-						"/; keepalive 7; #",
-						"must start with / and must not include any whitespace character, `{`, `}` or `;`",
+						`/app\`,
+						`cannot contain \`,
 					),
 				},
 			},
