@@ -316,7 +316,8 @@ func TestBuildReferencedBackends(t *testing.T) {
 
 			if test.expectSource {
 				g.Expect(refBackend.Source).ToNot(BeNil())
-				g.Expect(refBackend.Gateways).To(ConsistOf(gwNsName))
+				g.Expect(refBackend.Gateways).To(HaveLen(1))
+				g.Expect(refBackend.Gateways[0].NsName).To(Equal(gwNsName))
 				g.Expect(refBackend.Routes).To(HaveLen(1))
 			} else {
 				g.Expect(refBackend.Source).To(BeNil())
@@ -328,7 +329,7 @@ func TestBuildReferencedBackends(t *testing.T) {
 			g.Expect(refBackend.PodSelector).To(Equal(test.expectSelector))
 
 			if !test.expectSource {
-				g.Expect(refBackend.Conditions).To(BeNil())
+				g.Expect(refBackend.Conditions).To(BeEmpty())
 			} else {
 				g.Expect(refBackend.Conditions).To(HaveLen(1))
 
@@ -633,17 +634,32 @@ func TestUniqueGatewayAncestors(t *testing.T) {
 	newGwNsName := types.NamespacedName{Namespace: "test", Name: "new-gw"}
 	gws[newGwNsName] = createGateway(newGwNsName.Name, 2*time.Minute)
 
+	toEntries := func(names ...types.NamespacedName) []BackendAncestor {
+		entries := make([]BackendAncestor, len(names))
+		for i, n := range names {
+			entries[i] = BackendAncestor{NsName: n}
+		}
+		return entries
+	}
+	entryNames := func(entries []BackendAncestor) []types.NamespacedName {
+		names := make([]types.NamespacedName, len(entries))
+		for i, e := range entries {
+			names[i] = e.NsName
+		}
+		return names
+	}
+
 	ancestors := uniqueGatewayAncestors(
-		[]types.NamespacedName{newGwNsName, gwNsName, newGwNsName, gwNsName},
+		toEntries(newGwNsName, gwNsName, newGwNsName, gwNsName),
 		gws,
 		backendNsName,
 		logr.Discard(),
 	)
-	g.Expect(ancestors).To(Equal([]types.NamespacedName{gwNsName, newGwNsName}))
+	g.Expect(entryNames(ancestors)).To(Equal([]types.NamespacedName{gwNsName, newGwNsName}))
 
 	unknownGwNsName := types.NamespacedName{Namespace: "test", Name: "unknown-gw"}
 	ancestors = uniqueGatewayAncestors(
-		[]types.NamespacedName{newGwNsName, unknownGwNsName},
+		toEntries(newGwNsName, unknownGwNsName),
 		gws,
 		backendNsName,
 		logr.Discard(),
@@ -651,23 +667,23 @@ func TestUniqueGatewayAncestors(t *testing.T) {
 	g.Expect(ancestors).To(HaveLen(2))
 
 	manyGws := make(map[types.NamespacedName]*Gateway, MaxBackendAncestors+3)
-	manyAncestors := make([]types.NamespacedName, 0, MaxBackendAncestors+3)
+	manyNames := make([]types.NamespacedName, 0, MaxBackendAncestors+3)
 
 	for i := range MaxBackendAncestors + 3 {
 		nsname := types.NamespacedName{Namespace: "test", Name: fmt.Sprintf("gw-%02d", i)}
 		manyGws[nsname] = createGateway(nsname.Name, time.Duration(i)*time.Minute)
-		manyAncestors = append(manyAncestors, nsname)
+		manyNames = append(manyNames, nsname)
 	}
 
-	slices.Reverse(manyAncestors)
+	slices.Reverse(manyNames)
 
-	ancestors = uniqueGatewayAncestors(manyAncestors, manyGws, backendNsName, logr.Discard())
+	ancestors = uniqueGatewayAncestors(toEntries(manyNames...), manyGws, backendNsName, logr.Discard())
 	g.Expect(ancestors).To(HaveLen(MaxBackendAncestors))
-	g.Expect(ancestors[0]).To(Equal(types.NamespacedName{Namespace: "test", Name: "gw-00"}))
-	g.Expect(ancestors[MaxBackendAncestors-1]).To(Equal(
+	g.Expect(ancestors[0].NsName).To(Equal(types.NamespacedName{Namespace: "test", Name: "gw-00"}))
+	g.Expect(ancestors[MaxBackendAncestors-1].NsName).To(Equal(
 		types.NamespacedName{Namespace: "test", Name: fmt.Sprintf("gw-%02d", MaxBackendAncestors-1)},
 	))
-	g.Expect(ancestors).ToNot(ContainElement(
+	g.Expect(entryNames(ancestors)).ToNot(ContainElement(
 		types.NamespacedName{Namespace: "test", Name: fmt.Sprintf("gw-%02d", MaxBackendAncestors+2)},
 	))
 }

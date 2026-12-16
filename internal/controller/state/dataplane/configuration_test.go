@@ -3457,9 +3457,14 @@ func TestNewBackendGroup_AppProtocol(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
+			var appProtocol string
+			if tc.appProtocol != nil {
+				appProtocol = *tc.appProtocol
+			}
 			backendRef := graph.BackendRef{
 				SvcNsName:   types.NamespacedName{Name: "svc", Namespace: "default"},
-				ServicePort: apiv1.ServicePort{Port: 80, AppProtocol: tc.appProtocol},
+				ServicePort: apiv1.ServicePort{Port: 80},
+				AppProtocol: appProtocol,
 				Valid:       true,
 				Weight:      1,
 			}

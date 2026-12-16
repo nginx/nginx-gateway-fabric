@@ -23,6 +23,11 @@ import (
 // It is exported because the status setter enforces it across all controllers' ancestors together.
 const MaxBackendAncestors = 32
 
+// BackendAncestor represents a Gateway ancestor of a Backend.
+type BackendAncestor struct {
+	NsName types.NamespacedName
+}
+
 // A ReferencedBackend represents a Backend referenced by a Route and the Gateways it belongs to.
 // Invalid Backends, and references to Backends that do not exist, are recorded with Valid=false so
 // the Graph can report them.
@@ -35,8 +40,8 @@ type ReferencedBackend struct {
 	SessionPersistenceConfig *SessionPersistenceConfig
 	// Gateways are the Gateways this Backend is attached to through a Route, deduplicated, ordered by
 	// creation time, and capped at MaxBackendAncestors (the limit of the Backend status).
-	Gateways []types.NamespacedName
-	// Conditions are reported on the Backend for each of its Gateways; nil when the Backend does not exist.
+	Gateways []BackendAncestor
+	// Conditions are reported on the Backend for all Gateway ancestors; nil when the Backend does not exist.
 	Conditions []conditions.Condition
 	// Routes are the Routes that reference this ReferencedBackend.
 	Routes []*L7Route
@@ -94,12 +99,14 @@ func finalizeReferencedBackends(
 			refBackend.SessionPersistenceConfig = spConfig
 			spInvalidMsg = invalidMsg
 		}
+
 		refBackend.Conditions = backendConditions(refBackend)
 		if spInvalidMsg != "" {
-			refBackend.Conditions = append(
+			refBackend.Valid = false
+			refBackend.Conditions = conditions.DeduplicateConditions(append(
 				refBackend.Conditions,
 				conditions.NewBackendNotAccepted(spInvalidMsg),
-			)
+			))
 		}
 	}
 }
@@ -142,21 +149,19 @@ func processBackendSessionPersistence(
 // time for a stable status. Gateways beyond MaxBackendAncestors are dropped and logged; the status setter
 // also leaves room for other controllers' ancestors, using the freshly fetched Backend.
 func uniqueGatewayAncestors(
-	gateways []types.NamespacedName,
+	gateways []BackendAncestor,
 	gws map[types.NamespacedName]*Gateway,
 	backendNsName types.NamespacedName,
 	logger logr.Logger,
-) []types.NamespacedName {
-	unique := make([]types.NamespacedName, 0, len(gateways))
+) []BackendAncestor {
 	seen := make(map[types.NamespacedName]struct{}, len(gateways))
+	unique := make([]types.NamespacedName, 0, len(gateways))
 
-	for _, gwNsName := range gateways {
-		if _, exists := seen[gwNsName]; exists {
-			continue
+	for _, entry := range gateways {
+		if _, ok := seen[entry.NsName]; !ok {
+			seen[entry.NsName] = struct{}{}
+			unique = append(unique, entry.NsName)
 		}
-
-		seen[gwNsName] = struct{}{}
-		unique = append(unique, gwNsName)
 	}
 
 	sortGatewaysByCreationTime(unique, gws)
@@ -169,11 +174,15 @@ func uniqueGatewayAncestors(
 				"ancestor", gwNsName.String(),
 			)
 		}
-
 		unique = unique[:MaxBackendAncestors]
 	}
 
-	return unique
+	result := make([]BackendAncestor, len(unique))
+	for i, name := range unique {
+		result[i] = BackendAncestor{NsName: name}
+	}
+
+	return result
 }
 
 // backendConditions returns the conditions NGF reports on the Backend for every Gateway using it. An
@@ -260,38 +269,48 @@ func processBackendsForGateway(
 				continue
 			}
 
-			for _, ref := range rule.RouteBackendRefs {
-				if !refIsBackend(ref.BackendRef) {
-					continue
-				}
+			processRuleBackendRefs(rule, route, gwKey, referencedBackends, backends)
+		}
+	}
+}
 
-				backendName := backendNsNameFromRef(ref.BackendRef, route.Source.GetNamespace())
+// processRuleBackendRefs registers each XBackend-typed ref in the rule against the given gateway.
+func processRuleBackendRefs(
+	rule RouteRule,
+	route *L7Route,
+	gwKey types.NamespacedName,
+	referencedBackends map[types.NamespacedName]*ReferencedBackend,
+	backends map[types.NamespacedName]*apisx.XBackend,
+) {
+	routeNs := route.Source.GetNamespace()
+	for _, ref := range rule.RouteBackendRefs {
+		if !refIsBackend(ref.BackendRef) {
+			continue
+		}
 
-				// A Route can only reference a Backend in its own namespace; validateRouteBackendRef rejects
-				// other references, so they must not affect the status or endpoints of that Backend.
-				if backendName.Namespace != route.Source.GetNamespace() {
-					continue
-				}
+		backendName := backendNsNameFromRef(ref.BackendRef, routeNs)
 
-				if _, referenced := referencedBackends[backendName]; !referenced {
-					referencedBackends[backendName] = &ReferencedBackend{
-						Gateways: make([]types.NamespacedName, 0),
-						Routes:   make([]*L7Route, 0),
-					}
-				}
+		// A Route can only reference a Backend in its own namespace; validateRouteBackendRef rejects
+		// other references, so they must not affect the status or endpoints of that Backend.
+		if backendName.Namespace != routeNs {
+			continue
+		}
 
-				if backend, exists := backends[backendName]; exists {
-					refBackend := referencedBackends[backendName]
-
-					if refBackend.Source == nil {
-						refBackend.Source = backend
-						refBackend.PodSelector = backendPodSelector(backend)
-					}
-
-					refBackend.Gateways = append(refBackend.Gateways, gwKey)
-					refBackend.Routes = append(refBackend.Routes, route)
-				}
+		if _, referenced := referencedBackends[backendName]; !referenced {
+			referencedBackends[backendName] = &ReferencedBackend{
+				Gateways: make([]BackendAncestor, 0),
+				Routes:   make([]*L7Route, 0),
 			}
+		}
+
+		if backend, exists := backends[backendName]; exists {
+			refBackend := referencedBackends[backendName]
+			if refBackend.Source == nil {
+				refBackend.Source = backend
+				refBackend.PodSelector = backendPodSelector(backend)
+			}
+			refBackend.Gateways = append(refBackend.Gateways, BackendAncestor{NsName: gwKey})
+			refBackend.Routes = append(refBackend.Routes, route)
 		}
 	}
 }

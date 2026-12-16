@@ -1011,6 +1011,7 @@ func TestAddBackendRefsToRules(t *testing.T) {
 				{
 					SvcNsName:          svcH2cNsName,
 					ServicePort:        svcH2c.Spec.Ports[0],
+					AppProtocol:        AppProtocolTypeH2C,
 					Valid:              true,
 					Weight:             1,
 					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
@@ -1026,6 +1027,7 @@ func TestAddBackendRefsToRules(t *testing.T) {
 				{
 					SvcNsName:          svcWSNsName,
 					ServicePort:        svcWS.Spec.Ports[0],
+					AppProtocol:        AppProtocolTypeWS,
 					Valid:              true,
 					Weight:             1,
 					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
@@ -1041,6 +1043,7 @@ func TestAddBackendRefsToRules(t *testing.T) {
 				{
 					SvcNsName:          svcWSSNsName,
 					ServicePort:        svcWSS.Spec.Ports[0],
+					AppProtocol:        AppProtocolTypeWSS,
 					Valid:              true,
 					Weight:             1,
 					BackendTLSPolicy:   btpWSS,
@@ -1078,6 +1081,7 @@ func TestAddBackendRefsToRules(t *testing.T) {
 				{
 					SvcNsName:          svcH2cNsName,
 					ServicePort:        svcH2c.Spec.Ports[0],
+					AppProtocol:        AppProtocolTypeH2C,
 					Valid:              true,
 					Weight:             1,
 					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
@@ -1131,6 +1135,7 @@ func TestAddBackendRefsToRules(t *testing.T) {
 				{
 					SvcNsName:          svcGRPCNsName,
 					ServicePort:        svcGRPC.Spec.Ports[0],
+					AppProtocol:        "grpc",
 					Valid:              true,
 					Weight:             1,
 					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
@@ -1147,6 +1152,7 @@ func TestAddBackendRefsToRules(t *testing.T) {
 				{
 					SvcNsName:          svcGRPCNsName,
 					ServicePort:        svcGRPC.Spec.Ports[0],
+					AppProtocol:        "grpc",
 					Valid:              true,
 					Weight:             1,
 					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
@@ -1288,6 +1294,7 @@ func TestAddBackendRefsToRules(t *testing.T) {
 						Port:        80,
 						AppProtocol: helpers.GetPointer(AppProtocolTypeH2C),
 					},
+					AppProtocol:        AppProtocolTypeH2C,
 					Valid:              true,
 					Weight:             1,
 					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
@@ -2300,7 +2307,9 @@ func TestCreateBackendRefForBackendSessionPersistence(t *testing.T) {
 		referencedBackends := makeReferencedBackend(spConfig)
 		ref := makeRef(nil)
 
-		backendRef, conds := createBackendRefForBackend(ref, routeNsName.Namespace, referencedBackends, refPath, 1)
+		backendRef, conds := createBackendRefForBackend(
+			ref, RouteTypeHTTP, routeNsName.Namespace, referencedBackends, refPath, 1,
+		)
 
 		g.Expect(conds).To(BeEmpty())
 		g.Expect(backendRef.Valid).To(BeTrue())
@@ -2325,11 +2334,13 @@ func TestCreateBackendRefForBackendSessionPersistence(t *testing.T) {
 		referencedBackends := makeReferencedBackend(nil)
 		ref := makeRef(routeSP)
 
-		backendRef, conds := createBackendRefForBackend(ref, routeNsName.Namespace, referencedBackends, refPath, 1)
+		backendRef, conds := createBackendRefForBackend(
+			ref, RouteTypeHTTP, routeNsName.Namespace, referencedBackends, refPath, 1,
+		)
 
 		g.Expect(conds).To(BeEmpty())
 		g.Expect(backendRef.Valid).To(BeTrue())
-		g.Expect(backendRef.SessionPersistence).To(BeNil())
+		g.Expect(backendRef.SessionPersistence).To(Equal(routeSP))
 	})
 
 	t.Run("conflict: both backend and route-level SP set", func(t *testing.T) {
@@ -2347,7 +2358,9 @@ func TestCreateBackendRefForBackendSessionPersistence(t *testing.T) {
 		referencedBackends := makeReferencedBackend(spConfig)
 		ref := makeRef(routeSP)
 
-		backendRef, conds := createBackendRefForBackend(ref, routeNsName.Namespace, referencedBackends, refPath, 1)
+		backendRef, conds := createBackendRefForBackend(
+			ref, RouteTypeHTTP, routeNsName.Namespace, referencedBackends, refPath, 1,
+		)
 
 		// Route gets an UnsupportedValue condition.
 		g.Expect(conds).To(HaveLen(1))
@@ -2356,18 +2369,17 @@ func TestCreateBackendRefForBackendSessionPersistence(t *testing.T) {
 		g.Expect(conds[0].Reason).To(Equal(string(gatewayv1.RouteReasonUnsupportedValue)))
 		g.Expect(conds[0].Message).To(ContainSubstring("sessionPersistence is set on both"))
 
-		// BackendRef remains valid for routing
+		// BackendRef remains valid for routing.
 		g.Expect(backendRef.Valid).To(BeTrue())
 		g.Expect(backendRef.SessionPersistence).To(BeNil())
 
-		// Backend gets an Accepted=False condition appended (overrides the initial Accepted=True).
+		// The conflict is flagged on the Backend directly so all gateway ancestors see it.
 		backendConds := referencedBackends[backendNsName].Conditions
-		g.Expect(backendConds).To(HaveLen(2))
-		last := backendConds[len(backendConds)-1]
-		g.Expect(last.Type).To(Equal(string(apisx.BackendConditionAccepted)))
-		g.Expect(last.Status).To(Equal(metav1.ConditionFalse))
-		g.Expect(last.Reason).To(Equal(string(conditions.BackendReasonUnsupportedValue)))
-		g.Expect(last.Message).To(ContainSubstring("sessionPersistence is set on both"))
+		g.Expect(backendConds).To(HaveLen(1))
+		g.Expect(backendConds[0].Type).To(Equal(string(apisx.BackendConditionAccepted)))
+		g.Expect(backendConds[0].Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(backendConds[0].Reason).To(Equal(string(conditions.BackendReasonUnsupportedValue)))
+		g.Expect(backendConds[0].Message).To(ContainSubstring("sessionPersistence is set on both"))
 	})
 }
 
