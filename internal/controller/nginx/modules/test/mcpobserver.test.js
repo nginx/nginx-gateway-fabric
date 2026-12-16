@@ -1,0 +1,165 @@
+import { default as mcp } from '../src/mcpobserver.js';
+import { describe, expect, it } from 'vitest';
+
+// Creates an NGINX HTTP Request Object for testing js_body_filter handlers.
+function createRequest(headersOut = { 'Content-Type': 'application/json' }, variables = {}) {
+	const r = {
+		headersOut,
+		variables,
+		sent: [],
+		doneCalled: false,
+		sendBuffer(data, flags) {
+			r.sent.push({ data, flags });
+		},
+		done() {
+			r.doneCalled = true;
+		},
+	};
+	return r;
+}
+
+function send(r, chunks) {
+	chunks.forEach((chunk, i) => {
+		mcp.observe(r, Buffer.from(chunk), { last: i === chunks.length - 1 });
+	});
+}
+
+describe('extract', () => {
+	const tests = [
+		{
+			name: 'returns the JSON-RPC error code',
+			msg: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'bad' } },
+			expected: { rpcStatusCode: '-32602', serverName: '' },
+		},
+		{
+			name: 'returns the server name from an initialize result',
+			msg: { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'weather' } } },
+			expected: { rpcStatusCode: '', serverName: 'weather' },
+		},
+		{
+			name: 'returns empty values for a successful result',
+			msg: { jsonrpc: '2.0', id: 1, result: { content: [] } },
+			expected: { rpcStatusCode: '', serverName: '' },
+		},
+		{
+			name: 'returns empty values when jsonrpc is not 2.0',
+			msg: { id: 1, error: { code: -32602 } },
+			expected: { rpcStatusCode: '', serverName: '' },
+		},
+		{
+			name: 'returns empty values for a non-integer error code',
+			msg: { jsonrpc: '2.0', id: 1, error: { code: 'x' } },
+			expected: { rpcStatusCode: '', serverName: '' },
+		},
+		{
+			name: 'returns empty values for a non-string server name',
+			msg: { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 5 } } },
+			expected: { rpcStatusCode: '', serverName: '' },
+		},
+		{
+			name: 'returns empty values for an array',
+			msg: [{ jsonrpc: '2.0', id: 1, error: { code: -32602 } }],
+			expected: { rpcStatusCode: '', serverName: '' },
+		},
+		{
+			name: 'returns empty values for null',
+			msg: null,
+			expected: { rpcStatusCode: '', serverName: '' },
+		},
+	];
+
+	tests.forEach((test) => {
+		it(test.name, () => {
+			expect(mcp.extract(test.msg)).to.deep.equal(test.expected);
+		});
+	});
+});
+
+describe('observable', () => {
+	const tests = [
+		{ name: 'json', headers: { 'Content-Type': 'application/json' }, expected: true },
+		{
+			name: 'json with charset',
+			headers: { 'Content-Type': 'application/json; charset=utf-8' },
+			expected: true,
+		},
+		{ name: 'event stream', headers: { 'Content-Type': 'text/event-stream' }, expected: false },
+		{
+			name: 'json compressed by the upstream',
+			headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+			variables: { upstream_http_content_encoding: 'gzip' },
+			expected: false,
+		},
+		{
+			// The gzip filter sets Content-Encoding before the body filter runs, but the body is still plain.
+			name: 'json compressed by NGINX after the filter',
+			headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+			expected: true,
+		},
+		{
+			name: 'json with identity encoding from the upstream',
+			headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'identity' },
+			variables: { upstream_http_content_encoding: 'Identity' },
+			expected: true,
+		},
+		{ name: 'no content type', headers: {}, expected: false },
+	];
+
+	tests.forEach((test) => {
+		it(test.name, () => {
+			expect(mcp.observable(createRequest(test.headers, test.variables))).to.equal(
+				test.expected,
+			);
+		});
+	});
+});
+
+describe('observe', () => {
+	it('sets the variables from a response split across chunks', () => {
+		const r = createRequest();
+		send(r, ['{"jsonrpc":"2.0","id":1,', '"error":{"code":-32601,"message":"x"}}']);
+
+		expect(r.variables[mcp.RPC_STATUS_CODE_VAR]).to.equal('-32601');
+		expect(r.variables[mcp.SERVER_NAME_VAR]).to.equal('');
+		expect(r.sent.length).to.equal(2);
+		expect(r.doneCalled).to.equal(true);
+	});
+
+	it('passes the response through unchanged', () => {
+		const r = createRequest();
+		const body = '{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"srv"}}}';
+		send(r, [body]);
+
+		expect(r.sent[0].data.toString()).to.equal(body);
+		expect(r.sent[0].flags.last).to.equal(true);
+		expect(r.variables[mcp.SERVER_NAME_VAR]).to.equal('srv');
+	});
+
+	it('leaves the variables unset for a response that is not JSON', () => {
+		const r = createRequest();
+		send(r, ['not json']);
+
+		expect(r.variables).to.deep.equal({});
+		expect(r.doneCalled).to.equal(true);
+	});
+
+	it('stops reading an SSE response', () => {
+		const r = createRequest({ 'Content-Type': 'text/event-stream' });
+		mcp.observe(r, Buffer.from('data: {}\n\n'), { last: false });
+
+		expect(r.doneCalled).to.equal(true);
+		expect(r.ngfMCP).to.equal(undefined);
+		expect(r.variables).to.deep.equal({});
+	});
+
+	it('stops reading a response larger than the limit', () => {
+		const r = createRequest();
+		mcp.observe(r, Buffer.alloc(mcp.MAX_BYTES), { last: false });
+		expect(r.doneCalled).to.equal(false);
+
+		mcp.observe(r, Buffer.from('x'), { last: false });
+		expect(r.doneCalled).to.equal(true);
+		expect(r.ngfMCP).to.equal(undefined);
+		expect(r.variables).to.deep.equal({});
+	});
+});

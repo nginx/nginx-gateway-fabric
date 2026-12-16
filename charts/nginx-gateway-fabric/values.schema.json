@@ -453,7 +453,6 @@
                       },
                       "value": {
                         "maxLength": 255,
-                        "minLength": 1,
                         "pattern": "^([^\"$\\\\]|\\\\[^$])*$",
                         "type": "string"
                       }

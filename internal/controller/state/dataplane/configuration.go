@@ -23,6 +23,7 @@ import (
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/ngfsort"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/observability/mcp"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/upstreamsettings"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
@@ -77,6 +78,14 @@ const (
 	// DefaultProxyCacheKey is the proxy_cache_key set in the http context when caching is enabled but no Gateway-level
 	// ProxySettingsPolicy sets a key.
 	DefaultProxyCacheKey = "$scheme://$host|$proxy_host|$request_uri"
+	// ObservabilityGRPCAnnotationKey marks an ObservabilityPolicy copy that applies to GRPCRoute locations.
+	// MCP span attributes are not generated for these locations, since MCP doesn't run over gRPC.
+	ObservabilityGRPCAnnotationKey = "nginx.org/internal-observability-grpc"
+	// ObservabilityBufferSizeSetAnnotationKey marks an ObservabilityPolicy copy whose locations already have
+	// client_body_buffer_size set by a ClientSettingsPolicy, so the MCP default buffer size is not set.
+	ObservabilityBufferSizeSetAnnotationKey = "nginx.org/internal-observability-buffer-size-set"
+	// ObservabilityAnnotationValueTrue is the value of the internal ObservabilityPolicy annotations.
+	ObservabilityAnnotationValueTrue = "true"
 )
 
 var (
@@ -1760,6 +1769,7 @@ func (hpr *hostPathRules) upsertRoute(
 		}
 
 		pols := injectGatewayAccessPolicies(routeNsName, route.Policies, gateway)
+		pols = annotateObservabilityPolicies(pols, grpc, clientBodyBufferSizeSet(route.Policies, gateway))
 
 		guardrails := convertGraphGuardrails(route, client.ObjectKeyFromObject(gateway.Source), routeNsName, idx)
 
@@ -2665,6 +2675,7 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	}
 
 	tel.SpanAttributes = setSpanAttributes(telemetry.SpanAttributes)
+	tel.MCPEnabled = hasGeneratedMCPAttribute(telemetry.SpanAttributes)
 
 	// FIXME(sberman): https://github.com/nginx/nginx-gateway-fabric/issues/2038
 	// Find a generic way to include relevant policy info at the http context so we don't need policy-specific
@@ -2672,6 +2683,9 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	ratioMap := make(map[string]int32)
 	for _, pol := range g.NGFPolicies {
 		if obsPol, ok := pol.Source.(*ngfAPIv1alpha2.ObservabilityPolicy); ok {
+			if pol.Valid && obsPol.Spec.Tracing != nil && hasGeneratedMCPAttribute(obsPol.Spec.Tracing.SpanAttributes) {
+				tel.MCPEnabled = true
+			}
 			if obsPol.Spec.Tracing != nil && obsPol.Spec.Tracing.Ratio != nil && *obsPol.Spec.Tracing.Ratio > 0 {
 				ratioName := CreateRatioVarName(*obsPol.Spec.Tracing.Ratio)
 				ratioMap[ratioName] = *obsPol.Spec.Tracing.Ratio
@@ -2685,6 +2699,16 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	}
 
 	return tel
+}
+
+func hasGeneratedMCPAttribute(spanAttributes []ngfAPIv1alpha1.SpanAttribute) bool {
+	for _, spanAttr := range spanAttributes {
+		if mcp.IsGenerated(spanAttr.Key, spanAttr.Value) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func setSpanAttributes(spanAttributes []ngfAPIv1alpha1.SpanAttribute) []SpanAttribute {
@@ -3224,6 +3248,48 @@ func injectGatewayAccessPolicies(
 		result = append(result, annotated)
 	}
 	return result
+}
+
+// annotateObservabilityPolicies replaces each ObservabilityPolicy with an annotated copy that tells the
+// generator whether the route is a GRPCRoute and whether a ClientSettingsPolicy sets the request body buffer size.
+func annotateObservabilityPolicies(pols []policies.Policy, grpc, bufferSizeSet bool) []policies.Policy {
+	if !grpc && !bufferSizeSet {
+		return pols
+	}
+
+	for i, p := range pols {
+		obs, ok := p.(*ngfAPIv1alpha2.ObservabilityPolicy)
+		if !ok {
+			continue
+		}
+
+		annotated := obs.DeepCopy()
+		if annotated.Annotations == nil {
+			annotated.Annotations = make(map[string]string)
+		}
+		if grpc {
+			annotated.Annotations[ObservabilityGRPCAnnotationKey] = ObservabilityAnnotationValueTrue
+		}
+		if bufferSizeSet {
+			annotated.Annotations[ObservabilityBufferSizeSetAnnotationKey] = ObservabilityAnnotationValueTrue
+		}
+		pols[i] = annotated
+	}
+
+	return pols
+}
+
+// clientBodyBufferSizeSet returns true if a valid ClientSettingsPolicy that targets the route or the Gateway
+// sets the request body buffer size.
+func clientBodyBufferSizeSet(routePolicies []*graph.Policy, gateway *graph.Gateway) bool {
+	for _, p := range slices.Concat(buildPolicies(gateway, routePolicies), buildPolicies(gateway, gateway.Policies)) {
+		csp, ok := p.(*ngfAPIv1alpha1.ClientSettingsPolicy)
+		if ok && csp.Spec.Body != nil && csp.Spec.Body.BufferSize != nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 func convertAddresses(addresses []ngfAPIv1alpha2.RewriteClientIPAddress) []string {

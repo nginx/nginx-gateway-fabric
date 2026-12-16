@@ -4856,6 +4856,14 @@ func TestBuildTelemetry(t *testing.T) {
 		},
 	}
 
+	telemetryMCP := &graph.EffectiveNginxProxy{
+		Telemetry: telemetryConfigured.Telemetry.DeepCopy(),
+	}
+	telemetryMCP.Telemetry.SpanAttributes = append(
+		telemetryMCP.Telemetry.SpanAttributes,
+		ngfAPIv1alpha1.SpanAttribute{Key: "mcp.method.name"},
+	)
+
 	createTelemetry := func() Telemetry {
 		return Telemetry{
 			Endpoint:    "my-otel.svc:4563",
@@ -5113,6 +5121,103 @@ func TestBuildTelemetry(t *testing.T) {
 			},
 			expTelemetry: createTelemetry(),
 			msg:          "Telemetry configured with zero observability policy ratio",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryMCP,
+					},
+				},
+			},
+			expTelemetry: createModifiedTelemetry(func(t Telemetry) Telemetry {
+				t.SpanAttributes = []SpanAttribute{
+					{Key: "key", Value: "value"},
+					{Key: "mcp.method.name", Value: ""},
+				}
+				t.MCPEnabled = true
+				return t
+			}),
+			msg: "NginxProxy span attributes use a generated MCP key",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				NGFPolicies: map[graph.PolicyKey]*graph.Policy{
+					{NsName: types.NamespacedName{Name: "obsPolicy"}}: {
+						Valid: true,
+						Source: &ngfAPIv1alpha2.ObservabilityPolicy{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "obsPolicy",
+								Namespace: "custom-ns",
+							},
+							Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+								Tracing: &ngfAPIv1alpha2.Tracing{
+									SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{
+										{Key: "gen_ai.tool.name"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expTelemetry: createModifiedTelemetry(func(t Telemetry) Telemetry {
+				t.MCPEnabled = true
+				return t
+			}),
+			msg: "Valid observability policy uses a generated MCP key",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				NGFPolicies: map[graph.PolicyKey]*graph.Policy{
+					{NsName: types.NamespacedName{Name: "obsPolicy"}}: {
+						Valid: false,
+						Source: &ngfAPIv1alpha2.ObservabilityPolicy{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "obsPolicy",
+								Namespace: "custom-ns",
+							},
+							Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+								Tracing: &ngfAPIv1alpha2.Tracing{
+									SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{
+										{Key: "gen_ai.tool.name"},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Invalid observability policy with a generated MCP key is ignored",
 		},
 	}
 
@@ -14855,4 +14960,106 @@ func TestDetectModuleFlags(t *testing.T) {
 	flags = detectModuleFlags(withGuardrails, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
+}
+
+func TestAnnotateObservabilityPolicies(t *testing.T) {
+	t.Parallel()
+
+	obs := &ngfAPIv1alpha2.ObservabilityPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "obs", Namespace: "ns"},
+	}
+	csp := &ngfAPIv1alpha1.ClientSettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "csp", Namespace: "ns"},
+	}
+
+	tests := []struct {
+		expAnnotations map[string]string
+		name           string
+		grpc           bool
+		bufferSizeSet  bool
+	}{
+		{
+			name: "no annotations",
+		},
+		{
+			name: "gRPC",
+			grpc: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+		{
+			name:          "buffer size set",
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+		{
+			name:          "both",
+			grpc:          true,
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey:          ObservabilityAnnotationValueTrue,
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := annotateObservabilityPolicies([]policies.Policy{obs, csp}, test.grpc, test.bufferSizeSet)
+			g.Expect(result).To(HaveLen(2))
+			g.Expect(result[1]).To(BeIdenticalTo(csp))
+
+			annotated, ok := result[0].(*ngfAPIv1alpha2.ObservabilityPolicy)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(annotated.Annotations).To(Equal(test.expAnnotations))
+			g.Expect(obs.Annotations).To(BeNil())
+		})
+	}
+}
+
+func TestClientBodyBufferSizeSet(t *testing.T) {
+	t.Parallel()
+
+	gwSource := &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "ns"}}
+	cspPolicy := func(bufferSize *ngfAPIv1alpha1.Size) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ClientSettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "csp", Namespace: "ns"},
+				Spec: ngfAPIv1alpha1.ClientSettingsPolicySpec{
+					Body: &ngfAPIv1alpha1.ClientBody{BufferSize: bufferSize},
+				},
+			},
+			InvalidForGateways: map[types.NamespacedName]struct{}{},
+		}
+	}
+	size := helpers.GetPointer[ngfAPIv1alpha1.Size]("8k")
+
+	tests := []struct {
+		name          string
+		routePolicies []*graph.Policy
+		gwPolicies    []*graph.Policy
+		expected      bool
+	}{
+		{name: "no policies"},
+		{name: "route policy sets buffer size", routePolicies: []*graph.Policy{cspPolicy(size)}, expected: true},
+		{name: "gateway policy sets buffer size", gwPolicies: []*graph.Policy{cspPolicy(size)}, expected: true},
+		{name: "policy without buffer size", routePolicies: []*graph.Policy{cspPolicy(nil)}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			gw := &graph.Gateway{Source: gwSource, Policies: test.gwPolicies}
+			g.Expect(clientBodyBufferSizeSet(test.routePolicies, gw)).To(Equal(test.expected))
+		})
+	}
 }

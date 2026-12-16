@@ -7,6 +7,7 @@ import (
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/observability/mcp"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
@@ -17,6 +18,21 @@ var (
 	tmplExtRedirect = template.Must(template.New("observability policy ext redirect").Parse(externalRedirectTemplate))
 )
 
+const spanAttributesTemplate = `
+  {{- range $attr := .SpanAttributes }}
+    {{- if $attr.Variable }}
+otel_span_attr "{{ $attr.Key }}" {{ $attr.Variable }};
+    {{- else }}
+otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
+    {{- end }}
+  {{- end }}
+  {{- if .ClientBodyBufferSize }}
+client_body_buffer_size {{ .ClientBodyBufferSize }};
+  {{- end }}
+  {{- if .BodyFilter }}
+js_body_filter {{ .BodyFilter }} buffer_type=buffer;
+  {{- end }}`
+
 const observabilityTemplate = `
 {{- if .Tracing }}
 otel_trace {{ .Strategy }};
@@ -25,13 +41,9 @@ otel_trace_context {{ .Tracing.Context }};
   {{- end }}
   {{- if .Tracing.SpanName }}
 otel_span_name "{{ .Tracing.SpanName }}";
-  {{- end }}
-  {{- range $attr := .Tracing.SpanAttributes }}
-otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
-  {{- end }}
-  {{- range $attr := .GlobalSpanAttributes }}
-otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
-  {{- end }}
+  {{- else if .SpanNameVariable }}
+otel_span_name {{ .SpanNameVariable }};
+  {{- end }}` + spanAttributesTemplate + `
 {{- end }}
 `
 
@@ -39,15 +51,11 @@ const internalTemplate = `
 {{- if .Tracing }}
   {{- if .Tracing.SpanName }}
 otel_span_name "{{ .Tracing.SpanName }}";
+  {{- else if .SpanNameVariable }}
+otel_span_name {{ .SpanNameVariable }};
   {{- else }}
 otel_span_name $request_uri_path;
-  {{- end }}
-  {{- range $attr := .Tracing.SpanAttributes }}
-otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
-  {{- end }}
-  {{- range $attr := .GlobalSpanAttributes }}
-otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
-  {{- end }}
+  {{- end }}` + spanAttributesTemplate + `
 {{- end }}
 `
 
@@ -59,6 +67,14 @@ otel_trace_context {{ .Tracing.Context }};
   {{- end }}
 {{- end }}
 `
+
+// spanAttribute is a span attribute to render with otel_span_attr.
+// If Variable is set, the value is an NGINX variable, otherwise it is the literal Value.
+type spanAttribute struct {
+	Key      string
+	Value    string
+	Variable string
+}
 
 // Generator generates nginx configuration based on an observability policy.
 type Generator struct {
@@ -77,45 +93,26 @@ func NewGenerator(telemetry dataplane.Telemetry) *Generator {
 // When the configuration involves a normal location redirecting to an internal location,
 // only otel_trace and otel_trace_context are applied to the normal location.
 func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Location) policies.GenerateResultFiles {
-	buildTemplate := func(
-		tmplate *template.Template,
-		fileSuffix string,
-		includeGlobalAttrs bool,
-	) policies.GenerateResultFiles {
-		for _, pol := range pols {
-			obs, ok := pol.(*ngfAPIv1alpha2.ObservabilityPolicy)
-			if !ok {
-				continue
-			}
-
-			fields := map[string]any{
-				"Tracing":  obs.Spec.Tracing,
-				"Strategy": getStrategy(obs),
-			}
-			if includeGlobalAttrs {
-				fields["GlobalSpanAttributes"] = g.telemetryConf.SpanAttributes
-			}
-
-			return policies.GenerateResultFiles{
-				{
-					Name:    fmt.Sprintf("ObservabilityPolicy_%s_%s_%s.conf", obs.Namespace, obs.Name, fileSuffix),
-					Content: helpers.MustExecuteTemplate(tmplate, fields),
-				},
-			}
-		}
-		return nil
-	}
-
 	if location.Type == http.RedirectLocationType {
-		return buildTemplate(tmplExtRedirect, "redirect", false)
+		return g.generate(pols, tmplExtRedirect, "redirect", false)
 	}
-	return buildTemplate(tmpl, "ext", true)
+
+	return g.generate(pols, tmpl, "ext", true)
 }
 
 // GenerateForInternalLocation generates policy configuration for an internal location block.
 // otel_span_attr and otel_span_name are set in the internal location, with otel_trace and otel_trace_context
 // being specified in the external location that redirects to the internal location.
 func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
+	return g.generate(pols, tmplInternal, "int", true)
+}
+
+func (g Generator) generate(
+	pols []policies.Policy,
+	tmplate *template.Template,
+	fileSuffix string,
+	includeAttrs bool,
+) policies.GenerateResultFiles {
 	for _, pol := range pols {
 		obs, ok := pol.(*ngfAPIv1alpha2.ObservabilityPolicy)
 		if !ok {
@@ -123,19 +120,99 @@ func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.
 		}
 
 		fields := map[string]any{
-			"Tracing":              obs.Spec.Tracing,
-			"GlobalSpanAttributes": g.telemetryConf.SpanAttributes,
+			"Tracing":  obs.Spec.Tracing,
+			"Strategy": getStrategy(obs),
+		}
+
+		grpc := obs.Annotations[dataplane.ObservabilityGRPCAnnotationKey] == dataplane.ObservabilityAnnotationValueTrue
+		bufferSizeSet := obs.Annotations[dataplane.ObservabilityBufferSizeSetAnnotationKey] ==
+			dataplane.ObservabilityAnnotationValueTrue
+		if grpc {
+			fileSuffix += "_grpc"
+		}
+
+		if includeAttrs && obs.Spec.Tracing != nil {
+			attrs := g.buildSpanAttributes(obs, grpc)
+			fields["SpanAttributes"] = attrs
+
+			var requestSide, responseSide bool
+			for _, attr := range attrs {
+				switch {
+				case attr.Variable == "":
+				case mcp.IsResponseSide(attr.Key):
+					responseSide = true
+				default:
+					requestSide = true
+				}
+
+				if attr.Key == mcp.KeyMethodName && attr.Variable != "" {
+					fields["SpanNameVariable"] = mcp.VarSpanName
+				}
+			}
+
+			if requestSide && !bufferSizeSet {
+				fields["ClientBodyBufferSize"] = mcp.ClientBodyBufferSize
+			}
+
+			if responseSide {
+				fields["BodyFilter"] = mcp.BodyFilter
+			}
+		}
+
+		if bufferSizeSet {
+			fileSuffix += "_csp"
 		}
 
 		return policies.GenerateResultFiles{
 			{
-				Name:    fmt.Sprintf("ObservabilityPolicy_%s_%s_int.conf", obs.Namespace, obs.Name),
-				Content: helpers.MustExecuteTemplate(tmplInternal, fields),
+				Name:    fmt.Sprintf("ObservabilityPolicy_%s_%s_%s.conf", obs.Namespace, obs.Name, fileSuffix),
+				Content: helpers.MustExecuteTemplate(tmplate, fields),
 			},
 		}
 	}
 
 	return nil
+}
+
+// buildSpanAttributes merges the policy span attributes with the NginxProxy span attributes. When both set the
+// same key, the policy value wins. Policy attributes come first, in order, followed by the remaining NginxProxy
+// attributes, in order.
+// Reserved MCP keys with an empty value are set to the NGINX variable that holds the value, except on gRPC
+// locations, where they are left out.
+func (g Generator) buildSpanAttributes(obs *ngfAPIv1alpha2.ObservabilityPolicy, grpc bool) []spanAttribute {
+	policyAttrs := obs.Spec.Tracing.SpanAttributes
+	globalAttrs := g.telemetryConf.SpanAttributes
+
+	attrs := make([]spanAttribute, 0, len(policyAttrs)+len(globalAttrs))
+	seen := make(map[string]struct{}, len(policyAttrs)+len(globalAttrs))
+
+	add := func(key, value string) {
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+
+		if !mcp.IsGenerated(key, value) {
+			attrs = append(attrs, spanAttribute{Key: key, Value: value})
+			return
+		}
+
+		if grpc {
+			return
+		}
+
+		attrs = append(attrs, spanAttribute{Key: key, Variable: mcp.Variable(key)})
+	}
+
+	for _, attr := range policyAttrs {
+		add(attr.Key, attr.Value)
+	}
+
+	for _, attr := range globalAttrs {
+		add(attr.Key, attr.Value)
+	}
+
+	return attrs
 }
 
 func getStrategy(obs *ngfAPIv1alpha2.ObservabilityPolicy) string {

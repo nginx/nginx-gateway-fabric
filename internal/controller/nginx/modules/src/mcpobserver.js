@@ -1,0 +1,96 @@
+// Reads MCP (Model Context Protocol) JSON-RPC responses to fill the response-side span attributes.
+// Responses are always passed through unchanged.
+// Adapted from https://github.com/nginx/nginx-mcp-js (njs/mcp-observer.mjs).
+
+const MAX_BYTES = 65536;
+const RPC_STATUS_CODE_VAR = 'ngf_mcp_rpc_status_code';
+const SERVER_NAME_VAR = 'ngf_mcp_server_name';
+
+// Only uncompressed JSON responses are read. SSE (text/event-stream) responses are not.
+// The upstream Content-Encoding is checked rather than the response header, because the gzip filter,
+// enabled by NginxProxy compression, sets the response header before this filter sees the body, which
+// is still uncompressed at this point.
+function observable(r) {
+	const contentType = r.headersOut['Content-Type'] || '';
+	const encoding = (r.variables.upstream_http_content_encoding || '').trim();
+	return (
+		/^application\/json(?:\s*;|$)/i.test(contentType) &&
+		(encoding === '' || /^identity$/i.test(encoding))
+	);
+}
+
+// Returns the values for the response-side attributes from a parsed JSON-RPC response.
+function extract(message) {
+	const values = { rpcStatusCode: '', serverName: '' };
+	if (!message || typeof message !== 'object' || Array.isArray(message)) {
+		return values;
+	}
+	if (message.jsonrpc !== '2.0') {
+		return values;
+	}
+
+	const error = message.error;
+	if (error && typeof error === 'object' && Number.isInteger(error.code)) {
+		values.rpcStatusCode = String(error.code);
+	}
+
+	const result = message.result;
+	if (result && typeof result === 'object' && result.serverInfo) {
+		const name = result.serverInfo.name;
+		if (typeof name === 'string') {
+			values.serverName = name;
+		}
+	}
+
+	return values;
+}
+
+function stop(r) {
+	delete r.ngfMCP;
+	r.done();
+}
+
+function observe(r, data, flags) {
+	r.sendBuffer(data, flags);
+
+	if (!observable(r)) {
+		stop(r);
+		return;
+	}
+
+	let state = r.ngfMCP;
+	if (state === undefined) {
+		state = { chunks: [], bytes: 0 };
+		r.ngfMCP = state;
+	}
+
+	if (data.length > MAX_BYTES - state.bytes) {
+		stop(r);
+		return;
+	}
+	if (data.length !== 0) {
+		state.chunks.push(data);
+		state.bytes += data.length;
+	}
+
+	if (!flags.last) {
+		return;
+	}
+
+	const body =
+		state.chunks.length === 1 ? state.chunks[0] : Buffer.concat(state.chunks, state.bytes);
+	stop(r);
+
+	let message;
+	try {
+		message = JSON.parse(body.toString('utf8'));
+	} catch (e) {
+		return;
+	}
+
+	const values = extract(message);
+	r.variables[RPC_STATUS_CODE_VAR] = values.rpcStatusCode;
+	r.variables[SERVER_NAME_VAR] = values.serverName;
+}
+
+export default { observe, extract, observable, MAX_BYTES, RPC_STATUS_CODE_VAR, SERVER_NAME_VAR };

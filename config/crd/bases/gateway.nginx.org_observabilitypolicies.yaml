@@ -139,13 +139,18 @@ spec:
                           description: |-
                             Value is the value for a span attribute.
                             Format: must have all '"' escaped and must not contain any '$' or end with an unescaped '\'
+
+                            When the value is omitted or empty and the key is one of the following MCP
+                            (Model Context Protocol) attributes, NGINX fills in the value from each request's
+                            JSON-RPC body and response:
+                            mcp.method.name, gen_ai.tool.name, gen_ai.operation.name, error.type, rpc.status_code,
+                            jsonrpc.request.id, mcp.protocol.version, mcp.client.name, mcp.server.name.
+                            For any other key, an empty value adds an attribute with an empty value.
                           maxLength: 255
-                          minLength: 1
                           pattern: ^([^"$\\]|\\[^$])*$
                           type: string
                       required:
                       - key
-                      - value
                       type: object
                     maxItems: 64
                     type: array
