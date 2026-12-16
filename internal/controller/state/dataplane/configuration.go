@@ -3270,18 +3270,23 @@ func injectGatewayAccessPolicies(
 
 // annotateObservabilityPolicies replaces each ObservabilityPolicy with an annotated copy that tells the
 // generator whether the route is a GRPCRoute and whether a ClientSettingsPolicy sets the request body buffer size.
+// The same annotations set by a user on the policy are removed, so they can't change the generated configuration.
 func annotateObservabilityPolicies(pols []policies.Policy, grpc, bufferSizeSet bool) []policies.Policy {
-	if !grpc && !bufferSizeSet {
-		return pols
-	}
-
 	for i, p := range pols {
 		obs, ok := p.(*ngfAPIv1alpha2.ObservabilityPolicy)
 		if !ok {
 			continue
 		}
 
+		_, hasGRPC := obs.Annotations[ObservabilityGRPCAnnotationKey]
+		_, hasBufferSizeSet := obs.Annotations[ObservabilityBufferSizeSetAnnotationKey]
+		if !grpc && !bufferSizeSet && !hasGRPC && !hasBufferSizeSet {
+			continue
+		}
+
 		annotated := obs.DeepCopy()
+		delete(annotated.Annotations, ObservabilityGRPCAnnotationKey)
+		delete(annotated.Annotations, ObservabilityBufferSizeSetAnnotationKey)
 		if annotated.Annotations == nil {
 			annotated.Annotations = make(map[string]string)
 		}

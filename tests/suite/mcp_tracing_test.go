@@ -184,10 +184,10 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 			Should(Equal(expStatus))
 	}
 
-	toolCall := func(id int, tool, client string) string {
+	toolCall := func(id int, tool, clientName string) string {
 		meta := ""
-		if client != "" {
-			meta = fmt.Sprintf(`,"_meta":{"io.modelcontextprotocol/clientInfo":{"name":%q}}`, client)
+		if clientName != "" {
+			meta = fmt.Sprintf(`,"_meta":{"io.modelcontextprotocol/clientInfo":{"name":%q}}`, clientName)
 		}
 
 		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q%s}}`, id, tool, meta)
@@ -442,9 +442,9 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 			}
 
 			// Traffic by client.
-			for _, client := range []string{"cursor", "claude-code"} {
-				g.Expect(sumCounters(framework.MetricsWithLabels(calls, map[string]string{"mcp_client_name": client}))).
-					To(BeNumerically(">=", 1), "calls for client %q", client)
+			for _, clientName := range []string{"cursor", "claude-code"} {
+				g.Expect(sumCounters(framework.MetricsWithLabels(calls, map[string]string{"mcp_client_name": clientName}))).
+					To(BeNumerically(">=", 1), "calls for client %q", clientName)
 			}
 
 			// Server errors: HTTP status and JSON-RPC error code.
