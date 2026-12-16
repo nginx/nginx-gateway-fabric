@@ -2675,7 +2675,7 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	}
 
 	tel.SpanAttributes = setSpanAttributes(telemetry.SpanAttributes)
-	tel.MCPEnabled = hasGeneratedMCPAttribute(telemetry.SpanAttributes)
+	tel.MCPEnabled = hasGeneratedMCPAttribute(telemetry.SpanAttributes) || mcpEnabledInPolicies(gateway, g.Routes)
 
 	// FIXME(sberman): https://github.com/nginx/nginx-gateway-fabric/issues/2038
 	// Find a generic way to include relevant policy info at the http context so we don't need policy-specific
@@ -2683,9 +2683,6 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	ratioMap := make(map[string]int32)
 	for _, pol := range g.NGFPolicies {
 		if obsPol, ok := pol.Source.(*ngfAPIv1alpha2.ObservabilityPolicy); ok {
-			if pol.Valid && obsPol.Spec.Tracing != nil && hasGeneratedMCPAttribute(obsPol.Spec.Tracing.SpanAttributes) {
-				tel.MCPEnabled = true
-			}
 			if obsPol.Spec.Tracing != nil && obsPol.Spec.Tracing.Ratio != nil && *obsPol.Spec.Tracing.Ratio > 0 {
 				ratioName := CreateRatioVarName(*obsPol.Spec.Tracing.Ratio)
 				ratioMap[ratioName] = *obsPol.Spec.Tracing.Ratio
@@ -2699,6 +2696,27 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	}
 
 	return tel
+}
+
+// mcpEnabledInPolicies returns true if an effective ObservabilityPolicy that targets an HTTPRoute attached to the
+// Gateway has an MCP span attribute that NGINX fills in.
+func mcpEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) bool {
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
+	for _, route := range routes {
+		if route.RouteType == graph.RouteTypeGRPC || !routeAttachedToGateway(route, gwNsName) {
+			continue
+		}
+
+		for _, p := range buildPolicies(gateway, route.Policies) {
+			obs, ok := p.(*ngfAPIv1alpha2.ObservabilityPolicy)
+			if ok && obs.Spec.Tracing != nil && hasGeneratedMCPAttribute(obs.Spec.Tracing.SpanAttributes) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func hasGeneratedMCPAttribute(spanAttributes []ngfAPIv1alpha1.SpanAttribute) bool {

@@ -4864,6 +4864,32 @@ func TestBuildTelemetry(t *testing.T) {
 		ngfAPIv1alpha1.SpanAttribute{Key: "mcp.method.name"},
 	)
 
+	// mcpRoutes returns an HTTPRoute attached to gw, with an ObservabilityPolicy that has a generated MCP key.
+	mcpRoutes := func(gw types.NamespacedName, valid bool) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "route"}}: {
+				Valid:     true,
+				RouteType: graph.RouteTypeHTTP,
+				ParentRefs: []graph.ParentRef{
+					{GatewayNsName: gw, Attachment: &graph.ParentRefAttachmentStatus{Attached: true}},
+				},
+				Policies: []*graph.Policy{
+					{
+						Valid: valid,
+						Source: &ngfAPIv1alpha2.ObservabilityPolicy{
+							ObjectMeta: metav1.ObjectMeta{Name: "obsPolicy", Namespace: "ns"},
+							Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+								Tracing: &ngfAPIv1alpha2.Tracing{
+									SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{{Key: "gen_ai.tool.name"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
 	createTelemetry := func() Telemetry {
 		return Telemetry{
 			Endpoint:    "my-otel.svc:4563",
@@ -5159,30 +5185,13 @@ func TestBuildTelemetry(t *testing.T) {
 						EffectiveNginxProxy: telemetryConfigured,
 					},
 				},
-				NGFPolicies: map[graph.PolicyKey]*graph.Policy{
-					{NsName: types.NamespacedName{Name: "obsPolicy"}}: {
-						Valid: true,
-						Source: &ngfAPIv1alpha2.ObservabilityPolicy{
-							ObjectMeta: metav1.ObjectMeta{
-								Name:      "obsPolicy",
-								Namespace: "custom-ns",
-							},
-							Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
-								Tracing: &ngfAPIv1alpha2.Tracing{
-									SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{
-										{Key: "gen_ai.tool.name"},
-									},
-								},
-							},
-						},
-					},
-				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, true),
 			},
 			expTelemetry: createModifiedTelemetry(func(t Telemetry) Telemetry {
 				t.MCPEnabled = true
 				return t
 			}),
-			msg: "Valid observability policy uses a generated MCP key",
+			msg: "Valid observability policy on an attached route uses a generated MCP key",
 		},
 		{
 			g: &graph.Graph{
@@ -5197,27 +5206,52 @@ func TestBuildTelemetry(t *testing.T) {
 						EffectiveNginxProxy: telemetryConfigured,
 					},
 				},
-				NGFPolicies: map[graph.PolicyKey]*graph.Policy{
-					{NsName: types.NamespacedName{Name: "obsPolicy"}}: {
-						Valid: false,
-						Source: &ngfAPIv1alpha2.ObservabilityPolicy{
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "other-gw"}, true),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Observability policy with a generated MCP key on another Gateway's route is ignored",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
 							ObjectMeta: metav1.ObjectMeta{
-								Name:      "obsPolicy",
-								Namespace: "custom-ns",
-							},
-							Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
-								Tracing: &ngfAPIv1alpha2.Tracing{
-									SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{
-										{Key: "gen_ai.tool.name"},
-									},
-								},
+								Name:      "gw",
+								Namespace: "ns",
 							},
 						},
+						EffectiveNginxProxy: telemetryConfigured,
 					},
 				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, false),
 			},
 			expTelemetry: createTelemetry(),
 			msg:          "Invalid observability policy with a generated MCP key is ignored",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: func() map[graph.RouteKey]*graph.L7Route {
+					routes := mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, true)
+					for _, r := range routes {
+						r.RouteType = graph.RouteTypeGRPC
+					}
+					return routes
+				}(),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Observability policy with a generated MCP key on a GRPCRoute is ignored",
 		},
 	}
 
