@@ -45,7 +45,8 @@ const (
 const BodyFilter = "ngf_mcp.observe"
 
 // VarSampled holds the location's otel_trace value, so the body filter can skip requests that aren't traced.
-// It's set with js_var in each location that has the body filter.
+// It's set with set, not js_var, in each location that has the body filter, because a js_var value applies to
+// every location, so the last one in the configuration would win.
 const VarSampled = "$ngf_mcp_sampled"
 
 // ClientBodyBufferSize is the in-memory request body buffer size set on locations that read

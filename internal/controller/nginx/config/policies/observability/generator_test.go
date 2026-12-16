@@ -373,7 +373,7 @@ func TestGenerateMCP(t *testing.T) {
 		"otel_span_attr \"mcp.server.name\" $ngf_mcp_server_name;",
 		"otel_span_name $ngf_mcp_span_name;",
 		"client_body_buffer_size 64k;",
-		"js_var $ngf_mcp_sampled on;\njs_body_filter ngf_mcp.observe buffer_type=buffer;",
+		"set $ngf_mcp_sampled on;\njs_body_filter ngf_mcp.observe buffer_type=buffer;",
 	}
 
 	tests := []struct {
@@ -514,7 +514,7 @@ func TestGenerateMCP(t *testing.T) {
 			policyAttrs: []ngfAPIv1alpha1.SpanAttribute{{Key: "rpc.status_code"}},
 			ratio:       helpers.GetPointer[int32](25),
 			expStrings: []string{
-				"js_var $ngf_mcp_sampled $otel_ratio_25;",
+				"set $ngf_mcp_sampled $otel_ratio_25;",
 			},
 		},
 	}
