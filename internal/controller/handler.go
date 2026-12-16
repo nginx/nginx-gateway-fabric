@@ -339,10 +339,20 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 			}
 			cfg.DeploymentContext = depCtx
 
+			h.logProxyCacheZoneChange(logger, gw, &cfg)
 			h.setLatestConfiguration(gw, &cfg)
 
+			volumeMounts := effectiveVolumeMounts(gw.EffectiveNginxProxy)
+			mountedFileNames := h.resolveMountedFileNames(
+				ctx,
+				logger,
+				gw.DeploymentName.Namespace,
+				volumeMounts,
+				effectiveVolumes(gw.EffectiveNginxProxy),
+			)
+
 			deployment.FileLock.Lock()
-			configPushed := h.updateNginxConf(logger, deployment, cfg, effectiveVolumeMounts(gw.EffectiveNginxProxy))
+			configPushed := h.updateNginxConf(logger, deployment, cfg, volumeMounts, mountedFileNames)
 			deployment.FileLock.Unlock()
 
 			configErr := deployment.GetLatestConfigError()
@@ -1159,6 +1169,7 @@ func (h *eventHandlerImpl) updateNginxConf(
 	deployment *agent.Deployment,
 	conf dataplane.Configuration,
 	volumeMounts []v1.VolumeMount,
+	mountedFileNames []string,
 ) bool {
 	shrinkEligibleZoneSizes(logger, deployment, conf, h.cfg.plus)
 
@@ -1172,7 +1183,7 @@ func (h *eventHandlerImpl) updateNginxConf(
 		newZoneSizeRemediator(logger, deployment, conf, h.cfg.plus),
 	}
 
-	return h.applyConfigWithRetry(deployment, conf, volumeMounts, generate, remediators)
+	return h.applyConfigWithRetry(deployment, conf, volumeMounts, mountedFileNames, generate, remediators)
 }
 
 // updateControlPlaneAndSetStatus updates the control plane configuration and then sets the status
@@ -1433,6 +1444,40 @@ func (h *eventHandlerImpl) setLatestConfiguration(gateway *graph.Gateway, cfg *d
 	defer h.lock.Unlock()
 
 	h.latestConfigurations[client.ObjectKeyFromObject(gateway.Source)] = cfg
+}
+
+// logProxyCacheZoneChange logs when an existing proxy cache is replaced by one with a different zone name.
+func (h *eventHandlerImpl) logProxyCacheZoneChange(
+	logger logr.Logger,
+	gateway *graph.Gateway,
+	cfg *dataplane.Configuration,
+) {
+	if gateway == nil || gateway.Source == nil || cfg == nil {
+		return
+	}
+
+	h.lock.RLock()
+	prevCfg, exists := h.latestConfigurations[client.ObjectKeyFromObject(gateway.Source)]
+	h.lock.RUnlock()
+
+	if !exists || prevCfg == nil {
+		return
+	}
+
+	prevCache := prevCfg.BaseHTTPConfig.Cache
+	newCache := cfg.BaseHTTPConfig.Cache
+
+	if prevCache == nil || newCache == nil || prevCache.ZoneName == newCache.ZoneName {
+		return
+	}
+
+	logger.Info(
+		"Proxy cache levels changed; NGINX will use a new, empty cache. "+
+			"The previous cache files will remain on disk until the NGINX Pods are replaced",
+		"gateway", client.ObjectKeyFromObject(gateway.Source).String(),
+		"previousZone", prevCache.ZoneName,
+		"newZone", newCache.ZoneName,
+	)
 }
 
 func objectFilterKey(obj client.Object, nsName types.NamespacedName) filterKey {

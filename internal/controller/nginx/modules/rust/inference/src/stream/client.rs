@@ -166,6 +166,34 @@ where
     IO: AsyncRead + AsyncWrite + Unpin,
     B: BodyPoll,
 {
+    send_response_phase_with_epp_timeout(
+        stream,
+        conn,
+        response_headers_frame,
+        body_poll,
+        core::future::pending::<()>,
+    )
+    .await
+}
+
+/// Like [`send_response_phase`], but bounds each wait on the EPP with a timer
+/// from `make_epp_timer`: while queued frames are blocked on HTTP/2 send
+/// capacity (reset on every send), and while awaiting the terminal reply and
+/// status after `END_STREAM`. Waiting on `body_poll` for upstream data is not
+/// bounded, so long-running streamed responses are never cut off.
+pub(crate) async fn send_response_phase_with_epp_timeout<IO, B, TF, T>(
+    stream: &mut EppStream,
+    conn: &mut Connection<IO, Bytes>,
+    response_headers_frame: Bytes,
+    body_poll: &B,
+    make_epp_timer: TF,
+) -> Result<MutationSet, ModuleError>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    B: BodyPoll,
+    TF: FnMut() -> T,
+    T: core::future::Future<Output = ()>,
+{
     if stream.closed {
         return Ok(MutationSet::default());
     }
@@ -196,6 +224,7 @@ where
         response_headers_frame,
         body_poll,
         receive,
+        make_epp_timer,
     )
     .await;
 
@@ -375,26 +404,32 @@ where
 /// `body_source` for additional body chunks, encodes them as gRPC-framed
 /// `ResponseBody` messages, and sends those too. END_STREAM is set after the
 /// last body chunk (or after the initial frame if no body arrives).
-async fn exchange_streaming<T, IO, B>(
+async fn exchange_streaming<T, IO, B, TF, Fut>(
     conn: &mut Connection<IO, Bytes>,
     stream: &mut SendStream<Bytes>,
     initial_frame: Bytes,
     body_source: &B,
     receive: impl core::future::Future<Output = Result<T, ModuleError>>,
+    mut make_epp_timer: TF,
 ) -> Result<T, ModuleError>
 where
     IO: AsyncRead + AsyncWrite + Unpin,
     B: BodyPoll,
+    TF: FnMut() -> Fut,
+    Fut: core::future::Future<Output = ()>,
 {
     // Phase 1: send the initial frame (ResponseHeaders).
     // Phase 2: poll body_source, encode and send body frames.
     // Phase 3: END_STREAM once body is complete.
     //
-    // All phases interleave with h2 connection driving and reply reception.
+    // `epp_deadline` runs only while waiting on the EPP: blocked on h2 send
+    // capacity with queued frames, or awaiting the terminal status after
+    // `all_sent`. It is disarmed while waiting on `body_source` for upstream data.
     let mut pending_send: VecDeque<Bytes> = VecDeque::new();
     pending_send.push_back(initial_frame);
     let mut body_done = false;
     let mut all_sent = false;
+    let mut epp_deadline: Option<Pin<Box<Fut>>> = None;
     let mut receive = core::pin::pin!(receive);
 
     drive(
@@ -407,6 +442,10 @@ where
             }
 
             if all_sent {
+                let timer = epp_deadline.get_or_insert_with(|| Box::pin(make_epp_timer()));
+                if timer.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(ModuleError::Timeout));
+                }
                 return Poll::Pending;
             }
 
@@ -419,7 +458,13 @@ where
                 stream.reserve_capacity(front.len().min(SEND_CHUNK));
                 let capacity = match stream.poll_capacity(cx) {
                     Poll::Ready(Some(Ok(n))) if n > 0 => n,
-                    Poll::Ready(Some(Ok(_))) | Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Some(Ok(_))) | Poll::Pending => {
+                        let timer = epp_deadline.get_or_insert_with(|| Box::pin(make_epp_timer()));
+                        if timer.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(Err(ModuleError::Timeout));
+                        }
+                        return Poll::Pending;
+                    }
                     Poll::Ready(Some(Err(e))) => {
                         return Poll::Ready(Err(transport("h2 capacity", e)));
                     }
@@ -433,11 +478,16 @@ where
                 stream
                     .send_data(chunk, false)
                     .map_err(|e| transport("h2 send_data", e))?;
+                // Send progress resets the stall deadline.
+                epp_deadline = None;
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
 
-            // Send queue is drained. Poll for more body data.
+            // Send queue is drained; waiting on upstream data is not an EPP stall.
+            epp_deadline = None;
+
+            // Poll for more body data.
             if !body_done {
                 match body_source.poll_chunk(cx) {
                     Poll::Ready(Some((data, is_last))) => {
@@ -479,11 +529,13 @@ where
                 }
             }
 
-            // Body is done and send queue is fully drained → set END_STREAM.
+            // Body is done and send queue is fully drained → set END_STREAM
+            // and bound the wait for the EPP's terminal status.
             stream
                 .send_data(Bytes::new(), true)
                 .map_err(|e| transport("h2 send_data", e))?;
             all_sent = true;
+            epp_deadline = Some(Box::pin(make_epp_timer()));
             cx.waker().wake_by_ref();
             Poll::Pending
         },
@@ -905,5 +957,195 @@ mod tests {
         assert!(check_grpc_status(&h).is_err());
         h.insert("grpc-status", "x".parse().unwrap());
         assert!(check_grpc_status(&h).is_err());
+    }
+
+    /// Test EPP timer that expires after a fixed number of polls.
+    struct CountdownTimer {
+        remaining: std::cell::Cell<usize>,
+    }
+
+    impl Future for CountdownTimer {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            let r = self.remaining.get();
+            if r == 0 {
+                Poll::Ready(())
+            } else {
+                self.remaining.set(r - 1);
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    #[test]
+    fn slow_upstream_body_does_not_trigger_epp_timeout_but_stalled_epp_does() {
+        use envoy_types::pb::envoy::service::ext_proc::v3::BodyResponse;
+        use std::cell::Cell;
+
+        struct SlowUpstreamBody {
+            polls: Cell<usize>,
+        }
+        impl BodyPoll for SlowUpstreamBody {
+            fn poll_chunk(&self, cx: &mut Context<'_>) -> Poll<Option<(Vec<u8>, bool)>> {
+                let p = self.polls.get() + 1;
+                self.polls.set(p);
+                if p == 1 {
+                    Poll::Ready(Some((b"data: first\n\n".to_vec(), false)))
+                } else if p < 25 {
+                    // Simulate 23 polls of upstream LLM decode silence (> 5-poll EPP timer!)
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else if p == 25 {
+                    Poll::Ready(Some((b"data: [DONE]\n\n".to_vec(), true)))
+                } else {
+                    Poll::Ready(None)
+                }
+            }
+        }
+
+        // 1) Slow upstream (25 polls) with a tight 5-poll EPP timer succeeds cleanly.
+        // 2) Stalled EPP trailers after END_STREAM triggers ModuleError::Timeout after 5 polls.
+        let run_case = |stall_trailers: bool| -> Result<(), ModuleError> {
+            let (client_io, server_io) = tokio::io::duplex(65536);
+            let body = SlowUpstreamBody {
+                polls: Cell::new(0),
+            };
+            let client = async {
+                let (mut sender, mut conn) = h2::client::handshake(client_io).await.unwrap();
+                let (_, mut stream) = epp_call(
+                    &mut sender,
+                    &mut conn,
+                    "epp",
+                    false,
+                    grpc::encode(b"headers"),
+                    vec![grpc::encode(b"body")],
+                )
+                .await?;
+                send_response_phase_with_epp_timeout(
+                    &mut stream,
+                    &mut conn,
+                    Bytes::from(notify::encode_response_headers("127.0.0.1:8080").unwrap()),
+                    &body,
+                    || CountdownTimer {
+                        remaining: Cell::new(5),
+                    },
+                )
+                .await?;
+                Ok(())
+            };
+            let server = async {
+                let mut conn = h2::server::handshake(server_io).await.unwrap();
+                let mut active: Option<(http::Request<RecvStream>, h2::SendStream<Bytes>)> = None;
+                let mut trailers_sent = false;
+                core::future::poll_fn(|cx| {
+                    if let Poll::Ready(Some(inc)) = conn.poll_accept(cx) {
+                        assert!(active.is_none());
+                        let (req, mut send) = inc.unwrap();
+                        let mut reply = endpoint_reply();
+                        reply.extend(framed(Response::RequestBody(BodyResponse::default())));
+                        let mut resp_stream = send.send_response(ok_response(), false).unwrap();
+                        resp_stream.send_data(Bytes::from(reply), false).unwrap();
+                        active = Some((req, resp_stream));
+                    }
+                    if let Some((req, resp_stream)) = &mut active {
+                        while let Poll::Ready(Some(Ok(chunk))) = req.body_mut().poll_data(cx) {
+                            let _ = req.body_mut().flow_control().release_capacity(chunk.len());
+                        }
+                        if req.body().is_end_stream() && !trailers_sent && !stall_trailers {
+                            trailers_sent = true;
+                            resp_stream
+                                .send_data(
+                                    Bytes::from(framed(Response::ResponseHeaders(
+                                        HeadersResponse::default(),
+                                    ))),
+                                    false,
+                                )
+                                .unwrap();
+                            resp_stream.send_trailers(status("0")).unwrap();
+                            cx.waker().wake_by_ref();
+                        }
+                    }
+                    Poll::<()>::Pending
+                })
+                .await;
+            };
+            run(client, server)
+        };
+
+        assert!(run_case(false).is_ok());
+        assert!(matches!(run_case(true), Err(ModuleError::Timeout)));
+    }
+
+    #[test]
+    fn epp_timeout_resets_on_send_progress_and_fires_on_flow_control_stall() {
+        use envoy_types::pb::envoy::service::ext_proc::v3::BodyResponse;
+
+        // The EPP's 32-byte stream window forces the 4 KiB response headers
+        // frame through ~128 window updates, far more polls than the 5-poll
+        // timer allows unless it resets on each send.
+        let run_case = |release_capacity: bool| -> Result<(), ModuleError> {
+            let (client_io, server_io) = tokio::io::duplex(65536);
+            let client = async {
+                let (mut sender, mut conn) = h2::client::handshake(client_io).await.unwrap();
+                let (_, mut stream) = epp_call(
+                    &mut sender,
+                    &mut conn,
+                    "epp",
+                    false,
+                    grpc::encode(b"headers"),
+                    Vec::new(),
+                )
+                .await?;
+                send_response_phase_with_epp_timeout(
+                    &mut stream,
+                    &mut conn,
+                    vec![0; 4096].into(),
+                    &ImmediateEos::new(),
+                    || CountdownTimer {
+                        remaining: std::cell::Cell::new(5),
+                    },
+                )
+                .await?;
+                Ok(())
+            };
+            let server = async {
+                let mut conn = h2::server::Builder::new()
+                    .initial_window_size(32)
+                    .handshake::<_, Bytes>(server_io)
+                    .await
+                    .unwrap();
+                let mut active: Option<(http::Request<RecvStream>, h2::SendStream<Bytes>)> = None;
+                let mut trailers_sent = false;
+                core::future::poll_fn(|cx| {
+                    if let Poll::Ready(Some(inc)) = conn.poll_accept(cx) {
+                        let (req, mut send) = inc.unwrap();
+                        let mut reply = endpoint_reply();
+                        reply.extend(framed(Response::RequestBody(BodyResponse::default())));
+                        let mut resp_stream = send.send_response(ok_response(), false).unwrap();
+                        resp_stream.send_data(Bytes::from(reply), false).unwrap();
+                        active = Some((req, resp_stream));
+                    }
+                    if let Some((req, resp_stream)) = &mut active {
+                        while let Poll::Ready(Some(Ok(chunk))) = req.body_mut().poll_data(cx) {
+                            if release_capacity {
+                                let _ = req.body_mut().flow_control().release_capacity(chunk.len());
+                            }
+                        }
+                        if req.body().is_end_stream() && !trailers_sent {
+                            trailers_sent = true;
+                            resp_stream.send_trailers(status("0")).unwrap();
+                            cx.waker().wake_by_ref();
+                        }
+                    }
+                    Poll::<()>::Pending
+                })
+                .await;
+            };
+            run(client, server)
+        };
+
+        assert!(run_case(true).is_ok());
+        assert!(matches!(run_case(false), Err(ModuleError::Timeout)));
     }
 }

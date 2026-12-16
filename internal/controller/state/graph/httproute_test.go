@@ -2433,6 +2433,61 @@ func TestBuildHTTPRouteWithMirrorRoutes(t *testing.T) {
 	}
 }
 
+func TestBuildHTTPRouteWithInvalidMirrorBackendName(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	gateways := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &gatewayv1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+			},
+			Valid: true,
+		},
+	}
+
+	hr := createHTTPRoute("hr", gatewayNsName.Name, "example.com", gatewayv1.Kind(kinds.Gateway), "/mirror")
+	addElementsToPath(
+		hr,
+		"/mirror",
+		gatewayv1.HTTPRouteFilter{
+			Type: gatewayv1.HTTPRouteFilterRequestMirror,
+			RequestMirror: &gatewayv1.HTTPRequestMirrorFilter{
+				BackendRef: gatewayv1.BackendObjectReference{
+					Name: "svc;} b",
+				},
+			},
+		},
+		nil,
+	)
+
+	snippetsFilters := map[types.NamespacedName]*SnippetsFilter{}
+	featureFlags := FeatureFlags{}
+
+	l7route := buildHTTPRoute(
+		ngfvalidation.HTTPValidator{},
+		hr,
+		gateways,
+		snippetsFilters,
+		nil,
+		nil,
+		featureFlags,
+		nil,
+	)
+	g.Expect(l7route).NotTo(BeNil())
+	g.Expect(l7route.Valid).To(BeFalse())
+	g.Expect(l7route.Spec.Rules).To(HaveLen(1))
+	g.Expect(l7route.Spec.Rules[0].Filters.Valid).To(BeFalse())
+	g.Expect(l7route.Conditions).To(HaveLen(1))
+	g.Expect(l7route.Conditions[0].Reason).To(Equal(string(gatewayv1.RouteReasonUnsupportedValue)))
+	g.Expect(l7route.Conditions[0].Message).To(ContainSubstring("requestMirror.backendRef.name"))
+
+	routes := map[RouteKey]*L7Route{}
+	buildHTTPMirrorRoutes(routes, l7route, hr, gateways, snippetsFilters, featureFlags, nil)
+	g.Expect(routes).To(BeEmpty())
+}
+
 func TestProcessHTTPRouteRule_InferencePoolWithMultipleBackendRefs(t *testing.T) {
 	t.Parallel()
 
@@ -2973,14 +3028,17 @@ func TestValidateMatch(t *testing.T) {
 	}
 }
 
-// TestValidateMatchRejectsNamedCaptureGroups pins that a named capture group in a match regex is rejected.
-func TestValidateMatchRejectsNamedCaptureGroups(t *testing.T) {
+// TestValidateMatchRegexConstructs pins which regex constructs a match may use: a path regex has its capturing
+// group names removed when the NGINX configuration is generated, so names are allowed there, while a header regex
+// is written into a map key as written, so they are not. Both reject an unbounded lookbehind.
+func TestValidateMatchRegexConstructs(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		match          gatewayv1.HTTPRouteMatch
 		name           string
-		expectErrField string
+		expectDetail   string
+		expectErrCount int
 	}{
 		{
 			match: gatewayv1.HTTPRouteMatch{
@@ -2989,8 +3047,33 @@ func TestValidateMatchRejectsNamedCaptureGroups(t *testing.T) {
 					Value: helpers.GetPointer("/a(?<authres>.*)"),
 				},
 			},
-			expectErrField: "test.path.value",
-			name:           "path regex",
+			name:           "path regex with a named group",
+			expectErrCount: 0,
+		},
+		{
+			match: gatewayv1.HTTPRouteMatch{
+				Path: &gatewayv1.HTTPPathMatch{
+					Type:  helpers.GetPointer(gatewayv1.PathMatchRegularExpression),
+					Value: helpers.GetPointer("/a(?<=b+)c"),
+				},
+			},
+			name:           "path regex with an unbounded lookbehind",
+			expectErrCount: 1,
+			expectDetail:   "lookbehind assertions must have a bounded length",
+		},
+		{
+			match: gatewayv1.HTTPRouteMatch{
+				Headers: []gatewayv1.HTTPHeaderMatch{
+					{
+						Type:  helpers.GetPointer(gatewayv1.HeaderMatchRegularExpression),
+						Name:  "header",
+						Value: "a(?<authres>.*)",
+					},
+				},
+			},
+			name:           "header regex with a named group",
+			expectErrCount: 1,
+			expectDetail:   "named capture groups are not supported",
 		},
 	}
 
@@ -3000,10 +3083,11 @@ func TestValidateMatchRejectsNamedCaptureGroups(t *testing.T) {
 			g := NewWithT(t)
 
 			allErrs := validateMatch(ngfvalidation.HTTPValidator{}, test.match, field.NewPath("test"))
-			g.Expect(allErrs).To(HaveLen(1))
-			g.Expect(allErrs[0].Type).To(Equal(field.ErrorTypeInvalid))
-			g.Expect(allErrs[0].Field).To(Equal(test.expectErrField))
-			g.Expect(allErrs[0].Detail).To(ContainSubstring("named capture groups are not supported"))
+			g.Expect(allErrs).To(HaveLen(test.expectErrCount))
+			if test.expectDetail != "" {
+				g.Expect(allErrs[0].Type).To(Equal(field.ErrorTypeInvalid))
+				g.Expect(allErrs[0].Detail).To(ContainSubstring(test.expectDetail))
+			}
 		})
 	}
 }

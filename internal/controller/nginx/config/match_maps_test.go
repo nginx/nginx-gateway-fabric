@@ -348,6 +348,19 @@ func TestBuildRegexHitMap(t *testing.T) {
 			},
 		},
 		{
+			name: "regex path rules with named capturing groups",
+			pathRules: []dataplane.PathRule{
+				{Path: `/users/(?<id>[0-9]+)`, PathType: dataplane.PathTypeRegularExpression},
+			},
+			expected: &shared.Map{
+				Source:   "$uri",
+				Variable: "$ngf_regex_hit_SSL_1",
+				Parameters: []shared.MapParameter{
+					{Value: `"~^/users/([0-9]+)"`, Result: "1"},
+				},
+			},
+		},
+		{
 			name: "two regex path rules",
 			pathRules: []dataplane.PathRule{
 				{Path: `/coffee/.*\.jpg`, PathType: dataplane.PathTypeRegularExpression},

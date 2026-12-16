@@ -7,6 +7,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/matchkeys"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 )
 
@@ -146,7 +147,8 @@ func queryValueParameters(q dataplane.HTTPQueryParamMatch) []shared.MapParameter
 }
 
 // buildRegexHitMap returns the map set when any regex location of the server matches $uri, or nil without regex
-// PathRules. Each key compiles to the same regex as the location createPath creates.
+// PathRules. Each key compiles to the same regex as the location createPath creates, so a path is used the way
+// createPath uses it: with its capturing group names removed, and skipped when it cannot be written at all.
 // Map values are cached per request, so the guard reflects the first location lookup.
 func buildRegexHitMap(serverID string, pathRules []dataplane.PathRule) *shared.Map {
 	if !hasRegexPathRule(pathRules) {
@@ -156,12 +158,19 @@ func buildRegexHitMap(serverID string, pathRules []dataplane.PathRule) *shared.M
 	var params []shared.MapParameter
 
 	for _, rule := range pathRules {
-		if rule.PathType == dataplane.PathTypeRegularExpression {
-			params = append(params, shared.MapParameter{
-				Value:  matchkeys.QuoteMapKey("~^" + matchkeys.UnescapeNginxConfigWord(rule.Path)),
-				Result: "1",
-			})
+		if rule.PathType != dataplane.PathTypeRegularExpression {
+			continue
 		}
+
+		pattern, err := validation.NginxRegexLocationPattern(rule.Path)
+		if err != nil {
+			continue
+		}
+
+		params = append(params, shared.MapParameter{
+			Value:  matchkeys.QuoteMapKey("~^" + matchkeys.UnescapeNginxConfigWord(pattern)),
+			Result: "1",
+		})
 	}
 
 	return &shared.Map{
@@ -171,10 +180,10 @@ func buildRegexHitMap(serverID string, pathRules []dataplane.PathRule) *shared.M
 	}
 }
 
-// hasRegexPathRule reports whether any PathRule has a regular expression path.
+// hasRegexPathRule reports whether any PathRule has a regular expression path that gets a location.
 func hasRegexPathRule(pathRules []dataplane.PathRule) bool {
 	for _, rule := range pathRules {
-		if rule.PathType == dataplane.PathTypeRegularExpression {
+		if rule.PathType == dataplane.PathTypeRegularExpression && !isUnsafeRegexPath(rule) {
 			return true
 		}
 	}

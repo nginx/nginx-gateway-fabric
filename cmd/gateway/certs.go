@@ -2,15 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha1" //nolint:gosec // using sha1 in this case is fine
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"math/big"
 	"reflect"
 	"time"
 
@@ -76,7 +74,7 @@ func generateCertificates(service, namespace, clientDNSDomain, serverTLSDomain s
 }
 
 func generateCA() ([]byte, []byte, error) {
-	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	caKey, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -85,43 +83,36 @@ func generateCA() ([]byte, []byte, error) {
 		Subject:               subject,
 		NotBefore:             time.Now(),
 		NotAfter:              time.Now().Add(expiry),
-		SubjectKeyId:          subjectKeyID(caKey.N),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
 
-	caCertBytes, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
+	caCertBytes, err := x509.CreateCertificate(rand.Reader, ca, ca, caKey.Public(), caKey)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	caCertPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: caCertBytes,
-	})
+	caKeyBytes, err := x509.MarshalPKCS8PrivateKey(caKey)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	caKeyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(caKey),
-	})
-
-	return caCertPEM, caKeyPEM, nil
+	return encodeCertPEM(caCertBytes), encodeKeyPEM(caKeyBytes), nil
 }
 
 func generateCert(caKeyPair tls.Certificate, dnsNames []string) ([]byte, []byte, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	if err != nil {
 		return nil, nil, err
 	}
 
 	cert := &x509.Certificate{
-		Subject:      subject,
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(expiry),
-		SubjectKeyId: subjectKeyID(key.N),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		DNSNames:     dnsNames,
+		Subject:   subject,
+		NotBefore: time.Now(),
+		NotAfter:  time.Now().Add(expiry),
+		KeyUsage:  x509.KeyUsageDigitalSignature,
+		DNSNames:  dnsNames,
 	}
 
 	caCert, err := x509.ParseCertificate(caKeyPair.Certificate[0])
@@ -129,29 +120,25 @@ func generateCert(caKeyPair tls.Certificate, dnsNames []string) ([]byte, []byte,
 		return nil, nil, err
 	}
 
-	certBytes, err := x509.CreateCertificate(rand.Reader, cert, caCert, &key.PublicKey, caKeyPair.PrivateKey)
+	certBytes, err := x509.CreateCertificate(rand.Reader, cert, caCert, key.Public(), caKeyPair.PrivateKey)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	certPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: certBytes,
-	})
+	keyBytes, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	keyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(key),
-	})
-
-	return certPEM, keyPEM, nil
+	return encodeCertPEM(certBytes), encodeKeyPEM(keyBytes), nil
 }
 
-// subjectKeyID generates the SubjectKeyID using the modulus of the private key.
-func subjectKeyID(n *big.Int) []byte {
-	h := sha1.New() //nolint:gosec // using sha1 in this case is fine
-	h.Write(n.Bytes())
-	return h.Sum(nil)
+func encodeCertPEM(der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+func encodeKeyPEM(pkcs8 []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
 }
 
 func serverDNSNames(service, namespace, serverTLSDomain string) []string {

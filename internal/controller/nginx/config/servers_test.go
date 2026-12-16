@@ -227,6 +227,10 @@ func TestExecuteServers(t *testing.T) {
 					Equal(expCount), fmt.Sprintf("expected '%s' to appear %d times in generated config", expSubStr, expCount),
 				)
 			}
+
+			mirrorLoc := locationBlock(data, "= /_ngf-internal-mirror-my-backend-test/route1-0")
+			g.Expect(mirrorLoc).ToNot(BeEmpty())
+			g.Expect(mirrorLoc).To(ContainSubstring("proxy_cache off;"))
 		},
 		includesFolder + "/include-1.conf": func(g *WithT, data string) {
 			g.Expect(data).To(Equal("include-1"))
@@ -1956,6 +1960,7 @@ func TestCreateServers(t *testing.T) {
 				ProxyPass:         "http://test_foo_80$request_uri",
 				ProxySetHeaders:   httpBaseHeaders,
 				Type:              http.InternalLocationType,
+				DisableProxyCache: true,
 				Includes:          externalIncludes,
 				RestoreRequestURI: true,
 			},
@@ -1973,6 +1978,7 @@ func TestCreateServers(t *testing.T) {
 				ProxySetHeaders:                httpBaseHeaders,
 				MirrorSplitClientsVariableName: "__ngf_internal_mirror_my_backend_test_route1_1_50_00",
 				Type:                           http.InternalLocationType,
+				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
 				RestoreRequestURI:              true,
 			},
@@ -1989,6 +1995,7 @@ func TestCreateServers(t *testing.T) {
 				ProxyPass:         "http://test_foo_80$request_uri",
 				ProxySetHeaders:   httpBaseHeaders,
 				Type:              http.InternalLocationType,
+				DisableProxyCache: true,
 				Includes:          externalIncludes,
 				RestoreRequestURI: true,
 			},
@@ -2006,6 +2013,7 @@ func TestCreateServers(t *testing.T) {
 				ProxySetHeaders:                httpBaseHeaders,
 				MirrorSplitClientsVariableName: "__ngf_internal_mirror_my_backend_test_route1_3_0_00",
 				Type:                           http.InternalLocationType,
+				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
 				RestoreRequestURI:              true,
 			},
@@ -2023,6 +2031,7 @@ func TestCreateServers(t *testing.T) {
 				ProxySetHeaders:                httpBaseHeaders,
 				MirrorSplitClientsVariableName: "__ngf_internal_mirror_my_backend_test_route1_4_50_00",
 				Type:                           http.InternalLocationType,
+				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
 				RestoreRequestURI:              true,
 			},
@@ -2042,6 +2051,7 @@ func TestCreateServers(t *testing.T) {
 				Rewrites:          []string{"^ $request_uri break"},
 				ProxySetHeaders:   grpcBaseHeaders,
 				Type:              http.InternalLocationType,
+				DisableProxyCache: true,
 				Includes:          externalIncludes,
 				RestoreRequestURI: true,
 			},
@@ -3064,6 +3074,95 @@ func TestCreateLocations_PolicyLocationSignal(t *testing.T) {
 			calls := fakeGen.GenerateForLocationCalls()
 			g.Expect(calls).To(HaveLen(1))
 			g.Expect(calls[0].Location.Type).To(Equal(tc.wantType))
+		})
+	}
+}
+
+func TestCreateLocations_UnsafeMirrorPathsAreDropped(t *testing.T) {
+	t.Parallel()
+
+	const (
+		safeTarget   = "/_ngf-internal-mirror-svc-test/route1-0"
+		unsafeTarget = "/_ngf-internal-mirror-svc;} b-test/route1-0"
+	)
+
+	tests := []struct {
+		name            string
+		target          string
+		expMirrorPaths  []string
+		expInternalLocs int
+	}{
+		{
+			name:            "safe target is kept",
+			target:          safeTarget,
+			expMirrorPaths:  []string{safeTarget},
+			expInternalLocs: 1,
+		},
+		{
+			name:            "unsafe target is dropped",
+			target:          unsafeTarget,
+			expMirrorPaths:  nil,
+			expInternalLocs: 0,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			server := dataplane.VirtualServer{
+				Hostname: "example.com",
+				Port:     80,
+				PathRules: []dataplane.PathRule{
+					{
+						Path:     "/",
+						PathType: dataplane.PathTypePrefix,
+						MatchRules: []dataplane.MatchRule{
+							{
+								Filters: dataplane.HTTPFilters{
+									RequestMirrors: []*dataplane.HTTPRequestMirrorFilter{
+										{Target: helpers.GetPointer(test.target)},
+									},
+								},
+							},
+						},
+					},
+					{
+						Path:     test.target,
+						PathType: dataplane.PathTypeExact,
+						MatchRules: []dataplane.MatchRule{
+							{},
+						},
+					},
+				},
+			}
+
+			locs, _ := createLocations(
+				&server,
+				"1",
+				&policiesfakes.GeneratorMock{
+					GenerateForLocationFunc: func(_ []policies.Policy, _ http.Location) policies.GenerateResultFiles {
+						return nil
+					},
+				},
+				alwaysFalseKeepAliveChecker,
+				nil,
+				nil,
+			)
+
+			var mirrorPaths []string
+			var internalLocs int
+			for _, loc := range locs {
+				mirrorPaths = append(mirrorPaths, loc.MirrorPaths...)
+				if strings.Contains(loc.Path, http.InternalMirrorRoutePathPrefix) {
+					internalLocs++
+				}
+			}
+
+			g.Expect(mirrorPaths).To(Equal(test.expMirrorPaths))
+			g.Expect(internalLocs).To(Equal(test.expInternalLocs))
+			g.Expect(extractMirrorTargetsWithPercentages(server.PathRules)).To(HaveLen(test.expInternalLocs))
 		})
 	}
 }
@@ -4677,6 +4776,58 @@ func TestCreateRewritesValForRewriteFilter(t *testing.T) {
 			},
 			msg: "prefix path with dollar sign is escaped in regex",
 		},
+		{
+			pathRule: dataplane.PathRule{
+				Path:     "/api(",
+				PathType: dataplane.PathTypePrefix,
+			},
+			filter: &dataplane.HTTPURLRewriteFilter{
+				Path: &dataplane.HTTPPathModifier{
+					Type:        dataplane.ReplacePrefixMatch,
+					Replacement: "/",
+				},
+			},
+			expected: &rewriteConfig{
+				InternalRewrite: "^ $request_uri",
+				MainRewrite:     `^/api\((?:/([^?]*))? /$1?$args? break`,
+			},
+			msg: "prefix path with unbalanced parenthesis is escaped in regex",
+		},
+		{
+			pathRule: dataplane.PathRule{
+				Path:     "/a.b*+()/",
+				PathType: dataplane.PathTypePrefix,
+			},
+			filter: &dataplane.HTTPURLRewriteFilter{
+				Path: &dataplane.HTTPPathModifier{
+					Type:        dataplane.ReplacePrefixMatch,
+					Replacement: "/new/",
+				},
+			},
+			expected: &rewriteConfig{
+				InternalRewrite: "^ $request_uri",
+				MainRewrite:     `^/a\.b\*\+\(\)/([^?]*)? /new/$1?$args? break`,
+			},
+			msg: "prefix path with regex metacharacters is escaped in regex",
+		},
+		{
+			pathRule: dataplane.PathRule{
+				Path:     `/a\b`,
+				PathType: dataplane.PathTypePrefix,
+			},
+			filter: &dataplane.HTTPURLRewriteFilter{
+				Path: &dataplane.HTTPPathModifier{
+					Type:        dataplane.ReplacePrefixMatch,
+					Replacement: "/",
+				},
+			},
+			expected: &rewriteConfig{
+				InternalRewrite: "^ $request_uri",
+				// NGINX reads \\\\ as \\, which PCRE matches as a literal backslash.
+				MainRewrite: `^/a\\\\b(?:/([^?]*))? /$1?$args? break`,
+			},
+			msg: "prefix path with backslash is escaped for both NGINX and the regex",
+		},
 	}
 
 	for _, test := range tests {
@@ -5928,6 +6079,98 @@ func TestCreatePath_RegexShouldBeAnchored(t *testing.T) {
 	g.Expect(result).To(Equal("~ ^/api/.*"), "regex path should be anchored with ^")
 }
 
+// TestCreatePath_RegexNamedGroupsAreRemoved verifies that named capturing groups in a regex path are written
+// as unnamed groups, so NGINX does not register their names as variables shared across the http context.
+func TestCreatePath_RegexNamedGroupsAreRemoved(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		path     string
+		expected string
+	}{
+		{
+			name:     "group name that collides with a built-in variable",
+			path:     `/(?<uri>.*)`,
+			expected: `~ ^/(.*)`,
+		},
+		{
+			name:     "group name that collides with an NGF variable, with a named back reference",
+			path:     `/(?P<path>[a-z]+)/\k<path>`,
+			expected: `~ ^/([a-z]+)/(?:\g1)`,
+		},
+		{
+			name:     "path without named groups is unchanged",
+			path:     `/(a)/\1`,
+			expected: `~ ^/(a)/\1`,
+		},
+		{
+			name:     "path that cannot be rewritten never matches",
+			path:     `/(?<n>a)|(?<n>b)`,
+			expected: `~ ^(?!)`,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := createPath(dataplane.PathRule{
+				Path:     test.path,
+				PathType: dataplane.PathTypeRegularExpression,
+			})
+
+			g.Expect(result).To(Equal(test.expected))
+		})
+	}
+}
+
+// TestCreateLocations_RegexPathWithUnsafeGroupsIsSkipped verifies that a regex path that cannot be written
+// without named capturing groups gets no location, so it can never reach NGINX even if validation was skipped.
+func TestCreateLocations_RegexPathWithUnsafeGroupsIsSkipped(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	group := dataplane.BackendGroup{
+		Source:   types.NamespacedName{Namespace: "test", Name: "route1"},
+		Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+	}
+
+	locs, _ := createLocations(
+		&dataplane.VirtualServer{
+			PathRules: []dataplane.PathRule{
+				{
+					Path:       `/(?<n>a)|(?<n>b)`,
+					PathType:   dataplane.PathTypeRegularExpression,
+					MatchRules: []dataplane.MatchRule{{BackendGroup: group}},
+				},
+				{
+					Path:       `/(?<id>[0-9]+)`,
+					PathType:   dataplane.PathTypeRegularExpression,
+					MatchRules: []dataplane.MatchRule{{BackendGroup: group}},
+				},
+			},
+			Port: 80,
+		},
+		"1",
+		newEmptyPolicyGenerator(),
+		alwaysFalseKeepAliveChecker,
+		nil,
+		nil,
+	)
+
+	paths := make([]string, 0, len(locs))
+	for _, loc := range locs {
+		paths = append(paths, loc.Path)
+	}
+
+	g.Expect(paths).To(ContainElement(`~ ^/([0-9]+)`))
+	for _, path := range paths {
+		g.Expect(path).ToNot(ContainSubstring("(?<"))
+	}
+}
+
 // TestCreateLocations_RegexCatchAllShouldSuppressDefault404 verifies that a regex catch-all pattern
 // that covers / at runtime should suppress the auto-generated = / { return 404; } location.
 // Reproduces https://github.com/nginx/nginx-gateway-fabric/issues/4761
@@ -5983,6 +6226,77 @@ func TestCreateLocations_RegexCatchAllShouldSuppressDefault404(t *testing.T) {
 // TestCreateLocations_RegexNonRootShouldNotSuppressDefault404 verifies that a regex pattern
 // that does not cover / at runtime should NOT suppress the auto-generated = / { return 404; } location.
 // Reproduces https://github.com/nginx/nginx-gateway-fabric/issues/4761
+// TestMatchesRootPath_RegexThatPanicsInRegexp2 verifies that a regex path on which regexp2 panics, which
+// validation rejects, does not crash config generation if it ever gets this far.
+func TestMatchesRootPath_RegexThatPanicsInRegexp2(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	rule := dataplane.PathRule{
+		Path:     `/((?(?P=0))(?<7>))`,
+		PathType: dataplane.PathTypeRegularExpression,
+	}
+
+	g.Expect(func() { g.Expect(matchesRootPath(rule)).To(BeFalse()) }).ToNot(Panic())
+}
+
+// TestMatchesRootPath_Regex checks root detection against the pattern NGINX compiles, which is the path as
+// NGINX reads it from the configuration file, after "^".
+func TestMatchesRootPath_Regex(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		path     string
+		expected bool
+	}{
+		{
+			name:     "catch-all",
+			path:     `/.*`,
+			expected: true,
+		},
+		{
+			name:     "non-root",
+			path:     `/api/.*`,
+			expected: false,
+		},
+		{
+			name:     "escaped backslash that NGINX reads as a single one",
+			path:     `/\\(?.*`,
+			expected: true,
+		},
+		{
+			name:     "escaped backslash before n that NGINX reads as an optional newline",
+			path:     `/\\n?`,
+			expected: true,
+		},
+		{
+			name:     "named group",
+			path:     `/(?<n>a)?`,
+			expected: true,
+		},
+		{
+			name:     "named back reference",
+			path:     `/(?<n>a?)\k<n>`,
+			expected: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			rule := dataplane.PathRule{
+				Path:     test.path,
+				PathType: dataplane.PathTypeRegularExpression,
+			}
+
+			g.Expect(matchesRootPath(rule)).To(Equal(test.expected))
+		})
+	}
+}
+
 func TestCreateLocations_RegexNonRootShouldNotSuppressDefault404(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -6211,7 +6525,7 @@ func TestExtractUniqueJWKSLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-default_jwt-filter_jwks_uri", // #nosec G101
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://example.com/jwks",
 				},
 			},
@@ -6241,7 +6555,7 @@ func TestExtractUniqueJWKSLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-default_jwt-filter_jwks_uri", // #nosec G101
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://example.com/jwks",
 				},
 			},
@@ -6271,12 +6585,12 @@ func TestExtractUniqueJWKSLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-default_jwt-filter-1_jwks_uri", // #nosec G101
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://example1.com/jwks",
 				},
 				{
 					Path:      "/_ngf-internal-default_jwt-filter-2_jwks_uri", // #nosec G101
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://example2.com/jwks",
 				},
 			},
@@ -6299,7 +6613,7 @@ func TestExtractUniqueJWKSLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-default_jwt-filter_jwks_uri", // #nosec G101
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://example.com/jwks",
 				},
 			},
@@ -6333,7 +6647,7 @@ func TestExtractUniqueJWKSLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-default_jwt-filter_jwks_uri", // #nosec G101
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://example.com/jwks",
 					ProxySSLVerify: &http.ProxySSLVerify{
 						TrustedCertificate: "/etc/nginx/certs/ca.crt",
@@ -7404,6 +7718,8 @@ func TestExecuteServers_JWTAuth(t *testing.T) {
 			expPresent: []string{
 				`auth_jwt "Remote JWT";`,
 				"auth_jwt_key_request /_jwks_test_my-filter;",
+				"location /_jwks_test_my-filter {",
+				"proxy_cache off;",
 			},
 			expAbsent: []string{"auth_basic", "auth_oidc", "auth_jwt_key_file"},
 		},
@@ -8628,6 +8944,7 @@ func TestExecuteServers_ExternalAuth(t *testing.T) {
 				`proxy_set_header X-Auth-Status $ext_auth_response_x_auth_status;`,
 				"location /_ngf-internal-ext-auth-test_route1_rule0 {",
 				"internal;",
+				"proxy_cache off;",
 				"proxy_pass http://default_ext-auth_80/check;",
 				`proxy_set_header Host "$gw_api_compliant_host";`,
 				`proxy_set_header Path "$request_uri";`,
@@ -8911,6 +9228,7 @@ func TestExecuteServers_Guardrails(t *testing.T) {
 				"guardrails_internal_uri /_ngf-internal-guardrails-test_route1_rule0;",
 				"location /_ngf-internal-guardrails-test_route1_rule0 {",
 				"internal;",
+				"proxy_cache off;",
 				"proxy_pass http://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans;",
 				// Accept-Encoding is stripped so the upstream cannot return a
 				// compressed (uninspectable) body.
@@ -9302,7 +9620,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://default_ext-auth_80/check",
 					ProxySetHeaders: []http.Header{
 						{Name: "Host", Value: "$gw_api_compliant_host"},
@@ -9332,7 +9650,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://default_ext-auth_80",
 					ProxySetHeaders: []http.Header{
 						{Name: "Host", Value: "$gw_api_compliant_host"},
@@ -9363,7 +9681,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://default_ext-auth_443",
 					ProxySetHeaders: []http.Header{
 						{Name: "Host", Value: "$gw_api_compliant_host"},
@@ -9403,7 +9721,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://default_ext-auth_80",
 					ProxySetHeaders: []http.Header{
 						{Name: "Host", Value: "$gw_api_compliant_host"},
@@ -9835,7 +10153,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans",
 				},
 			},
@@ -9856,7 +10174,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans",
 				},
 			},
@@ -9883,7 +10201,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://$guardrails_backend/backend/v1/scans",
 					ProxySSLVerify: &http.ProxySSLVerify{
 						Name:               "guardrails.example.com",
@@ -9914,7 +10232,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://$guardrails_backend/backend/v1/scans",
 					ProxySSLVerify: &http.ProxySSLVerify{
 						Name:               "guardrails.example.com",
@@ -9948,7 +10266,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans",
 					ProxySSLVerify: &http.ProxySSLVerify{
 						Name:               "guardrails.internal",
@@ -9979,7 +10297,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans",
 					ProxySSLVerify: &http.ProxySSLVerify{
 						Name:               "ext-svc.ns1.svc.cluster.local",
@@ -10005,7 +10323,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans",
 				},
 			},
@@ -10027,7 +10345,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans",
 				},
 			},
@@ -10057,7 +10375,7 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			expected: []http.Location{
 				{
 					Path:      "/_ngf-internal-guardrails-ns1_route1_rule0",
-					Type:      http.InternalLocationType,
+					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans",
 				},
 			},
@@ -10581,4 +10899,71 @@ func regexGuardTestServer() dataplane.VirtualServer {
 			},
 		},
 	}
+}
+
+func TestExecuteServers_InternalLocationCaching(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	cachingInclude := shared.Include{
+		Name:    "ProxySettingsPolicy_default_cache.conf",
+		Content: []byte("proxy_cache nginx_gateway_cache;"),
+	}
+
+	serverConfig := http.ServerConfig{
+		Servers: []http.Server{
+			{
+				ServerName: "example.com",
+				Listen:     "80",
+				Locations: []http.Location{
+					{ //nolint:gosec // path is an NGINX location, not a credential
+						Path:      "/_ngf-internal-rule0-route0",
+						Type:      http.InternalLocationType,
+						ProxyPass: "http://backend",
+						Includes:  []shared.Include{cachingInclude},
+					},
+					{ //nolint:gosec // path is an NGINX location, not a credential
+						Path:      "/_ngf-internal-ext-auth-default_route_rule0",
+						Type:      http.AuxiliaryInternalLocationType,
+						ProxyPass: "http://ext-auth",
+					},
+					{ //nolint:gosec // path is an NGINX location, not a credential
+						Path:              "= /_ngf-internal-mirror-route0",
+						Type:              http.InternalLocationType,
+						ProxyPass:         "http://mirror",
+						DisableProxyCache: true,
+					},
+				},
+			},
+		},
+	}
+
+	rendered := string(helpers.MustExecuteTemplate(serversTemplate, serverConfig))
+
+	appLoc := locationBlock(rendered, "/_ngf-internal-rule0-route0")
+	g.Expect(appLoc).To(ContainSubstring("internal;"))
+	g.Expect(appLoc).To(ContainSubstring("include " + cachingInclude.Name + ";"))
+	g.Expect(appLoc).NotTo(ContainSubstring("proxy_cache off;"))
+
+	auxLoc := locationBlock(rendered, "/_ngf-internal-ext-auth-default_route_rule0")
+	g.Expect(auxLoc).To(ContainSubstring("internal;"))
+	g.Expect(auxLoc).To(ContainSubstring("proxy_cache off;"))
+
+	mirrorLoc := locationBlock(rendered, "= /_ngf-internal-mirror-route0")
+	g.Expect(mirrorLoc).To(ContainSubstring("internal;"))
+	g.Expect(mirrorLoc).To(ContainSubstring("proxy_cache off;"))
+}
+
+// locationBlock returns the rendered text of the location block for the given path, up to the next
+// location block (or end of config). It lets assertions target a single location's directives.
+func locationBlock(rendered, path string) string {
+	start := strings.Index(rendered, "location "+path+" {")
+	if start == -1 {
+		return ""
+	}
+	rest := rendered[start+len("location "+path+" {"):]
+	if next := strings.Index(rest, "\n    location "); next != -1 {
+		return rest[:next]
+	}
+	return rest
 }

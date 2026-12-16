@@ -218,6 +218,9 @@ const locationTemplateText = `{{ define "location" }}{{ $root := .Root }}{{ $l :
     location {{ $l.Path }} {
         {{ if contains $l.Type "internal" -}}
         internal;
+        {{- if or (eq $l.Type "internal-auxiliary") $l.DisableProxyCache }}
+        proxy_cache off;
+        {{- end }}
         {{ end }}
 
         {{ if ne $l.MirrorSplitClientsVariableName "" -}}

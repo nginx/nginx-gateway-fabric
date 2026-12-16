@@ -68,7 +68,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Lint Actions
-        uses: reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4 # v1.84.1
+        uses: reviewdog/action-actionlint@21b0d2b49e827194ccb5d015624c00b5a84c093b # v1.85.0
         with:
           actionlint_flags: -shellcheck ""
 
@@ -99,6 +99,11 @@ jobs:
           .github/scripts/promote-release-branch_test.sh
           .github/scripts/functional-results_test.sh
           .github/scripts/prep-summary_test.sh
+
+      - name: Test the functional test log scripts
+        run: |
+          .github/scripts/run-functional-suite_test.sh
+          .github/scripts/ginkgo-summary_test.sh
 
       - name: Test the release manifest script
         run: .github/scripts/emit-release-manifest_test.sh
@@ -187,4 +192,4 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Lint YAML
-        uses: reviewdog/action-yamllint@020fba38ce9fed550c704d933aeeb7d6360f7d47 # v1.26.0
+        uses: reviewdog/action-yamllint@b2c5cf322ce44e2ef076279842f3feb41ae92a70 # v1.26.1

@@ -86,7 +86,7 @@ access_log {{ .AccessLog.Path }} {{ .AccessLog.FormatName }};
 
 {{- if .HasAPIKeyAuth }}
 log_format {{ .APIKeySafeLogFormatName }} '$remote_addr - $remote_user [$time_local] '
-                         '"$request_method $request_uri_path HTTP/$server_protocol" '
+                         '"$request_method $request_uri_path $server_protocol" '
                          '$status $body_bytes_sent "$http_referer" '
                          '"$http_user_agent"';
 {{- end }}
@@ -95,6 +95,23 @@ log_format {{ .APIKeySafeLogFormatName }} '$remote_addr - $remote_user [$time_lo
 # Gateway Certificate
 proxy_ssl_certificate /etc/nginx/secrets/{{ $.GatewaySecretID }}.pem;
 proxy_ssl_certificate_key /etc/nginx/secrets/{{ $.GatewaySecretID }}.pem;
+{{- end }}
+
+{{- with .Cache }}
+proxy_cache_path {{ .Path }} use_temp_path=off
+    {{- if .Levels }} levels={{ .Levels }}{{ end }}
+    {{- if and .ZoneName .ZoneSize }} keys_zone={{ .ZoneName }}:{{ .ZoneSize }}{{ end }}
+    {{- if .Inactive }} inactive={{ .Inactive }}{{ end }}
+    {{- if .MaxSize }} max_size={{ .MaxSize }}{{ end }}
+    {{- if .MinFree }} min_free={{ .MinFree }}{{ end }}
+    {{- with .Manager }}
+    {{- if .Files }} manager_files={{ .Files }}{{ end }}
+    {{- if .Sleep }} manager_sleep={{ .Sleep }}{{ end }}
+    {{- if .Threshold }} manager_threshold={{ .Threshold }}{{ end }}
+    {{- end }};
+{{- if $.DefaultCacheKey }}
+proxy_cache_key "{{ $.DefaultCacheKey }}";
+{{- end }}
 {{- end }}
 
 {{- range .ClaimSets }}
