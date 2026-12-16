@@ -38,6 +38,7 @@ jobs:
       buildkit_syntax: ${{ steps.buildkit.outputs.buildkit_syntax }}
       registry_version: ${{ steps.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ steps.vars.outputs.sbom_scanner_version }}
+      is_main_or_schedule: ${{ steps.vars.outputs.is_main_or_schedule }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,9 +108,10 @@ jobs:
           echo "buildkit_version=${BUILDKIT_VERSION}" >> $GITHUB_OUTPUT
           echo "registry_version=${REGISTRY_VERSION}" >> $GITHUB_OUTPUT
           echo "sbom_scanner_version=${SBOM_SCANNER_VERSION}" >> $GITHUB_OUTPUT
+          echo "is_main_or_schedule=${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}" >> $GITHUB_OUTPUT
 
       - name: Resolve BuildKit syntax
-        if: ${{ github.repository == 'nginx/nginx-gateway-fabric' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && vars.DOCKER_REGISTRY }}
+        if: ${{ github.repository == 'nginx/nginx-gateway-fabric' && steps.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY }}
         id: buildkit
         run: echo "buildkit_syntax=${{ vars.DOCKER_REGISTRY }}/docker/dockerfile:1" >> "$GITHUB_OUTPUT"
 
@@ -205,7 +207,7 @@ jobs:
 
   rust-modules:
     name: Build Rust Modules
-    runs-on: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && format('ubuntu-26.04-{0}', matrix.arch) || 'ubuntu-26.04' }}
+    runs-on: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && format('ubuntu-26.04-{0}', matrix.arch) || 'ubuntu-26.04' }}
     needs: [vars]
     if: github.repository == 'nginx/nginx-gateway-fabric'
     strategy:
@@ -237,7 +239,7 @@ jobs:
           env-names: "NGINX_CRT,NGINX_KEY"
 
       - name: Get Artifactory credentials from vault
-        if: ${{ !github.event.pull_request.head.repo.fork && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' }}
+        if: ${{ !github.event.pull_request.head.repo.fork && needs.vars.outputs.is_main_or_schedule == 'true' }}
         uses: nginx/ci-self-hosted/.github/actions/get-from-vault@2ac905a974d15594f0e03697b4f88916fbb3694d
         with:
           client-id: ${{ secrets.AZ_VAULT_CLIENT_ID }}
@@ -247,7 +249,7 @@ jobs:
           env-names: "ARTIFACTORY_USER,ARTIFACTORY_TOKEN"
 
       - name: Login to F5 Docker registry
-        if: ${{ github.repository == 'nginx/nginx-gateway-fabric' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule') && vars.DOCKER_REGISTRY }}
+        if: ${{ github.repository == 'nginx/nginx-gateway-fabric' && needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ vars.DOCKER_REGISTRY }}
@@ -266,7 +268,7 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |
-            image=${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:${{ needs.vars.outputs.buildkit_version }}
+            image=${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:${{ needs.vars.outputs.buildkit_version }}
 
       - name: Build Rust modules (${{ matrix.libc }}/${{ matrix.arch }}/${{ matrix.nginx-flavor }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -280,12 +282,12 @@ jobs:
           build-args: |
             LIBC=${{ matrix.libc }}
             ${{ matrix.nginx-flavor == 'plus' && format('NGINX_VERSION={0}', steps.nginx-version.outputs.nginx_version) || '' }}
-            DOCKER_REGISTRY=${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
+            DOCKER_REGISTRY=${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
             ${{ needs.vars.outputs.buildkit_syntax != '' && format('BUILDKIT_SYNTAX={0}', needs.vars.outputs.buildkit_syntax) || '' }}
-            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_REPO_HOST != '' && format('F5_REPO_HOST={0}', vars.F5_REPO_HOST) || '' }}
-            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_ALPINE_REPO != '' && format('F5_ALPINE_REPO={0}', vars.F5_ALPINE_REPO) || '' }}
-            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_DEBIAN_REPO != '' && format('F5_DEBIAN_REPO={0}', vars.F5_DEBIAN_REPO) || '' }}
-            ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.F5_DEBIAN_SECURITY_REPO != '' && format('F5_DEBIAN_SECURITY_REPO={0}', vars.F5_DEBIAN_SECURITY_REPO) || '' }}
+            ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST != '' && format('F5_REPO_HOST={0}', vars.F5_REPO_HOST) || '' }}
+            ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO != '' && format('F5_ALPINE_REPO={0}', vars.F5_ALPINE_REPO) || '' }}
+            ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_DEBIAN_REPO != '' && format('F5_DEBIAN_REPO={0}', vars.F5_DEBIAN_REPO) || '' }}
+            ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_DEBIAN_SECURITY_REPO != '' && format('F5_DEBIAN_SECURITY_REPO={0}', vars.F5_DEBIAN_SECURITY_REPO) || '' }}
           secret-envs: |
             ${{ env.NGINX_CRT != '' && 'nginx-repo.crt=NGINX_CRT' || '' }}
             ${{ env.NGINX_KEY != '' && 'nginx-repo.key=NGINX_KEY' || '' }}
@@ -304,7 +306,7 @@ jobs:
 
   binary:
     name: Build Binary
-    runs-on: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+    runs-on: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
     # Run in parallel with tests - they're independent validations
     needs: [vars]
     if: github.repository == 'nginx/nginx-gateway-fabric'
@@ -331,8 +333,10 @@ jobs:
 
       - name: Configure GOPROXY
         id: goproxy
+        env:
+          IS_MAIN_OR_SCHEDULE: ${{ needs.vars.outputs.is_main_or_schedule }}
         run: |
-          if [[ "${ARTIFACTORY_USER}" != "" ]] && [[ ("${{ github.event_name }}" == "push" || "${{ github.event_name }}" == "schedule") && "${{ github.ref }}" == "refs/heads/main" ]]; then
+          if [[ "${ARTIFACTORY_USER}" != "" ]] && [[ "${IS_MAIN_OR_SCHEDULE}" == "true" ]]; then
           echo "Dev mode - using dev Artifactory"
           GOPROXY_VALUE="https://${ARTIFACTORY_USER}:${ARTIFACTORY_TOKEN}@${ARTIFACTORY_DEV_URL}"
           echo "mode=artifactory" >> "$GITHUB_OUTPUT"
@@ -407,9 +411,9 @@ jobs:
       platforms: ${{ matrix.platforms }}
       build-os: ${{ matrix.build-os }}
       rust_modules_artifact: ${{ matrix.image == 'nginx' && format('rust-modules-{0}-*-oss-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) || '' }}
-      runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
-      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
-      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      runner: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      docker_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.GHCR_REGISTRY || 'ghcr.io' }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
@@ -439,9 +443,9 @@ jobs:
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64, linux/amd64' }}
       build-os: ${{ matrix.build-os }}
       rust_modules_artifact: ${{ format('rust-modules-{0}-*-plus-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) }}
-      runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
-      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
-      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      runner: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      docker_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.GHCR_REGISTRY || 'ghcr.io' }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
@@ -469,9 +473,9 @@ jobs:
       platforms: "linux/amd64"
       build-os: ${{ matrix.build-os }}
       rust_modules_artifact: ${{ format('rust-modules-{0}-*-plus-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) }}
-      runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
-      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
-      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      runner: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      docker_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.GHCR_REGISTRY || 'ghcr.io' }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
@@ -493,10 +497,10 @@ jobs:
       # On PRs: build only amd64 for speed (tests run on amd64)
       # On main: build both amd64 and arm64
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64, linux/amd64' }}
-      runner: ${{ github.repository_owner == 'nginx' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
+      runner: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
-      docker_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.DOCKER_REGISTRY || 'docker.io' }}
-      ghcr_registry: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.GHCR_REGISTRY || 'ghcr.io' }}
+      docker_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
+      ghcr_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.GHCR_REGISTRY || 'ghcr.io' }}
       buildkit_syntax: ${{ needs.vars.outputs.buildkit_syntax }}
       registry_version: ${{ needs.vars.outputs.registry_version }}
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
