@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -15053,6 +15054,63 @@ func TestAnnotateObservabilityPolicies(t *testing.T) {
 			g.Expect(ok).To(BeTrue())
 			g.Expect(annotated.Annotations).To(Equal(test.expAnnotations))
 			g.Expect(obs.Annotations).To(BeNil())
+		})
+	}
+}
+
+func TestAnnotateObservabilityPoliciesRemovesUserAnnotations(t *testing.T) {
+	t.Parallel()
+
+	userAnnotations := map[string]string{
+		ObservabilityGRPCAnnotationKey:          ObservabilityAnnotationValueTrue,
+		ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+		"user":                                  "value",
+	}
+
+	tests := []struct {
+		expAnnotations map[string]string
+		name           string
+		grpc           bool
+		bufferSizeSet  bool
+	}{
+		{
+			name:           "HTTPRoute without a buffer size",
+			expAnnotations: map[string]string{"user": "value"},
+		},
+		{
+			name:          "buffer size set",
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+				"user":                                  "value",
+			},
+		},
+		{
+			name: "gRPC",
+			grpc: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey: ObservabilityAnnotationValueTrue,
+				"user":                         "value",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			obs := &ngfAPIv1alpha2.ObservabilityPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "obs", Namespace: "ns", Annotations: maps.Clone(userAnnotations)},
+			}
+
+			result := annotateObservabilityPolicies([]policies.Policy{obs}, test.grpc, test.bufferSizeSet)
+
+			annotated, ok := result[0].(*ngfAPIv1alpha2.ObservabilityPolicy)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(annotated).ToNot(BeIdenticalTo(obs))
+			g.Expect(annotated.Annotations).To(Equal(test.expAnnotations))
+			g.Expect(obs.Annotations).To(Equal(userAnnotations))
 		})
 	}
 }
