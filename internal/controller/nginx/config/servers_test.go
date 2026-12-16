@@ -3019,7 +3019,7 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            "= /inference",
 					Type:            http.InferenceExternalLocationType,
-					ProxyPass:       "http://$inference_endpoint",
+					ProxyPass:       "http://test_foo_80",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
 				},
@@ -3039,7 +3039,7 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group0Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_foo_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
 				},
@@ -3058,14 +3058,14 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group0Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_primary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
 				},
 				{
 					Path:            group0Path + "backend1",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_secondary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
 				},
@@ -3090,7 +3090,7 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group0Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_foo_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
 				},
@@ -3115,14 +3115,14 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group0Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_primary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
 				},
 				{
 					Path:            group0Path + "backend1",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_secondary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
 				},
@@ -3152,14 +3152,14 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group0Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_primary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
 				},
 				{
 					Path:            group0Path + "backend1",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_secondary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
 				},
@@ -3189,7 +3189,7 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            "= /inference",
 					Type:            http.InferenceExternalLocationType,
-					ProxyPass:       "http://$inference_endpoint",
+					ProxyPass:       "http://test_foo_80",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
 				},
@@ -3202,7 +3202,7 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group1Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_foo_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
 				},
@@ -3210,14 +3210,14 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group2Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_primary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
 				},
 				{
 					Path:            group2Path + "backend1",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_secondary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
 				},
@@ -3235,14 +3235,14 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				{
 					Path:            group3Path + "backend0",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_primary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
 				},
 				{
 					Path:            group3Path + "backend1",
 					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
+					ProxyPass:       "http://test_secondary_pool_80$request_uri",
 					ProxySetHeaders: proxySetHeaders,
 					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
 				},
@@ -3375,7 +3375,7 @@ func TestCreateLocations_InferenceRoutesSharingPath(t *testing.T) {
 					g.Expect(locationsByPath[path].InferenceEPP).To(Equal(&http.InferenceEPPConfig{
 						Endpoint: backend.EndpointPickerConfig.ClusterIP + ":9002",
 					}))
-					g.Expect(locationsByPath[path].ProxyPass).To(Equal("http://$inference_endpoint$request_uri"))
+					g.Expect(locationsByPath[path].ProxyPass).To(Equal("http://" + backend.UpstreamName + "$request_uri"))
 					if backendCount > 1 {
 						g.Expect(splits[routeIdx].Distributions[backendIdx]).To(Equal(http.SplitClientDistribution{
 							Percent: "50.00",
@@ -4795,6 +4795,7 @@ func TestCreateProxyPass(t *testing.T) {
 
 	tests := []struct {
 		rewrite          *dataplane.HTTPURLRewriteFilter
+		ssl              *http.ProxySSLVerify
 		expected         string
 		locationType     http.LocationType
 		grp              dataplane.BackendGroup
@@ -4829,7 +4830,22 @@ func TestCreateProxyPass(t *testing.T) {
 		},
 		// Inference case (internal location)
 		{
-			expected: "http://$inference_endpoint$request_uri",
+			expected: "http://upstream-inference$request_uri",
+			grp: dataplane.BackendGroup{
+				Backends: []dataplane.Backend{
+					{
+						UpstreamName: "upstream-inference",
+						Valid:        true,
+						Weight:       1,
+					},
+				},
+			},
+			inferenceBackend: true,
+			locationType:     http.InternalLocationType,
+		},
+		{
+			expected: "https://upstream-inference$request_uri",
+			ssl:      &http.ProxySSLVerify{Name: "model.example.com"},
 			grp: dataplane.BackendGroup{
 				Backends: []dataplane.Backend{
 					{
@@ -4900,7 +4916,7 @@ func TestCreateProxyPass(t *testing.T) {
 			result := createProxyPass(
 				tc.grp,
 				tc.rewrite,
-				generateProtocolString(nil, tc.GRPC),
+				generateProtocolString(tc.ssl, tc.GRPC),
 				tc.GRPC,
 				tc.inferenceBackend,
 				tc.locationType,
@@ -9276,7 +9292,7 @@ func TestExecuteServers_Guardrails(t *testing.T) {
 				"proxy_pass http://ext-svc.ns1.svc.cluster.local:9000/backend/v1/scans;",
 				"inference_epp on;",
 				"inference_epp_endpoint 10.96.0.60:80;",
-				"proxy_pass http://$inference_endpoint",
+				"proxy_pass http://test_foo_80",
 			},
 		},
 		{
@@ -9347,7 +9363,8 @@ func TestExecuteServers_Guardrails(t *testing.T) {
 				"inference_epp on;",
 				"inference_epp_endpoint 10.96.0.70:80;",
 				"inference_epp_endpoint 10.96.0.80:80;",
-				"proxy_pass http://$inference_endpoint$request_uri",
+				"proxy_pass http://test_primary_80$request_uri",
+				"proxy_pass http://test_secondary_80$request_uri",
 			},
 		},
 	}

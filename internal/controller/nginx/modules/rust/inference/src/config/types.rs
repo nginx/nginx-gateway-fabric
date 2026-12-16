@@ -37,6 +37,9 @@ struct SslCtxInner {
     /// Pre-converted SNI hostname for the TLS handshake.
     /// Stored as `CString` so per-request code avoids repeated allocation.
     name: Option<CString>,
+    verify: bool,
+    /// CA bundle path; loaded only when `verify` is set.
+    ca: Option<CString>,
 }
 
 impl Drop for SslCtxInner {
@@ -84,7 +87,12 @@ impl SslContext {
             return Err("SSL_CTX_new failed".into());
         }
         // From here on, `inner` owns the ctx and frees it on any error path.
-        let inner = SslCtxInner { ctx, name };
+        let inner = SslCtxInner {
+            ctx,
+            name,
+            verify,
+            ca: if verify { ca } else { None },
+        };
 
         // Require TLS 1.2 or newer independently of system OpenSSL defaults
         // and certificate verification mode. Leave the maximum unrestricted.
@@ -94,6 +102,10 @@ impl SslContext {
             return Err("SSL_CTX_set_min_proto_version(TLS1.2) failed".into());
         }
 
+        // As nginx's ngx_ssl_create: an EPP that exits without close_notify is a clean EOF,
+        // not a [crit]; h2/gRPC framing still detects truncation.
+        unsafe { openssl_sys::SSL_CTX_set_options(ctx, openssl_sys::SSL_OP_IGNORE_UNEXPECTED_EOF) };
+
         let mode = if verify {
             openssl_sys::SSL_VERIFY_PEER
         } else {
@@ -101,7 +113,7 @@ impl SslContext {
         };
         unsafe { openssl_sys::SSL_CTX_set_verify(ctx, mode, None) };
 
-        if verify && let Some(ca) = &ca {
+        if let Some(ca) = &inner.ca {
             let rc = unsafe {
                 openssl_sys::SSL_CTX_load_verify_locations(ctx, ca.as_ptr(), core::ptr::null())
             };
@@ -131,6 +143,25 @@ impl SslContext {
     /// The SNI hostname for the TLS handshake, if configured.
     pub fn name(&self) -> Option<&std::ffi::CStr> {
         self.0.name.as_deref()
+    }
+
+    fn settings(&self) -> (bool, &Option<CString>, &Option<CString>) {
+        (self.0.verify, &self.0.ca, &self.0.name)
+    }
+}
+
+/// Equal when built from the same TLS settings, so either can serve the other's connections.
+impl PartialEq for SslContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.settings() == other.settings()
+    }
+}
+
+impl Eq for SslContext {}
+
+impl core::hash::Hash for SslContext {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.settings().hash(state);
     }
 }
 

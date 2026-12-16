@@ -4215,6 +4215,13 @@ func TestBuildUpstreams(t *testing.T) {
 		},
 	}
 
+	poolEndpoints := []resolver.Endpoint{
+		{
+			Address: "17.0.0.0",
+			Port:    80,
+		},
+	}
+
 	createBackendRefs := func(sp *graph.SessionPersistenceConfig, serviceNames ...string) []graph.BackendRef {
 		var backends []graph.BackendRef
 		for _, name := range serviceNames {
@@ -4259,6 +4266,20 @@ func TestBuildUpstreams(t *testing.T) {
 
 	hr4Refs1 := createBackendRefs(nil, "baz2")
 
+	// Invalid InferencePool references to baz2 get no inference_peer upstream, so baz2 stays unmarked.
+	hr4Refs2 := createBackendRefs(nil, "baz2", "baz2")
+	hr4Refs2[0].Valid = false
+	hr4Refs2[1].InvalidForGateways = map[types.NamespacedName]conditions.Condition{
+		{Namespace: "test", Name: "gateway"}: {},
+	}
+	for i := range hr4Refs2 {
+		hr4Refs2[i].IsInferencePool = true
+	}
+
+	// The pool's Service is referenced directly before the InferencePool reference.
+	poolRefs := createBackendRefs(nil, "pool", "pool")
+	poolRefs[1].IsInferencePool = true
+
 	hr5Refs0 := createBackendRefs(nil, "ipv6-endpoints")
 
 	nonExistingRefs := createBackendRefs(nil, "non-existing")
@@ -4292,7 +4313,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{NamespacedName: types.NamespacedName{Name: "hr3", Namespace: "test"}}: {
 			Valid: true,
 			Spec: graph.L7RouteSpec{
-				Rules: refsToValidRules(hr3Refs0),
+				Rules: refsToValidRules(hr3Refs0, poolRefs),
 			},
 		},
 	}
@@ -4301,7 +4322,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{NamespacedName: types.NamespacedName{Name: "hr4", Namespace: "test"}}: {
 			Valid: true,
 			Spec: graph.L7RouteSpec{
-				Rules: refsToValidRules(hr4Refs0, hr4Refs1),
+				Rules: refsToValidRules(hr4Refs0, hr4Refs1, hr4Refs2),
 			},
 		},
 	}
@@ -4396,6 +4417,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{Name: "empty-endpoints", Namespace: "test"}:     {},
 		{Name: "nil-endpoints", Namespace: "test"}:       {},
 		{Name: "ipv6-endpoints", Namespace: "test"}:      {},
+		{Name: "pool", Namespace: "test"}:                {},
 		{Name: "policies", Namespace: "test"}: {
 			Policies: []*graph.Policy{
 				{
@@ -4473,6 +4495,12 @@ func TestBuildUpstreams(t *testing.T) {
 			ErrorMsg:     nilEndpointsErrMsg,
 			StateFileKey: "test_nil-endpoints_80",
 		},
+		{
+			Name:          "test_pool_80",
+			Endpoints:     poolEndpoints,
+			StateFileKey:  "test_pool_80",
+			InferencePool: true,
+		},
 
 		{
 			Name:               "test_policies_80_policies-sp",
@@ -4512,6 +4540,8 @@ func TestBuildUpstreams(t *testing.T) {
 			return ipv6Endpoints, nil
 		case "policies":
 			return policyEndpoints, nil
+		case "pool":
+			return poolEndpoints, nil
 		default:
 			return nil, fmt.Errorf("unexpected service %s", svcNsName.Name)
 		}
@@ -14976,24 +15006,28 @@ func TestDetectModuleFlags(t *testing.T) {
 
 	g := NewWithT(t)
 
-	flags := detectModuleFlags()
+	flags := detectModuleFlags(nil)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither)
+	flags = detectModuleFlags([]Upstream{{Name: "svc"}}, withNeither)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither, withGuardrails)
+	flags = detectModuleFlags(nil, withNeither, withGuardrails)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither, withInference)
+	flags = detectModuleFlags(nil, withNeither, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
 
-	flags = detectModuleFlags(withGuardrails, withInference)
+	flags = detectModuleFlags(nil, withGuardrails, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
+	g.Expect(flags.InferenceEnabled).To(BeTrue())
+
+	// A route with empty matches gets no path rule, but its pool upstream still needs the module.
+	flags = detectModuleFlags([]Upstream{{Name: "pool", InferencePool: true}}, withNeither)
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
 }
 

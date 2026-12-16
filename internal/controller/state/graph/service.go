@@ -22,6 +22,8 @@ type ReferencedService struct {
 	Policies []*Policy
 	// IsExternalName indicates whether this Service is of type ExternalName.
 	IsExternalName bool
+	// InferencePool indicates whether this is the headless Service NGF creates for an InferencePool.
+	InferencePool bool
 }
 
 func buildReferencedServices(
@@ -152,6 +154,9 @@ func addServicesFromL7RouteRules(
 
 			ensureReferencedService(ref.SvcNsName, referencedServices, services)
 			referencedServices[ref.SvcNsName].GatewayNsNames[gwNsName] = struct{}{}
+			if ref.IsInferencePool && ref.Valid {
+				referencedServices[ref.SvcNsName].InferencePool = true
+			}
 		}
 	}
 }
