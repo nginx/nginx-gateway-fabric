@@ -517,7 +517,9 @@ location @mcp_github {
 
 The upstream comes from the member exactly as for an HTTPRoute backendRef -- a `Service`'s endpoints or resolved
 external name, the selected pod set for an `EndpointSelector` `Backend`, resolved addresses with inline TLS for an
-`ExternalHostname` one -- and NGF's normal load balancing applies.
+`ExternalHostname` one -- and NGF's normal load balancing applies. A `BackendTLSPolicy` targeting a member's
+`Service` is honored the same way as for HTTPRoute: the gateway terminates TLS to that upstream using the
+policy's CA certificates and hostname verification.
 
 A `ProxySettingsPolicy` that applies to the route wins over these defaults: when it sets `buffering` or a read
 timeout, its value is rendered instead, and each directive appears once per location, because a repeated one
