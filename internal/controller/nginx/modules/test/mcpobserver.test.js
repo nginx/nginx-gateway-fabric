@@ -2,7 +2,10 @@ import { default as mcp } from '../src/mcpobserver.js';
 import { describe, expect, it } from 'vitest';
 
 // Creates an NGINX HTTP Request Object for testing js_body_filter handlers.
-function createRequest(headersOut = { 'Content-Type': 'application/json' }, variables = {}) {
+function createRequest(
+	headersOut = { 'Content-Type': 'application/json' },
+	variables = { [mcp.SAMPLED_VAR]: 'on' },
+) {
 	const r = {
 		headersOut,
 		variables,
@@ -16,6 +19,11 @@ function createRequest(headersOut = { 'Content-Type': 'application/json' }, vari
 		},
 	};
 	return r;
+}
+
+function expectVariablesUnset(r) {
+	expect(r.variables[mcp.RPC_STATUS_CODE_VAR]).to.equal(undefined);
+	expect(r.variables[mcp.SERVER_NAME_VAR]).to.equal(undefined);
 }
 
 function send(r, chunks) {
@@ -114,6 +122,23 @@ describe('observable', () => {
 	});
 });
 
+describe('sampled', () => {
+	const tests = [
+		{ name: 'ratio on', value: 'on', expected: true },
+		{ name: 'ratio off', value: 'off', expected: false },
+		{ name: 'parent sampled', value: '1', expected: true },
+		{ name: 'parent not sampled', value: '0', expected: false },
+		{ name: 'not set', value: undefined, expected: false },
+	];
+
+	tests.forEach((test) => {
+		it(test.name, () => {
+			const r = createRequest(undefined, { [mcp.SAMPLED_VAR]: test.value });
+			expect(mcp.sampled(r)).to.equal(test.expected);
+		});
+	});
+});
+
 describe('observe', () => {
 	it('sets the variables from a response split across chunks', () => {
 		const r = createRequest();
@@ -139,7 +164,7 @@ describe('observe', () => {
 		const r = createRequest();
 		send(r, ['not json']);
 
-		expect(r.variables).to.deep.equal({});
+		expectVariablesUnset(r);
 		expect(r.doneCalled).to.equal(true);
 	});
 
@@ -149,7 +174,7 @@ describe('observe', () => {
 
 		expect(r.doneCalled).to.equal(true);
 		expect(r.ngfMCP).to.equal(undefined);
-		expect(r.variables).to.deep.equal({});
+		expectVariablesUnset(r);
 	});
 
 	it('stops reading a response larger than the limit', () => {
@@ -160,6 +185,17 @@ describe('observe', () => {
 		mcp.observe(r, Buffer.from('x'), { last: false });
 		expect(r.doneCalled).to.equal(true);
 		expect(r.ngfMCP).to.equal(undefined);
-		expect(r.variables).to.deep.equal({});
+		expectVariablesUnset(r);
+	});
+
+	it('stops reading the response of a request that is not traced', () => {
+		const r = createRequest(undefined, { [mcp.SAMPLED_VAR]: 'off' });
+		const body = '{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"x"}}';
+		mcp.observe(r, Buffer.from(body), { last: true });
+
+		expect(r.sent[0].data.toString()).to.equal(body);
+		expect(r.doneCalled).to.equal(true);
+		expect(r.ngfMCP).to.equal(undefined);
+		expectVariablesUnset(r);
 	});
 });

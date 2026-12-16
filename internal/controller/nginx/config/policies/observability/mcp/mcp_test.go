@@ -81,7 +81,7 @@ func TestHTTPConfig(t *testing.T) {
 		"map $ngf_mcp_method $ngf_mcp_operation_name {",
 		"\"tools/call\" \"execute_tool\";",
 		"map \"$ngf_mcp_method|$ngf_mcp_tool_name\" $ngf_mcp_span_name {",
-		"map $ngf_mcp_method:$status $ngf_mcp_error_type {\n    volatile;",
+		"map $status $ngf_mcp_error_type {\n    volatile;\n    \"~^[45]\\d\\d$\" $status;",
 		"map $ngf_mcp_method $ngf_mcp_request_id {",
 		"map $ngf_mcp_method $ngf_mcp_protocol_version {",
 		"map $ngf_mcp_method $ngf_mcp_client_name {",
