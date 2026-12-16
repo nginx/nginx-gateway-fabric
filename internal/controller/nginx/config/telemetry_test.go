@@ -61,3 +61,27 @@ func TestExecuteTelemetryNil(t *testing.T) {
 	res := executeTelemetry(conf)
 	g.Expect(res).To(BeEmpty())
 }
+
+func TestExecuteTelemetryMCP(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	conf := dataplane.Configuration{
+		Telemetry: dataplane.Telemetry{
+			Endpoint:    "1.2.3.4:123",
+			ServiceName: "ngf:gw-ns:gw-name",
+		},
+	}
+
+	res := executeTelemetry(conf)
+	g.Expect(res).To(HaveLen(1))
+	g.Expect(string(res[0].data)).ToNot(ContainSubstring("ngf_mcp"))
+
+	conf.Telemetry.MCPEnabled = true
+	res = executeTelemetry(conf)
+	g.Expect(res).To(HaveLen(1))
+	data := string(res[0].data)
+	g.Expect(data).To(ContainSubstring("otel_service_name ngf:gw-ns:gw-name;"))
+	g.Expect(data).To(ContainSubstring("js_import ngf_mcp from modules/njs/mcpobserver.js;"))
+	g.Expect(data).To(ContainSubstring("json_set $ngf_mcp_body_method $request_body method;"))
+}
