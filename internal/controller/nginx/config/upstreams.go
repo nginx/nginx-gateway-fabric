@@ -26,6 +26,9 @@ const (
 	stateDir = "/var/lib/nginx/state"
 	// default load balancing method.
 	defaultLBMethod = "random two least_conn"
+	// inferenceLBMethod connects to the endpoint chosen by the EPP, so the upstream's
+	// keepalive settings apply to InferencePool traffic.
+	inferenceLBMethod = "inference_peer"
 )
 
 // keepAliveChecker takes an upstream name and returns if it has keep alive settings enabled.
@@ -192,6 +195,12 @@ func (g GeneratorImpl) createUpstream(
 			lbMethod = ""
 		}
 		chosenLBMethod = lbMethod
+	}
+
+	// The EPP picks the endpoint; a balancer method or sticky session would override it.
+	if up.InferencePool {
+		chosenLBMethod = inferenceLBMethod
+		sp = http.UpstreamSessionPersistence{}
 	}
 
 	keepAliveSettings := processKeepAliveSettings(upstreamPolicySettings.KeepAlive)

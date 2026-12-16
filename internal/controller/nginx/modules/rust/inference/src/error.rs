@@ -10,7 +10,7 @@ pub(crate) const STATUS_INTERNAL: u16 = 500;
 pub(crate) const STATUS_TIMEOUT: u16 = 504;
 
 /// Errors produced during the EPP request/response codec pipeline.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum ModuleError {
     /// Malformed gRPC length-prefixed frame.
     GrpcFrame(String),
@@ -27,6 +27,13 @@ pub(crate) enum ModuleError {
     Timeout,
     /// Transport-level failure (connection refused, reset, etc.).
     Transport(String),
+    /// The EPP never processed the stream (not sent, refused, or above a
+    /// GOAWAY's last stream ID), so it is safe to retry.
+    Unprocessed(String),
+    /// The EPP refused the stream but the connection is still usable; safe to retry.
+    Refused(String),
+    /// The response body outgrew the EPP buffer or wasn't in memory, so it can't be reported whole.
+    BodyOverflow,
 }
 
 impl ModuleError {
@@ -54,6 +61,11 @@ impl fmt::Display for ModuleError {
             }
             Self::Timeout => f.write_str("EPP request timed out"),
             Self::Transport(detail) => write!(f, "EPP transport error: {detail}"),
+            Self::Unprocessed(detail) => write!(f, "EPP stream not processed: {detail}"),
+            Self::Refused(detail) => write!(f, "EPP refused the stream: {detail}"),
+            Self::BodyOverflow => {
+                f.write_str("response body exceeded the 256 KiB EPP buffer or was not in memory; report aborted")
+            }
         }
     }
 }
@@ -80,6 +92,10 @@ mod tests {
         assert_eq!(ModuleError::ImmediateResponse(429).status(), 429);
         assert_eq!(ModuleError::Timeout.status(), STATUS_TIMEOUT);
         assert_eq!(ModuleError::Transport("x".into()).status(), STATUS_INTERNAL);
+        assert_eq!(
+            ModuleError::Unprocessed("x".into()).status(),
+            STATUS_INTERNAL
+        );
     }
 
     #[test]

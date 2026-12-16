@@ -205,7 +205,7 @@ func BuildConfiguration(
 		refCertBundles,
 	))
 
-	modFlags := detectModuleFlags(httpServers, sslServers)
+	modFlags := detectModuleFlags(upstreams, httpServers, sslServers)
 
 	config := Configuration{
 		HTTPServers:   httpServers,
@@ -2173,10 +2173,13 @@ func buildUpstream(
 	}
 
 	upstreamName := br.ServicePortReference()
-	_, exist := uniqueUpstreams[upstreamName]
-
-	if exist {
-		return nil
+	if up, exist := uniqueUpstreams[upstreamName]; exist {
+		if !br.IsInferencePool {
+			return nil
+		}
+		// The upstream may have been built first for a non-InferencePool reference.
+		up.InferencePool = true
+		return &up
 	}
 
 	var errMsg string
@@ -2241,6 +2244,7 @@ func buildUpstream(
 		UpstreamSettings:   uspSettings,
 		SessionPersistence: sp,
 		StateFileKey:       br.BaseServicePortKey(),
+		InferencePool:      br.IsInferencePool,
 	}
 }
 
@@ -2544,14 +2548,16 @@ func buildGuardrailsAuthSecrets(
 type moduleFlags struct {
 	// GuardrailsEnabled is true when at least one location has a Guardrails config.
 	GuardrailsEnabled bool
-	// InferenceEnabled is true when at least one location has inference backends.
+	// InferenceEnabled is true when at least one location or upstream has inference backends.
 	InferenceEnabled bool
 }
 
-// detectModuleFlags iterates the given server groups once and returns which optional
+// detectModuleFlags iterates the given upstreams and server groups once and returns which optional
 // NGINX modules need to be loaded.
-func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
+func detectModuleFlags(upstreams []Upstream, serverGroups ...[]VirtualServer) moduleFlags {
 	var flags moduleFlags
+	// An InferencePool upstream uses inference_peer even if no location routes to it.
+	flags.InferenceEnabled = slices.ContainsFunc(upstreams, func(up Upstream) bool { return up.InferencePool })
 	for _, servers := range serverGroups {
 		for _, s := range servers {
 			for _, pr := range s.PathRules {
