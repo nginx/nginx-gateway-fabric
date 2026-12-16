@@ -35,9 +35,14 @@ type Request struct {
 // It resolves to the specified address instead of using DNS.
 // It returns the response body, headers, and status code.
 func Get(request Request, opts ...Option) (Response, error) {
+	return Do(http.MethodGet, request, opts...)
+}
+
+// Do sends a request with the given HTTP method, resolving to the specified address instead of using DNS.
+func Do(method string, request Request, opts ...Option) (Response, error) {
 	options := TestOptions(opts...)
 
-	resp, err := makeRequest(http.MethodGet, request, opts...)
+	resp, err := makeRequest(method, request, opts...)
 	if err != nil {
 		if options.logEnabled {
 			GinkgoWriter.Printf(

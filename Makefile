@@ -3,7 +3,6 @@ VERSION = edge
 SELF_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 CHART_DIR = $(SELF_DIR)charts/nginx-gateway-fabric
 NGINX_CONF_DIR = internal/controller/nginx/conf
-NJS_DIR = internal/controller/nginx/modules/src
 RUST_MODULES_DIR = internal/controller/nginx/modules/rust
 # Every Rust nginx module crate under RUST_MODULES_DIR. The rust-* targets loop over this list.
 RUST_CRATES = ai-guardrails inference
@@ -45,8 +44,6 @@ CONTROLLER_TOOLS_VERSION = v0.23.0
 CIS_VERSION = 2.20.5
 # CRD link for F5 Container Ingress Services (CIS) used by GatewayLink.
 CIS_CRDS_URL = https://raw.githubusercontent.com/F5Networks/k8s-bigip-ctlr/v$(CIS_VERSION)/docs/config_examples/customResourceDefinitions/customresourcedefinitions.yml
-# renovate: datasource=docker depName=node
-NODE_VERSION = 26
 # renovate: datasource=docker depName=quay.io/helmpack/chart-testing
 CHART_TESTING_VERSION = v3.15.0
 # renovate: datasource=github-tags depName=dadav/helm-schema
@@ -122,7 +119,7 @@ DOCKER_BUILD_F5_REPO_ARGS = \
 	$(if $(F5_DEBIAN_SECURITY_REPO),--build-arg F5_DEBIAN_SECURITY_REPO=$(F5_DEBIAN_SECURITY_REPO)) \
 	$(if $(F5_UBI_REPO),--build-arg F5_UBI_REPO=$(F5_UBI_REPO))
 
-override NGINX_DOCKER_BUILD_OPTIONS += --build-arg NJS_DIR=$(NJS_DIR) --build-arg NGINX_CONF_DIR=$(NGINX_CONF_DIR) --build-arg BUILD_AGENT=$(BUILD_AGENT) --build-arg DOCKER_REGISTRY=$(DOCKER_REGISTRY) --build-arg GHCR_REGISTRY=$(GHCR_REGISTRY) $(DOCKER_BUILD_PROXY_ARGS) $(DOCKER_BUILD_F5_REPO_ARGS)
+override NGINX_DOCKER_BUILD_OPTIONS += --build-arg NGINX_CONF_DIR=$(NGINX_CONF_DIR) --build-arg BUILD_AGENT=$(BUILD_AGENT) --build-arg DOCKER_REGISTRY=$(DOCKER_REGISTRY) --build-arg GHCR_REGISTRY=$(GHCR_REGISTRY) $(DOCKER_BUILD_PROXY_ARGS) $(DOCKER_BUILD_F5_REPO_ARGS)
 
 .DEFAULT_GOAL := help
 
@@ -200,7 +197,7 @@ build-nginx-plus-image-with-nap-waf: check-for-docker ## Build the custom nginx 
 .PHONY: build-nginx-plus-image-with-nap-waf-dev
 build-nginx-plus-image-with-nap-waf-dev: check-for-docker check-nap-waf-repo-url ## Build the custom nginx plus image with NAP WAF from dev repo. Requires NAP_WAF_REPO_URL env var.
 	$(MAKE) build-rust-modules-plus GOARCH=amd64
-	NGINX_PLUS_PREFIX=$(NGINX_PLUS_PREFIX) TAG=$(TAG) GOARCH=amd64 NJS_DIR=$(NJS_DIR) NGINX_CONF_DIR=$(NGINX_CONF_DIR) BUILD_AGENT=$(BUILD_AGENT) RUST_MODULES_DIR=build/out/rust-modules-plus $(SELF_DIR)scripts/build-nap-dev-image.sh
+	NGINX_PLUS_PREFIX=$(NGINX_PLUS_PREFIX) TAG=$(TAG) GOARCH=amd64 NGINX_CONF_DIR=$(NGINX_CONF_DIR) BUILD_AGENT=$(BUILD_AGENT) RUST_MODULES_DIR=build/out/rust-modules-plus $(SELF_DIR)scripts/build-nap-dev-image.sh
 
 .PHONY: check-nap-waf-repo-url
 check-nap-waf-repo-url:
@@ -319,13 +316,6 @@ delete-kind-cluster: ## Delete kind cluster
 fmt: ## Run go fmt against code
 	go fmt ./...
 
-.PHONY: njs-fmt
-njs-fmt: ## Run prettier against the njs httpmatches module
-	docker run --rm -w /modules \
-		-v $(CURDIR)/internal/controller/nginx/modules:/modules/ \
-		node:${NODE_VERSION} \
-		/bin/bash -c "npm ci && npm run format"
-
 .PHONY: vet
 vet: ## Run go vet against code
 	go vet ./...
@@ -343,13 +333,6 @@ logcheck: # Run gardener's logcheck against code
 unit-test: ## Run unit tests for the go code
 	go test ./cmd/... ./internal/... -buildvcs -race -shuffle=on -coverprofile=coverage.out -covermode=atomic
 	go tool cover -html=coverage.out -o cover.html
-
-.PHONY: njs-unit-test
-njs-unit-test: ## Run unit tests for the njs httpmatches module
-	docker run --rm -w /modules \
-		-v $(CURDIR)/internal/controller/nginx/modules:/modules/ \
-		node:${NODE_VERSION} \
-		/bin/bash -c "npm ci && npm test && npm run clean"
 
 .PHONY: rust-fmt
 rust-fmt: ## Run rustfmt against all Rust nginx modules
@@ -545,4 +528,4 @@ debug-install-local-build: debug-build-images debug-load-images helm-install-loc
 debug-install-local-build-with-plus: debug-build-images-with-plus debug-load-images-with-plus helm-install-local-with-plus ## Install NGF with NGINX Plus from local build using debug NGF binary on configured kind cluster.
 
 .PHONY: dev-all
-dev-all: deps fmt njs-fmt rust-fmt vet lint unit-test njs-unit-test rust-unit-test ## Run all the development checks
+dev-all: deps fmt rust-fmt vet lint unit-test rust-unit-test ## Run all the development checks

@@ -113,7 +113,7 @@ func TestGenerator(t *testing.T) {
 	t.Run("GenerateForLocation", func(t *testing.T) {
 		gWithT := NewWithT(t)
 		location := http.Location{
-			HTTPMatchKey: "12345",
+			Path: "/coffee",
 		}
 		files := g.GenerateForLocation(pols, location)
 		gWithT.Expect(files).To(HaveLen(1))

@@ -1414,27 +1414,53 @@ func validateHeaderMatch(
 		allErrs = append(allErrs, valErr)
 	}
 
-	allErrs = append(allErrs, validateHeaderMatchNameAndValue(validator, headerName, headerValue, headerPath)...)
+	allErrs = append(allErrs, validateHeaderMatchName(validator, headerName, headerPath)...)
+
+	if headerType != nil && *headerType == v1.HeaderMatchRegularExpression {
+		allErrs = append(allErrs, validateHeaderMatchRegex(validator, headerValue, headerPath)...)
+	} else {
+		allErrs = append(allErrs, validateHeaderMatchValue(validator, headerValue, headerPath)...)
+	}
 
 	return allErrs
 }
 
-func validateHeaderMatchNameAndValue(
+// validateHeaderMatchRegex validates a RegularExpression header match value.
+func validateHeaderMatchRegex(
 	validator validation.HTTPFieldsValidator,
-	headerName, headerValue string,
+	headerValue string,
 	headerPath *field.Path,
 ) field.ErrorList {
-	var allErrs field.ErrorList
-	if err := validator.ValidateHeaderNameInMatch(headerName); err != nil {
-		valErr := field.Invalid(headerPath.Child("name"), headerName, err.Error())
-		allErrs = append(allErrs, valErr)
+	if err := validator.ValidateHeaderRegexInMatch(headerValue); err != nil {
+		return field.ErrorList{field.Invalid(headerPath.Child("value"), headerValue, err.Error())}
 	}
 
-	if err := validator.ValidateHeaderValueInMatch(headerValue); err != nil {
-		valErr := field.Invalid(headerPath.Child("value"), headerValue, err.Error())
-		allErrs = append(allErrs, valErr)
+	return nil
+}
+
+func validateHeaderMatchName(
+	validator validation.HTTPFieldsValidator,
+	headerName string,
+	headerPath *field.Path,
+) field.ErrorList {
+	if err := validator.ValidateHeaderNameInMatch(headerName); err != nil {
+		return field.ErrorList{field.Invalid(headerPath.Child("name"), headerName, err.Error())}
 	}
-	return allErrs
+
+	return nil
+}
+
+// validateHeaderMatchValue validates a header match value that is not a regular expression.
+func validateHeaderMatchValue(
+	validator validation.HTTPFieldsValidator,
+	headerValue string,
+	headerPath *field.Path,
+) field.ErrorList {
+	if err := validator.ValidateHeaderValueInMatch(headerValue); err != nil {
+		return field.ErrorList{field.Invalid(headerPath.Child("value"), headerValue, err.Error())}
+	}
+
+	return nil
 }
 
 func routeKeyForKind(kind v1.Kind, nsname types.NamespacedName) RouteKey {

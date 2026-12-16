@@ -183,8 +183,8 @@ func TestValidatePathInRegexMatch(t *testing.T) {
 		`/(service\/(?!private/).*)`, // negative lookahead
 		`/rest/.*/V1/order/get/.*`,   // wildcard match
 		`/foo(?<=/foo)\w+`,           // fixed-width lookbehind
-		`/foo(?<=\w+)bar`,            // variable-width lookbehind
 		`/foo(?=bar)`,                // lookahead
+		`/users/(?<=admin|staff)\w+`, // alternation in lookbehind
 		`/users/(?=admin|staff)\w+`,  // alternation in lookahead
 		`/api/v1(?=/)`,               // lookahead for slash
 		`/foo/(bar)/(baz)`,           // unnamed capturing groups are allowed
@@ -208,6 +208,8 @@ func TestValidatePathInRegexMatch(t *testing.T) {
 		`/foo/[^(?x)]`,      // negated character class
 		`/foo/[](?<1>x)]`,   // a leading ']' is a literal, so the class continues
 		`/foo/[^](?x)]`,     // a leading ']' after '^' is a literal, so the class continues
+		`/foo/[^](?<1>x]`,   // a named group after a leading ']' is still inside the class
+		`/foo/[\](?<1>x]`,   // an escaped ']' does not close the class, so the group is inside it
 		`/foo/[[:alpha:]]`,  // POSIX class inside a character class
 		`/foo/\(?x\)`,       // escaped parens are literal parens
 		`/foo/\(?<1>`,       // escaped paren is a literal paren
@@ -294,6 +296,9 @@ func TestValidatePathInRegexMatch(t *testing.T) {
 		`/\\\(?<1>x)`,  // NGINX turns \\ into \, so PCRE sees \\ then a real group
 		`/\c[(?<1>x)`,  // \c takes '[' as its argument, so no class is opened
 		`/[\]](?<1>x)`, // escaped ']' inside a character class does not end it
+		// PCRE rejects a lookbehind assertion whose length is not bounded.
+		`/foo(?<=\w+)bar`, // variable-width lookbehind
+		`/a(?<=b{2,})c`,   // unbounded brace quantifier inside a lookbehind
 	)
 }
 

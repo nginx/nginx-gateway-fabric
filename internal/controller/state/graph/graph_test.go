@@ -2488,6 +2488,8 @@ func TestBuildGraph(t *testing.T) {
 					ValidateHeaderValueInMatchFunc:     func(string) error { return nil },
 					ValidateQueryParamNameInMatchFunc:  func(string) error { return nil },
 					ValidateQueryParamValueInMatchFunc: func(string) error { return nil },
+					ValidateHeaderRegexInMatchFunc:     func(string) error { return nil },
+					ValidateQueryParamRegexInMatchFunc: func(string) error { return nil },
 					ValidateMethodInMatchFunc:          func(string) (bool, []string) { return true, nil },
 					ValidateRedirectSchemeFunc:         func(string) (bool, []string) { return true, nil },
 					ValidateRedirectPortFunc:           func(int32) error { return nil },

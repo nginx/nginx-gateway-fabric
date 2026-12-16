@@ -180,19 +180,6 @@
       ]
     },
     {
-      "groupName": "npm dependencies",
-      "matchManagers": [
-        "npm"
-      ],
-      "matchUpdateTypes": [
-        "minor",
-        "patch"
-      ],
-      "schedule": [
-        "before 3am on Monday"
-      ]
-    },
-    {
       "groupName": "OpenTelemetry Collector",
       "schedule": [
         "before 3am on Monday"

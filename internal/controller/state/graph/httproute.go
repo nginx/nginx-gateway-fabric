@@ -510,7 +510,12 @@ func validateQueryParamMatch(
 		allErrs = append(allErrs, valErr)
 	}
 
-	if err := validator.ValidateQueryParamValueInMatch(q.Value); err != nil {
+	validateValue := validator.ValidateQueryParamValueInMatch
+	if q.Type != nil && *q.Type == v1.QueryParamMatchRegularExpression {
+		validateValue = validator.ValidateQueryParamRegexInMatch
+	}
+
+	if err := validateValue(q.Value); err != nil {
 		valErr := field.Invalid(queryParamPath.Child("value"), q.Value, err.Error())
 		allErrs = append(allErrs, valErr)
 	}

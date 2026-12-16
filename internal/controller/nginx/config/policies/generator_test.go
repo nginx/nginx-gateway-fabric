@@ -29,11 +29,6 @@ var _ = Describe("Policy Generator", func() {
 				{Name: "gen1Location", Content: []byte("gen1Location-content")},
 			}
 		}
-		fakeGen1.GenerateForInternalLocationFunc = func([]policies.Policy) policies.GenerateResultFiles {
-			return policies.GenerateResultFiles{
-				{Name: "gen1IntLocation", Content: []byte("gen1IntLocation-content")},
-			}
-		}
 
 		fakeGen2.GenerateForServerFunc = func([]policies.Policy, http.Server) policies.GenerateResultFiles {
 			return policies.GenerateResultFiles{
@@ -48,11 +43,6 @@ var _ = Describe("Policy Generator", func() {
 		fakeGen2.GenerateForLocationFunc = func([]policies.Policy, http.Location) policies.GenerateResultFiles {
 			return policies.GenerateResultFiles{
 				{Name: "gen2Location", Content: []byte("gen2Location-content")},
-			}
-		}
-		fakeGen2.GenerateForInternalLocationFunc = func([]policies.Policy) policies.GenerateResultFiles {
-			return policies.GenerateResultFiles{
-				{Name: "gen2IntLocation", Content: []byte("gen2IntLocation-content")},
 			}
 		}
 
@@ -84,15 +74,6 @@ var _ = Describe("Policy Generator", func() {
 
 			Expect(generator.GenerateForStreamServer(nil)).To(BeEquivalentTo(expFiles))
 		})
-
-		It("returns proper internal location content", func() {
-			expFiles := policies.GenerateResultFiles{
-				{Name: "gen1IntLocation", Content: []byte("gen1IntLocation-content")},
-				{Name: "gen2IntLocation", Content: []byte("gen2IntLocation-content")},
-			}
-
-			Expect(generator.GenerateForInternalLocation(nil)).To(BeEquivalentTo(expFiles))
-		})
 	})
 
 	Context("Unimplemented Generator", func() {
@@ -108,10 +89,6 @@ var _ = Describe("Policy Generator", func() {
 
 		It("returns nil for GenerateForStreamServer", func() {
 			Expect(generator.GenerateForStreamServer(nil)).To(BeNil())
-		})
-
-		It("returns nil for GenerateForInternalLocation", func() {
-			Expect(generator.GenerateForInternalLocation(nil)).To(BeNil())
 		})
 	})
 })

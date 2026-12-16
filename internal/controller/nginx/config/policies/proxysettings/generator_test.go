@@ -513,12 +513,6 @@ func TestGenerateNoPolicies(t *testing.T) {
 
 	resFiles = generator.GenerateForLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
-
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{})
-	g.Expect(resFiles).To(BeEmpty())
-
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}})
-	g.Expect(resFiles).To(BeEmpty())
 }
 
 func cachePurgePolicy(allow []string) *ngfAPIv1alpha1.ProxySettingsPolicy {

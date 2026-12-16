@@ -48,6 +48,8 @@ func executeMaps(conf dataplane.Configuration) []executeResult {
 	maps = append(maps, buildAddHeaderMaps(httpAndSSLServers)...)
 	maps = append(maps, buildCorsMaps(conf.HTTPServers, conf.SSLServers)...)
 	maps = append(maps, buildAPIKeyMaps(httpAndSSLServers)...)
+	maps = append(maps, buildMatchMaps(conf.HTTPServers, httpServerIDPrefix)...)
+	maps = append(maps, buildMatchMaps(conf.SSLServers, sslServerIDPrefix)...)
 
 	if !conf.BaseHTTPConfig.DisableSNIHostValidation {
 		maps = append(maps, buildMisdirectedRequestMaps(conf.SSLListenerHostnames)...)

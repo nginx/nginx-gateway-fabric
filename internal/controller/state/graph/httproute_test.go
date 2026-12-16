@@ -614,6 +614,8 @@ func TestBuildHTTPRoutes(t *testing.T) {
 			ValidateHeaderValueInMatchFunc:     func(string) error { return nil },
 			ValidateQueryParamNameInMatchFunc:  func(string) error { return nil },
 			ValidateQueryParamValueInMatchFunc: func(string) error { return nil },
+			ValidateHeaderRegexInMatchFunc:     func(string) error { return nil },
+			ValidateQueryParamRegexInMatchFunc: func(string) error { return nil },
 			ValidateMethodInMatchFunc:          func(string) (bool, []string) { return true, nil },
 			ValidateRedirectSchemeFunc:         func(string) (bool, []string) { return true, nil },
 			ValidateRedirectPortFunc:           func(int32) error { return nil },
@@ -1017,6 +1019,8 @@ func TestBuildHTTPRoute(t *testing.T) {
 		ValidateHeaderValueInMatchFunc:     func(string) error { return nil },
 		ValidateQueryParamNameInMatchFunc:  func(string) error { return nil },
 		ValidateQueryParamValueInMatchFunc: func(string) error { return nil },
+		ValidateHeaderRegexInMatchFunc:     func(string) error { return nil },
+		ValidateQueryParamRegexInMatchFunc: func(string) error { return nil },
 		ValidateMethodInMatchFunc:          func(string) (bool, []string) { return true, nil },
 		ValidateRedirectSchemeFunc:         func(string) (bool, []string) { return true, nil },
 		ValidateRedirectPortFunc:           func(int32) error { return nil },
@@ -1049,6 +1053,8 @@ func TestBuildHTTPRoute(t *testing.T) {
 			ValidateHeaderValueInMatchFunc:     func(string) error { return nil },
 			ValidateQueryParamNameInMatchFunc:  func(string) error { return nil },
 			ValidateQueryParamValueInMatchFunc: func(string) error { return nil },
+			ValidateHeaderRegexInMatchFunc:     func(string) error { return nil },
+			ValidateQueryParamRegexInMatchFunc: func(string) error { return nil },
 			ValidateMethodInMatchFunc:          func(string) (bool, []string) { return true, nil },
 			ValidateRedirectSchemeFunc:         func(string) (bool, []string) { return true, nil },
 			ValidateRedirectPortFunc:           func(int32) error { return nil },
@@ -2642,6 +2648,8 @@ func TestValidateMatch(t *testing.T) {
 			ValidateHeaderValueInMatchFunc:     func(string) error { return nil },
 			ValidateQueryParamNameInMatchFunc:  func(string) error { return nil },
 			ValidateQueryParamValueInMatchFunc: func(string) error { return nil },
+			ValidateHeaderRegexInMatchFunc:     func(string) error { return nil },
+			ValidateQueryParamRegexInMatchFunc: func(string) error { return nil },
 			ValidateMethodInMatchFunc:          func(string) (bool, []string) { return true, nil },
 		}
 		return v
@@ -2656,6 +2664,7 @@ func TestValidateMatch(t *testing.T) {
 		match          gatewayv1.HTTPRouteMatch
 		validator      *validationfakes.HTTPFieldsValidatorMock
 		name           string
+		expectErrField string
 		expectErrCount int
 	}{
 		{
@@ -2902,6 +2911,78 @@ func TestValidateMatch(t *testing.T) {
 			name:           "method is invalid",
 		},
 		{
+			validator: func() *validationfakes.HTTPFieldsValidatorMock {
+				validator := createAllValidValidator()
+				validator.ValidateHeaderRegexInMatchFunc = func(string) error {
+					return errors.New("invalid header regex")
+				}
+				return validator
+			}(),
+			match: gatewayv1.HTTPRouteMatch{
+				Headers: []gatewayv1.HTTPHeaderMatch{
+					{
+						Type:  helpers.GetPointer(gatewayv1.HeaderMatchRegularExpression),
+						Name:  "header",
+						Value: "a((",
+					},
+				},
+			},
+			expectErrCount: 1,
+			expectErrField: "test.headers[0].value",
+			name:           "header regex is invalid",
+		},
+		{
+			validator: func() *validationfakes.HTTPFieldsValidatorMock {
+				validator := createAllValidValidator()
+				validator.ValidateQueryParamRegexInMatchFunc = func(string) error {
+					return errors.New("invalid query param regex")
+				}
+				return validator
+			}(),
+			match: gatewayv1.HTTPRouteMatch{
+				QueryParams: []gatewayv1.HTTPQueryParamMatch{
+					{
+						Type:  helpers.GetPointer(gatewayv1.QueryParamMatchRegularExpression),
+						Name:  "param",
+						Value: "a((",
+					},
+				},
+			},
+			expectErrCount: 1,
+			expectErrField: "test.queryParams[0].value",
+			name:           "query param regex is invalid",
+		},
+		{
+			validator: func() *validationfakes.HTTPFieldsValidatorMock {
+				validator := createAllValidValidator()
+				validator.ValidateHeaderValueInMatchFunc = func(string) error {
+					return errors.New("exact header value validation must not run for a regex")
+				}
+				validator.ValidateQueryParamValueInMatchFunc = func(string) error {
+					return errors.New("exact query param value validation must not run for a regex")
+				}
+				return validator
+			}(),
+			match: gatewayv1.HTTPRouteMatch{
+				Headers: []gatewayv1.HTTPHeaderMatch{
+					{
+						Type:  helpers.GetPointer(gatewayv1.HeaderMatchRegularExpression),
+						Name:  "header",
+						Value: "a+",
+					},
+				},
+				QueryParams: []gatewayv1.HTTPQueryParamMatch{
+					{
+						Type:  helpers.GetPointer(gatewayv1.QueryParamMatchRegularExpression),
+						Name:  "param",
+						Value: "b+",
+					},
+				},
+			},
+			expectErrCount: 0,
+			name:           "regex values are validated only as regexes",
+		},
+		{
 			validator: createAllValidValidator(),
 			match: gatewayv1.HTTPRouteMatch{
 				Path: &gatewayv1.HTTPPathMatch{
@@ -2939,6 +3020,74 @@ func TestValidateMatch(t *testing.T) {
 			g := NewWithT(t)
 			allErrs := validateMatch(test.validator, test.match, field.NewPath("test"))
 			g.Expect(allErrs).To(HaveLen(test.expectErrCount))
+			if test.expectErrField != "" {
+				g.Expect(allErrs[0].Type).To(Equal(field.ErrorTypeInvalid))
+				g.Expect(allErrs[0].Field).To(Equal(test.expectErrField))
+			}
+		})
+	}
+}
+
+// TestValidateMatchRegexConstructs pins which regex constructs a match may use: a path regex has its capturing
+// group names removed when the NGINX configuration is generated, so names are allowed there, while a header regex
+// is written into a map key as written, so they are not. Both reject an unbounded lookbehind.
+func TestValidateMatchRegexConstructs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		match          gatewayv1.HTTPRouteMatch
+		name           string
+		expectDetail   string
+		expectErrCount int
+	}{
+		{
+			match: gatewayv1.HTTPRouteMatch{
+				Path: &gatewayv1.HTTPPathMatch{
+					Type:  helpers.GetPointer(gatewayv1.PathMatchRegularExpression),
+					Value: helpers.GetPointer("/a(?<authres>.*)"),
+				},
+			},
+			name:           "path regex with a named group",
+			expectErrCount: 0,
+		},
+		{
+			match: gatewayv1.HTTPRouteMatch{
+				Path: &gatewayv1.HTTPPathMatch{
+					Type:  helpers.GetPointer(gatewayv1.PathMatchRegularExpression),
+					Value: helpers.GetPointer("/a(?<=b+)c"),
+				},
+			},
+			name:           "path regex with an unbounded lookbehind",
+			expectErrCount: 1,
+			expectDetail:   "lookbehind assertions must have a bounded length",
+		},
+		{
+			match: gatewayv1.HTTPRouteMatch{
+				Headers: []gatewayv1.HTTPHeaderMatch{
+					{
+						Type:  helpers.GetPointer(gatewayv1.HeaderMatchRegularExpression),
+						Name:  "header",
+						Value: "a(?<authres>.*)",
+					},
+				},
+			},
+			name:           "header regex with a named group",
+			expectErrCount: 1,
+			expectDetail:   "named capture groups are not supported",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			allErrs := validateMatch(ngfvalidation.HTTPValidator{}, test.match, field.NewPath("test"))
+			g.Expect(allErrs).To(HaveLen(test.expectErrCount))
+			if test.expectDetail != "" {
+				g.Expect(allErrs[0].Type).To(Equal(field.ErrorTypeInvalid))
+				g.Expect(allErrs[0].Detail).To(ContainSubstring(test.expectDetail))
+			}
 		})
 	}
 }

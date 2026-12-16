@@ -1,7 +1,6 @@
 package config
 
 const serversTemplateText = `
-js_preload_object matches from /etc/nginx/conf.d/matches.json;
 
 
 {{- range $s := .Servers -}}
@@ -178,7 +177,44 @@ server {
         {{- end }}
     {{- end }}
 
-        {{ range $l := $s.Locations }}
+        {{ range $l := $s.Locations }}{{ template "location" (locCtx $ $l) }}
+        {{- end }}
+
+        {{- if $s.GRPC }}
+        include /etc/nginx/grpc-error-locations.conf;
+        {{- end }}
+}
+    {{- end }}
+{{ end }}
+server {
+    listen ` + SocketBasePath + `nginx-503-server.sock;
+    access_log off;
+
+    return 503;
+}
+
+server {
+    listen ` + SocketBasePath + `nginx-500-server.sock;
+    access_log off;
+
+    return 500;
+}
+
+{{ if and $.Plus $.Upstreams }}
+    {{- range $u := $.Upstreams }}
+        {{- with $u.HealthCheck }}{{ with .Active }}
+{{ if and .Match .Match.Status }}
+match {{ $u.Name }}_match {
+    status {{ .Match.Status }};
+}
+{{- end }}
+        {{- end }}{{ end }}
+    {{- end }}
+{{- end }}
+`
+
+// locationTemplateText renders a location and its Children, given a locationContext that keeps the root reachable.
+const locationTemplateText = `{{ define "location" }}{{ $root := .Root }}{{ $l := .Loc }}
     location {{ $l.Path }} {
         {{ if contains $l.Type "internal" -}}
         internal;
@@ -209,8 +245,8 @@ server {
         {{- end }}
 
         {{- if $l.AuthAPIKey }}
-        {{- if not $.APIKeySafeLogDisable }}
-        access_log {{ $.APIKeySafeLogPath }} {{ $.APIKeySafeLogFormatName }};
+        {{- if not $root.APIKeySafeLogDisable }}
+        access_log {{ $root.APIKeySafeLogPath }} {{ $root.APIKeySafeLogFormatName }};
         {{- end }}
         if (${{ $l.AuthAPIKey.ResultVar }} = "nokey") {
             return 401;
@@ -289,6 +325,8 @@ server {
         mirror {{ $m }};
         {{- end }}
 
+        {{- range $l.Children }}{{ template "location" (locCtx $root .) }}{{- end }}
+
         {{- if $l.Return }}
         return {{ $l.Return.Code }} "{{ $l.Return.Body }}";
         {{- end }}
@@ -311,11 +349,6 @@ server {
         add_header {{ $h.Name }} "{{ $h.Value }}" always;
                 {{- end }}
             {{- end }}
-        {{- end }}
-
-        {{- if eq $l.Type "redirect" -}}
-        set $match_key {{ $l.HTTPMatchKey }};
-        js_content httpmatches.redirect;
         {{- end }}
 
         {{- if $l.InferenceEPP }}
@@ -411,38 +444,4 @@ server {
                 {{- if .GRPC.Status }} grpc_status={{ .GRPC.Status }}{{ end }}
             {{- end }}{{ end }};
         {{- end }}
-    }
-        {{- end }}
-
-        {{- if $s.GRPC }}
-        include /etc/nginx/grpc-error-locations.conf;
-        {{- end }}
-}
-    {{- end }}
-{{ end }}
-server {
-    listen ` + SocketBasePath + `nginx-503-server.sock;
-    access_log off;
-
-    return 503;
-}
-
-server {
-    listen ` + SocketBasePath + `nginx-500-server.sock;
-    access_log off;
-
-    return 500;
-}
-
-{{ if and $.Plus $.Upstreams }}
-    {{- range $u := $.Upstreams }}
-        {{- with $u.HealthCheck }}{{ with .Active }}
-{{ if and .Match .Match.Status }}
-match {{ $u.Name }}_match {
-    status {{ .Match.Status }};
-}
-{{- end }}
-        {{- end }}{{ end }}
-    {{- end }}
-{{- end }}
-`
+    }{{ end }}`

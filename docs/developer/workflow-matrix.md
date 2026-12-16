@@ -56,7 +56,7 @@ UTC, and a manual dispatch that takes no inputs. There is no longer a push trigg
 
 | Job | Public | Mirror |
 | --- | --- | --- |
-| `vars`, `unit-tests`, `njs-unit-tests`, `rust-unit-tests`, `cel-tests` | Yes | **Yes** |
+| `vars`, `unit-tests`, `rust-unit-tests`, `cel-tests` | Yes | **Yes** |
 | `binary`, `build-oss`, `build-plus`, `build-plus-nap-waf`, `build-operator` | Yes | No |
 | `functional-tests`, `conformance-tests`, `helm-tests`, `test-completion` | Yes | No |
 | `publish-helm` | Yes, on `main` only | No |
@@ -93,7 +93,7 @@ operator bundle and Dockerfile. Scripts, `renovate.json`, `.nvmrc` and
 `.github/workflows/{ci,functional,conformance,build}.yml` always run the suites. Pushes to
 `main` and nightly runs are never skipped, because the check only applies to pull requests.
 
-All nine `lint.yml` jobs are ungated and run in both repositories. None can reach a
+All eight `lint.yml` jobs are ungated and run in both repositories. None can reach a
 registry.
 
 ### What each event builds and publishes

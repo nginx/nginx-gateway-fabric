@@ -2,12 +2,13 @@ package config
 
 import (
 	"fmt"
-	"maps"
+	"regexp"
 	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/format"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	inference "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/observability"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/policiesfakes"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
@@ -213,6 +215,7 @@ func TestExecuteServers(t *testing.T) {
 		"mirror /_ngf-internal-mirror-my-backend-test/route1-0;":                                1,
 		"if ($__ngf_internal_mirror_my_backend_test_route1_0_50_00 = \"\")":                     1,
 		"return 204": 1,
+		"js_":        0,
 	}
 
 	type assertion func(g *WithT, data string)
@@ -228,9 +231,6 @@ func TestExecuteServers(t *testing.T) {
 			mirrorLoc := locationBlock(data, "= /_ngf-internal-mirror-my-backend-test/route1-0")
 			g.Expect(mirrorLoc).ToNot(BeEmpty())
 			g.Expect(mirrorLoc).To(ContainSubstring("proxy_cache off;"))
-		},
-		httpMatchVarsFile: func(g *WithT, data string) {
-			g.Expect(data).To(Equal("{}"))
 		},
 		includesFolder + "/include-1.conf": func(g *WithT, data string) {
 			g.Expect(data).To(Equal("include-1"))
@@ -269,6 +269,7 @@ func TestExecuteServers(t *testing.T) {
 	g.Expect(results).To(HaveLen(len(expectedResults)))
 
 	for _, res := range results {
+		g.Expect(res.dest).ToNot(HaveSuffix("matches.json"))
 		g.Expect(expectedResults).To(HaveKey(res.dest), "executeServers returned unexpected result destination")
 
 		assertData := expectedResults[res.dest]
@@ -282,9 +283,6 @@ func newEmptyPolicyGenerator() *policiesfakes.GeneratorMock {
 			return nil
 		},
 		GenerateForLocationFunc: func([]policies.Policy, http.Location) policies.GenerateResultFiles {
-			return nil
-		},
-		GenerateForInternalLocationFunc: func([]policies.Policy) policies.GenerateResultFiles {
 			return nil
 		},
 	}
@@ -358,9 +356,6 @@ func TestExecuteServers_TLSOptions(t *testing.T) {
 			for expSubStr, expCount := range expSubStrings {
 				g.Expect(strings.Count(data, expSubStr)).To(Equal(expCount))
 			}
-		},
-		httpMatchVarsFile: func(g *WithT, data string) {
-			g.Expect(data).To(Equal("{}"))
 		},
 	}
 
@@ -560,10 +555,9 @@ func TestExecuteServers_IPFamily(t *testing.T) {
 			gen := GeneratorImpl{}
 			results := gen.executeServers(test.config, newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, upstreams)
 
-			g.Expect(results).To(HaveLen(2))
+			g.Expect(results).To(HaveLen(1))
 			serverConf := string(results[0].data)
-			httpMatchConf := string(results[1].data)
-			g.Expect(httpMatchConf).To(Equal("{}"))
+			g.Expect(serverConf).ToNot(ContainSubstring("js_"))
 
 			for expSubStr, expCount := range test.expectedHTTPConfig {
 				g.Expect(strings.Count(serverConf, expSubStr)).To(Equal(expCount))
@@ -680,10 +674,9 @@ func TestExecuteServers_RewriteClientIP(t *testing.T) {
 
 			gen := GeneratorImpl{}
 			results := gen.executeServers(test.config, newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, upstreams)
-			g.Expect(results).To(HaveLen(2))
+			g.Expect(results).To(HaveLen(1))
 			serverConf := string(results[0].data)
-			httpMatchConf := string(results[1].data)
-			g.Expect(httpMatchConf).To(Equal("{}"))
+			g.Expect(serverConf).ToNot(ContainSubstring("js_"))
 
 			for expSubStr, expCount := range test.expectedHTTPConfig {
 				g.Expect(strings.Count(serverConf, expSubStr)).To(Equal(expCount))
@@ -728,9 +721,6 @@ func TestExecuteServers_Plus(t *testing.T) {
 		GenerateForLocationFunc: func([]policies.Policy, http.Location) policies.GenerateResultFiles {
 			return nil
 		},
-		GenerateForInternalLocationFunc: func([]policies.Policy) policies.GenerateResultFiles {
-			return nil
-		},
 	}
 
 	upstreams := []http.Upstream{
@@ -751,7 +741,7 @@ func TestExecuteServers_Plus(t *testing.T) {
 		},
 	}
 	results := gen.executeServers(config, generator, alwaysFalseKeepAliveChecker, upstreams)
-	g.Expect(results).To(HaveLen(2))
+	g.Expect(results).To(HaveLen(1))
 
 	serverConf := string(results[0].data)
 
@@ -849,10 +839,9 @@ func TestExecuteForDefaultServers(t *testing.T) {
 			gen := GeneratorImpl{}
 			var upstreams []http.Upstream
 			serverResults := gen.executeServers(tc.conf, newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, upstreams)
-			g.Expect(serverResults).To(HaveLen(2))
+			g.Expect(serverResults).To(HaveLen(1))
 			serverConf := string(serverResults[0].data)
-			httpMatchConf := string(serverResults[1].data)
-			g.Expect(httpMatchConf).To(Equal("{}"))
+			g.Expect(serverConf).ToNot(ContainSubstring("js_"))
 
 			for _, expPort := range tc.httpPorts {
 				g.Expect(serverConf).To(ContainSubstring(fmt.Sprintf(httpDefaultFmt, expPort)))
@@ -1496,6 +1485,144 @@ func TestCreateServers(t *testing.T) {
 				},
 			},
 		},
+		{
+			Path:     "/mixed/",
+			PathType: dataplane.PathTypePrefix,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						Headers: []dataplane.HTTPHeaderMatch{
+							{Name: "version", Value: "v2", Type: dataplane.MatchTypeExact},
+						},
+					},
+					BackendGroup: barGroup,
+				},
+				{
+					Match:        dataplane.Match{},
+					BackendGroup: fooGroup,
+				},
+			},
+		},
+		{
+			Path:     "/coffee",
+			PathType: dataplane.PathTypePrefix,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						Headers: []dataplane.HTTPHeaderMatch{
+							{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+						},
+					},
+					BackendGroup: fooGroup,
+				},
+			},
+		},
+		{
+			Path:     "/latte",
+			PathType: dataplane.PathTypePrefix,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						Headers: []dataplane.HTTPHeaderMatch{
+							{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+						},
+					},
+					BackendGroup: fooGroup,
+				},
+			},
+		},
+		{
+			Path:     "/latte",
+			PathType: dataplane.PathTypeExact,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match:        dataplane.Match{},
+					BackendGroup: bazGroup,
+				},
+			},
+		},
+		{
+			Path:     "/regex/[a-z]+",
+			PathType: dataplane.PathTypeRegularExpression,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						QueryParams: []dataplane.HTTPQueryParamMatch{
+							{Name: "q", Value: "v", Type: dataplane.MatchTypeExact},
+						},
+					},
+					BackendGroup: fooGroup,
+				},
+			},
+		},
+		{
+			Path:     "/grpc/matched",
+			PathType: dataplane.PathTypeExact,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						Headers: []dataplane.HTTPHeaderMatch{
+							{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+						},
+					},
+					BackendGroup: fooGroup,
+				},
+			},
+			GRPC: true,
+		},
+		{
+			Path:     "/two-path-only/",
+			PathType: dataplane.PathTypePrefix,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match:        dataplane.Match{},
+					BackendGroup: fooGroup,
+				},
+				{
+					Match:        dataplane.Match{},
+					BackendGroup: bazGroup,
+				},
+			},
+		},
+		{
+			Path:     "/exact-redirect",
+			PathType: dataplane.PathTypeExact,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						Headers: []dataplane.HTTPHeaderMatch{
+							{Name: "redirect", Value: "this", Type: dataplane.MatchTypeExact},
+						},
+					},
+					Filters: dataplane.HTTPFilters{
+						RequestRedirect: &dataplane.HTTPRequestRedirectFilter{
+							Path: &dataplane.HTTPPathModifier{
+								Type:        dataplane.ReplaceFullPath,
+								Replacement: "/new",
+							},
+						},
+					},
+					BackendGroup: filterGroup1,
+				},
+			},
+		},
+		{
+			Path:     "/cors-match/",
+			PathType: dataplane.PathTypePrefix,
+			MatchRules: []dataplane.MatchRule{
+				{
+					Match: dataplane.Match{
+						Headers: []dataplane.HTTPHeaderMatch{
+							{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+						},
+					},
+					Filters: dataplane.HTTPFilters{
+						CORSFilter: &dataplane.HTTPCORSFilter{AllowMethods: []string{"GET"}},
+					},
+					BackendGroup: fooGroup,
+				},
+			},
+		},
 	}
 
 	conf := dataplane.Configuration{
@@ -1541,57 +1668,6 @@ func TestCreateServers(t *testing.T) {
 		},
 	}
 
-	expMatchPairs := httpMatchPairs{
-		"1_0": {
-			{Method: "POST", RedirectPath: "/_ngf-internal-rule0-route0"},
-			{Method: "PATCH", RedirectPath: "/_ngf-internal-rule0-route1"},
-			{RedirectPath: "/_ngf-internal-rule0-route2", Any: true},
-		},
-		"1_1": {
-			{
-				Method:       "GET",
-				Headers:      []string{"Version:Exact:V1", "test:Exact:foo", "my-header:Exact:my-value"},
-				QueryParams:  []string{"GrEat=Exact=EXAMPLE", "test=Exact=foo=bar"},
-				RedirectPath: "/_ngf-internal-rule1-route0",
-			},
-		},
-		"1_6": {
-			{RedirectPath: "/_ngf-internal-rule6-route0", Headers: []string{"redirect:Exact:this"}},
-		},
-		"1_8": {
-			{
-				Headers:      []string{"rewrite:Exact:this"},
-				RedirectPath: "/_ngf-internal-rule8-route0",
-			},
-		},
-		"1_22": {
-			{
-				Headers:      []string{"filter:Exact:this"},
-				RedirectPath: "/_ngf-internal-rule22-route0",
-			},
-		},
-		"1_24": {
-			{
-				Method:       "GET",
-				RedirectPath: "/_ngf-internal-rule24-route0",
-				Headers:      nil,
-				QueryParams:  nil,
-				Any:          false,
-			},
-		},
-		"1_29": {
-			{
-				Method:       "GET",
-				RedirectPath: "/_ngf-internal-rule29-route0",
-			},
-		},
-	}
-
-	allExpMatchPair := make(httpMatchPairs)
-	maps.Copy(allExpMatchPair, expMatchPairs)
-	modifiedMatchPairs := modifyMatchPairs(expMatchPairs)
-	maps.Copy(allExpMatchPair, modifiedMatchPairs)
-
 	rewriteProxySetHeaders := []http.Header{
 		{
 			Name:  "Host",
@@ -1631,10 +1707,6 @@ func TestCreateServers(t *testing.T) {
 		{Name: "/etc/nginx/includes/include-1.conf", Content: []byte("include-1")},
 	}
 
-	internalIncludes := []shared.Include{
-		{Name: "/etc/nginx/includes/internal-include-1.conf", Content: []byte("include-1")},
-	}
-
 	getExpectedLocations := func(isHTTPS bool) []http.Location {
 		port := 8080
 		ssl := ""
@@ -1643,46 +1715,62 @@ func TestCreateServers(t *testing.T) {
 			ssl = "SSL_"
 		}
 
+		// pred returns the predicate variable of a MatchRule; holder returns the exact holder URI of a PathRule.
+		pred := func(pathRuleIdx, matchRuleIdx int) string {
+			return fmt.Sprintf("$ngf_match_%s1_%d_%d", ssl, pathRuleIdx, matchRuleIdx)
+		}
+		// The server has a regex PathRule, so the predicates in prefix locations are guarded, including path-only
+		// MatchRules. Predicates in regex locations and exact holders are not.
+		gpred := func(pathRuleIdx, matchRuleIdx int) string {
+			return pred(pathRuleIdx, matchRuleIdx) + "_guarded"
+		}
+		holder := func(pathRuleIdx int) string {
+			return fmt.Sprintf("/_ngf-internal-exact-%s1-%d", ssl, pathRuleIdx)
+		}
+		notFound := &http.Return{Code: http.StatusNotFound}
+
 		return []http.Location{
 			{
-				Path:         "/",
-				HTTPMatchKey: ssl + "1_0",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
+				Path: "/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(0, 0),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+					{
+						Path:            gpred(0, 1),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+					{
+						Path:            gpred(0, 2),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
 			},
 			{
-				Path:            "/_ngf-internal-rule0-route0",
-				ProxyPass:       "http://test_foo_80$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        internalIncludes,
-			},
-			{
-				Path:            "/_ngf-internal-rule0-route1",
-				ProxyPass:       "http://test_foo_80$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        internalIncludes,
-			},
-			{
-				Path:            "/_ngf-internal-rule0-route2",
-				ProxyPass:       "http://test_foo_80$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        internalIncludes,
-			},
-			{
-				Path:         "/test/",
-				HTTPMatchKey: ssl + "1_1",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
-			},
-			{
-				Path:            "/_ngf-internal-rule1-route0",
-				ProxyPass:       "http://$group_test__route1_rule1_pathRule0$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        internalIncludes,
+				Path: "/test/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(1, 0),
+						ProxyPass:       "http://$group_test__route1_rule1_pathRule0",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
 			},
 			{
 				Path:            "/path-only/",
@@ -1757,25 +1845,43 @@ func TestCreateServers(t *testing.T) {
 				Includes: externalIncludes,
 			},
 			{
-				Path:         "/redirect-with-headers/",
-				HTTPMatchKey: ssl + "1_6",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
-			},
-			{
-				Path:         "= /redirect-with-headers",
-				HTTPMatchKey: ssl + "1_6",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
-			},
-			{
-				Path: "/_ngf-internal-rule6-route0",
-				Return: &http.Return{
-					Body: "$scheme://foo.example.com:8080$request_uri",
-					Code: 302,
+				Path: "/redirect-with-headers/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path: gpred(6, 0),
+						Return: &http.Return{
+							Body: "$scheme://foo.example.com:8080$request_uri",
+							Code: 302,
+						},
+						Type:     http.HTTPRedirectLocationType,
+						Includes: externalIncludes,
+					},
 				},
-				Type:     http.InternalLocationType,
-				Includes: internalIncludes,
+				Return: notFound,
+			},
+			{
+				Path:     "= /redirect-with-headers",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(6) + " last"},
+				Includes: externalIncludes,
+			},
+			{
+				Path: "^~ " + holder(6),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path: pred(6, 0),
+						Return: &http.Return{
+							Body: "$scheme://foo.example.com:8080$request_uri",
+							Code: 302,
+						},
+						Type:              http.HTTPRedirectLocationType,
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
 			},
 			{
 				Path:            "/rewrite/",
@@ -1794,24 +1900,44 @@ func TestCreateServers(t *testing.T) {
 				Includes:        externalIncludes,
 			},
 			{
-				Path:         "/rewrite-with-headers/",
-				HTTPMatchKey: ssl + "1_8",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
+				Path: "/rewrite-with-headers/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(8, 0),
+						Rewrites:        []string{"^/rewrite-with-headers([^?]*)? /prefix-replacement$1?$args? break"},
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: rewriteProxySetHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
 			},
 			{
-				Path:         "= /rewrite-with-headers",
-				HTTPMatchKey: ssl + "1_8",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
+				Path:     "= /rewrite-with-headers",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(8) + " last"},
+				Includes: externalIncludes,
 			},
 			{
-				Path:            "/_ngf-internal-rule8-route0",
-				Rewrites:        []string{"^ $request_uri", "^/rewrite-with-headers([^?]*)? /prefix-replacement$1?$args? break"},
-				ProxyPass:       "http://test_foo_80",
-				ProxySetHeaders: rewriteProxySetHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        internalIncludes,
+				Path: "^~ " + holder(8),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path: pred(8, 0),
+						Rewrites: []string{
+							"^ $request_uri",
+							"^/rewrite-with-headers([^?]*)? /prefix-replacement$1?$args? break",
+						},
+						ProxyPass:         "http://test_foo_80",
+						ProxySetHeaders:   rewriteProxySetHeaders,
+						Type:              http.ExternalLocationType,
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
 			},
 			{
 				Path:            "/mirror/",
@@ -1836,6 +1962,7 @@ func TestCreateServers(t *testing.T) {
 				Type:              http.InternalLocationType,
 				DisableProxyCache: true,
 				Includes:          externalIncludes,
+				RestoreRequestURI: true,
 			},
 			{
 				Path:            "= /mirror-filter-percentage-defined",
@@ -1853,6 +1980,7 @@ func TestCreateServers(t *testing.T) {
 				Type:                           http.InternalLocationType,
 				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
+				RestoreRequestURI:              true,
 			},
 			{
 				Path:            "= /mirror-filter-100-percent",
@@ -1869,6 +1997,7 @@ func TestCreateServers(t *testing.T) {
 				Type:              http.InternalLocationType,
 				DisableProxyCache: true,
 				Includes:          externalIncludes,
+				RestoreRequestURI: true,
 			},
 			{
 				Path:            "= /mirror-filter-0-percent",
@@ -1886,6 +2015,7 @@ func TestCreateServers(t *testing.T) {
 				Type:                           http.InternalLocationType,
 				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
+				RestoreRequestURI:              true,
 			},
 			{
 				Path:            "= /mirror-filter-duplicate-targets",
@@ -1903,6 +2033,7 @@ func TestCreateServers(t *testing.T) {
 				Type:                           http.InternalLocationType,
 				DisableProxyCache:              true,
 				Includes:                       externalIncludes,
+				RestoreRequestURI:              true,
 			},
 			{
 				Path:            "= /grpc/mirror",
@@ -1922,6 +2053,7 @@ func TestCreateServers(t *testing.T) {
 				Type:              http.InternalLocationType,
 				DisableProxyCache: true,
 				Includes:          externalIncludes,
+				RestoreRequestURI: true,
 			},
 			{
 				Path: "/invalid-filter/",
@@ -1940,24 +2072,41 @@ func TestCreateServers(t *testing.T) {
 				Includes: externalIncludes,
 			},
 			{
-				Path:         "/invalid-filter-with-headers/",
-				HTTPMatchKey: ssl + "1_22",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
-			},
-			{
-				Path:         "= /invalid-filter-with-headers",
-				HTTPMatchKey: ssl + "1_22",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
-			},
-			{
-				Path: "/_ngf-internal-rule22-route0",
-				Return: &http.Return{
-					Code: http.StatusInternalServerError,
+				Path: "/invalid-filter-with-headers/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path: gpred(22, 0),
+						Return: &http.Return{
+							Code: http.StatusInternalServerError,
+						},
+						Type:     http.ExternalLocationType,
+						Includes: externalIncludes,
+					},
 				},
-				Type:     http.InternalLocationType,
-				Includes: internalIncludes,
+				Return: notFound,
+			},
+			{
+				Path:     "= /invalid-filter-with-headers",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(22) + " last"},
+				Includes: externalIncludes,
+			},
+			{
+				Path: "^~ " + holder(22),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path: pred(22, 0),
+						Return: &http.Return{
+							Code: http.StatusInternalServerError,
+						},
+						Type:              http.ExternalLocationType,
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
 			},
 			{
 				Path:            "= /exact",
@@ -1967,17 +2116,25 @@ func TestCreateServers(t *testing.T) {
 				Includes:        externalIncludes,
 			},
 			{
-				Path:         "= /test",
-				HTTPMatchKey: ssl + "1_24",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
+				Path:     "= /test",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(24) + " last"},
+				Includes: externalIncludes,
 			},
 			{
-				Path:            "/_ngf-internal-rule24-route0",
-				ProxyPass:       "http://test_foo_80$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        internalIncludes,
+				Path: "^~ " + holder(24),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path:              pred(24, 0),
+						ProxyPass:         "http://test_foo_80$request_uri",
+						ProxySetHeaders:   httpBaseHeaders,
+						Type:              http.ExternalLocationType,
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
 			},
 			{
 				Path:      "/proxy-set-headers/",
@@ -2051,17 +2208,25 @@ func TestCreateServers(t *testing.T) {
 				Includes:        externalIncludes,
 			},
 			{
-				Path:         "= /include-header-match",
-				HTTPMatchKey: ssl + "1_29",
-				Type:         http.RedirectLocationType,
-				Includes:     externalIncludes,
+				Path:     "= /include-header-match",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(29) + " last"},
+				Includes: externalIncludes,
 			},
 			{
-				Path:            "/_ngf-internal-rule29-route0",
-				ProxyPass:       "http://test_foo_80$request_uri",
-				ProxySetHeaders: httpBaseHeaders,
-				Type:            http.InternalLocationType,
-				Includes:        internalIncludes,
+				Path: "^~ " + holder(29),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path:              pred(29, 0),
+						ProxyPass:         "http://test_foo_80$request_uri",
+						ProxySetHeaders:   httpBaseHeaders,
+						Type:              http.ExternalLocationType,
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
 			},
 			{
 				Path:            "= /keep-alive-enabled",
@@ -2089,6 +2254,173 @@ func TestCreateServers(t *testing.T) {
 				},
 				Rewrites: []string{"^ /replacement"},
 				Includes: externalIncludes,
+			},
+			{
+				Path: "/mixed/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(32, 0),
+						ProxyPass:       "http://$group_test__route1_rule1_pathRule0",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+					{
+						Path:            gpred(32, 1),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path: "/coffee/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(33, 0),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path:     "= /coffee",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(33) + " last"},
+				Includes: externalIncludes,
+			},
+			{
+				Path: "^~ " + holder(33),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path:              pred(33, 0),
+						ProxyPass:         "http://test_foo_80$request_uri",
+						ProxySetHeaders:   httpBaseHeaders,
+						Type:              http.ExternalLocationType,
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path: "/latte/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(34, 0),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path:            "= /latte",
+				ProxyPass:       "http://invalid-backend-ref",
+				ProxySetHeaders: httpBaseHeaders,
+				Type:            http.ExternalLocationType,
+				Includes:        externalIncludes,
+			},
+			{
+				Path: "~ ^/regex/[a-z]+",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            pred(36, 0),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path:     "= /grpc/matched",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(37) + " last"},
+				Includes: externalIncludes,
+			},
+			{
+				Path: "^~ " + holder(37),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path:              pred(37, 0),
+						GRPC:              true,
+						ProxyPass:         "grpc://test_foo_80",
+						Rewrites:          []string{"^ $request_uri break"},
+						ProxySetHeaders:   grpcBaseHeaders,
+						Type:              http.ExternalLocationType,
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path: "/two-path-only/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(38, 0),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						Type:            http.ExternalLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path:     "= /exact-redirect",
+				Type:     http.RedirectLocationType,
+				Rewrites: []string{"^ " + holder(39) + " last"},
+				Includes: externalIncludes,
+			},
+			{
+				Path: "^~ " + holder(39),
+				Type: http.InternalLocationType,
+				Children: []http.Location{
+					{
+						Path:     pred(39, 0),
+						Type:     http.HTTPRedirectLocationType,
+						Rewrites: []string{"^ $request_uri", "^ /new"},
+						Return: &http.Return{
+							Code: 302,
+							Body: fmt.Sprintf("$scheme://$host:%d$uri$is_args$args", port),
+						},
+						Includes:          externalIncludes,
+						RestoreRequestURI: true,
+					},
+				},
+				Return: notFound,
+			},
+			{
+				Path: "/cors-match/",
+				Type: http.ExternalLocationType,
+				Children: []http.Location{
+					{
+						Path:            gpred(40, 0),
+						ProxyPass:       "http://test_foo_80",
+						ProxySetHeaders: httpBaseHeaders,
+						CORSHeaders:     []http.Header{{Name: "Access-Control-Allow-Methods", Value: "GET"}},
+						Type:            http.CORSLocationType,
+						Includes:        externalIncludes,
+					},
+				},
+				Return: notFound,
 			},
 		}
 	}
@@ -2141,14 +2473,6 @@ func TestCreateServers(t *testing.T) {
 			},
 		}
 	}
-	fakeGenerator.GenerateForInternalLocationFunc = func([]policies.Policy) policies.GenerateResultFiles {
-		return policies.GenerateResultFiles{
-			{
-				Name:    "internal-include-1.conf",
-				Content: []byte("include-1"),
-			},
-		}
-	}
 
 	keepAliveEnabledUpstream := http.Upstream{
 		Name: "test_keep_alive_80",
@@ -2158,21 +2482,10 @@ func TestCreateServers(t *testing.T) {
 	}
 	keepAliveCheck := newKeepAliveChecker([]http.Upstream{keepAliveEnabledUpstream})
 
-	result, httpMatchPair := createServers(conf, fakeGenerator, keepAliveCheck, nil)
+	result := createServers(conf, fakeGenerator, keepAliveCheck, nil)
 
 	format.MaxLength = 10000
-	g.Expect(httpMatchPair).To(Equal(allExpMatchPair))
 	g.Expect(helpers.Diff(expectedServers, result)).To(BeEmpty())
-}
-
-func modifyMatchPairs(matchPairs httpMatchPairs) httpMatchPairs {
-	modified := make(httpMatchPairs)
-	for k, v := range matchPairs {
-		modifiedKey := "SSL_" + k
-		modified[modifiedKey] = v
-	}
-
-	return modified
 }
 
 //nolint:gosec // Tests with mock SSL/TLS configuration data, not real credentials.
@@ -2378,7 +2691,7 @@ func TestCreateServersConflicts(t *testing.T) {
 
 			g := NewWithT(t)
 
-			result, _ := createServers(
+			result := createServers(
 				dataplane.Configuration{HTTPServers: httpServers},
 				newEmptyPolicyGenerator(),
 				alwaysFalseKeepAliveChecker,
@@ -2537,8 +2850,7 @@ func TestCreateServers_Includes(t *testing.T) {
 
 	conf := dataplane.Configuration{HTTPServers: httpServers, SSLServers: sslServers}
 
-	actualServers, matchPairs := createServers(conf, fakeGenerator, alwaysFalseKeepAliveChecker, nil)
-	g.Expect(matchPairs).To(BeEmpty())
+	actualServers := createServers(conf, fakeGenerator, alwaysFalseKeepAliveChecker, nil)
 	g.Expect(actualServers).To(HaveLen(len(expServers)))
 
 	for i, expServer := range expServers {
@@ -2631,11 +2943,6 @@ func TestCreateLocations_Includes(t *testing.T) {
 		Content: []byte("external policy conf"),
 	}
 
-	internalPolicyInclude := shared.Include{
-		Name:    includesFolder + "/int-policy.conf",
-		Content: []byte("internal policy conf"),
-	}
-
 	// this test only covers the includes generated for locations, it does not test other location fields.
 	expLocations := []http.Location{
 		{
@@ -2669,19 +2976,24 @@ func TestCreateLocations_Includes(t *testing.T) {
 			},
 		},
 		{
+			// The outer location of a matched exact path hands off to the holder: it gets the policy config for
+			// that first location (trace start), but no snippets.
 			Path:     "= /snippets-with-method-match",
 			Includes: []shared.Include{externalPolicyInclude},
 		},
 		{
-			Path: "/_ngf-internal-rule2-route0",
-			Includes: []shared.Include{
-				{
-					Name:    includesFolder + "/method-match-location-snippet.conf",
-					Content: []byte("method match location snippet contents"),
-				},
-				internalPolicyInclude,
-			},
+			// The holder only holds the predicate locations: no includes.
+			Path: "^~ /_ngf-internal-exact-1-2",
 		},
+	}
+
+	// The snippet and the external policy apply to the predicate location inside the holder.
+	expHolderChildIncludes := []shared.Include{
+		{
+			Name:    includesFolder + "/method-match-location-snippet.conf",
+			Content: []byte("method match location snippet contents"),
+		},
+		externalPolicyInclude,
 	}
 
 	fakeGenerator := newEmptyPolicyGenerator()
@@ -2693,25 +3005,20 @@ func TestCreateLocations_Includes(t *testing.T) {
 			},
 		}
 	}
-	fakeGenerator.GenerateForInternalLocationFunc = func([]policies.Policy) policies.GenerateResultFiles {
-		return policies.GenerateResultFiles{
-			{
-				Name:    "int-policy.conf",
-				Content: []byte("internal policy conf"),
-			},
-		}
-	}
 
-	locations, matches, grpc := createLocations(&httpServer, "1", fakeGenerator, alwaysFalseKeepAliveChecker, nil, nil)
+	locations, grpc := createLocations(&httpServer, "1", fakeGenerator, alwaysFalseKeepAliveChecker, nil, nil)
 
 	g := NewWithT(t)
 	g.Expect(grpc).To(BeFalse())
-	g.Expect(matches).To(HaveLen(1))
 	g.Expect(locations).To(HaveLen(len(expLocations)))
 	for i, location := range locations {
 		g.Expect(location.Path).To(Equal(expLocations[i].Path))
 		g.Expect(location.Includes).To(ConsistOf(expLocations[i].Includes))
 	}
+
+	holder := locations[len(locations)-1]
+	g.Expect(holder.Children).To(HaveLen(1))
+	g.Expect(holder.Children[0].Includes).To(ConsistOf(expHolderChildIncludes))
 }
 
 func TestCreateLocations_PolicyLocationSignal(t *testing.T) {
@@ -2831,7 +3138,7 @@ func TestCreateLocations_UnsafeMirrorPathsAreDropped(t *testing.T) {
 				},
 			}
 
-			locs, _, _ := createLocations(
+			locs, _ := createLocations(
 				&server,
 				"1",
 				&policiesfakes.GeneratorMock{
@@ -2867,7 +3174,6 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 	hrNsName := types.NamespacedName{Namespace: "testNS", Name: "routeName"}
 	// Expected paths encode the complete backend group identity, including route and path-rule indices.
 	group0Path := fmt.Sprintf("/_ngf-internal-inference-%x-", "group_testNS__routeName_rule0_pathRule0")
-	group1Path := fmt.Sprintf("/_ngf-internal-inference-%x-", "group_testNS__routeName_rule1_pathRule1")
 	group2Path := fmt.Sprintf("/_ngf-internal-inference-%x-", "group_testNS__routeName_rule2_pathRule2")
 	group3Path := fmt.Sprintf("/_ngf-internal-inference-%x-", "group_testNS__routeName_rule3_pathRule3")
 
@@ -3006,11 +3312,12 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 		{Name: "Connection", Value: "$connection_upgrade"},
 	}
 
+	notFound := &http.Return{Code: http.StatusNotFound}
+
 	tests := []struct {
-		expMatches httpMatchPairs
-		name       string
-		pathRules  []dataplane.PathRule
-		expLocs    []http.Location
+		name      string
+		pathRules []dataplane.PathRule
+		expLocs   []http.Location
 	}{
 		{
 			name:      "inference only, no internal locations for matches",
@@ -3025,30 +3332,32 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				},
 				createDefaultRootLocation(),
 			},
-			expMatches: httpMatchPairs{},
 		},
 		{
 			name:      "inference with match, needs internal locations for matches",
 			pathRules: []dataplane.PathRule{pathRuleInferenceWithMatch},
 			expLocs: []http.Location{
 				{
-					Path:         "= /inference-match",
-					Type:         http.RedirectLocationType,
-					HTTPMatchKey: "1_0",
+					Path:     "= /inference-match",
+					Type:     http.RedirectLocationType,
+					Rewrites: []string{"^ /_ngf-internal-exact-1-0 last"},
 				},
 				{
-					Path:            group0Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
+					Path: "^~ /_ngf-internal-exact-1-0",
+					Type: http.InternalLocationType,
+					Children: []http.Location{
+						{
+							Path:              "$ngf_match_1_0_0",
+							Type:              http.ExternalLocationType,
+							ProxyPass:         "http://$inference_endpoint$request_uri",
+							ProxySetHeaders:   proxySetHeaders,
+							InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
+							RestoreRequestURI: true,
+						},
+					},
+					Return: notFound,
 				},
 				createDefaultRootLocation(),
-			},
-			expMatches: httpMatchPairs{
-				"1_0": {
-					{Method: "POST", RedirectPath: group0Path + "backend0"},
-				},
 			},
 		},
 		{
@@ -3056,51 +3365,54 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 			pathRules: []dataplane.PathRule{pathRuleMultipleInferenceBackends},
 			expLocs: []http.Location{
 				{
-					Path:            group0Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					Path:              group0Path + "backend0",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					RestoreRequestURI: true,
 				},
 				{
-					Path:            group0Path + "backend1",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					Path:              group0Path + "backend1",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					RestoreRequestURI: true,
 				},
 				{
 					Path:     "= /weighted-inference",
-					Type:     http.ExternalLocationType,
+					Type:     http.RedirectLocationType,
 					Rewrites: []string{"^ $inference_backend_group_testNS__routeName_rule0_pathRule0 last"},
 				},
 				createDefaultRootLocation(),
 			},
-			expMatches: httpMatchPairs{},
 		},
 		{
 			name:      "single route multiple matches with single backend",
 			pathRules: []dataplane.PathRule{singleRouteMultipleMatchesSingleBackend},
 			expLocs: []http.Location{
 				{
-					Path:         "= /inference-multiple-matches-single-backend",
-					Type:         http.RedirectLocationType,
-					HTTPMatchKey: "1_0",
+					Path:     "= /inference-multiple-matches-single-backend",
+					Type:     http.RedirectLocationType,
+					Rewrites: []string{"^ /_ngf-internal-exact-1-0 last"},
 				},
 				{
-					Path:            group0Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
+					Path: "^~ /_ngf-internal-exact-1-0",
+					Type: http.InternalLocationType,
+					Children: []http.Location{
+						{
+							Path:              "$ngf_true",
+							Type:              http.ExternalLocationType,
+							ProxyPass:         "http://$inference_endpoint$request_uri",
+							ProxySetHeaders:   proxySetHeaders,
+							InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
+							RestoreRequestURI: true,
+						},
+					},
+					Return: notFound,
 				},
 				createDefaultRootLocation(),
-			},
-			expMatches: httpMatchPairs{
-				"1_0": {
-					{Any: true, RedirectPath: group0Path + "backend0"},
-					{Any: true, RedirectPath: group0Path + "backend0"},
-				},
 			},
 		},
 		{
@@ -3108,36 +3420,40 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 			pathRules: []dataplane.PathRule{singleRouteMultipleMatchesMultipleBackends},
 			expLocs: []http.Location{
 				{
-					Path:         "= /inference-multiple-matches-multiple-backends",
-					Type:         http.RedirectLocationType,
-					HTTPMatchKey: "1_0",
+					Path:     "= /inference-multiple-matches-multiple-backends",
+					Type:     http.RedirectLocationType,
+					Rewrites: []string{"^ /_ngf-internal-exact-1-0 last"},
 				},
 				{
-					Path:            group0Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					Path: "^~ /_ngf-internal-exact-1-0",
+					Type: http.InternalLocationType,
+					Children: []http.Location{
+						{
+							Path:              "$ngf_true",
+							Type:              http.RedirectLocationType,
+							Rewrites:          []string{"^ $inference_backend_group_testNS__routeName_rule0_pathRule0 last"},
+							RestoreRequestURI: true,
+						},
+					},
+					Return: notFound,
 				},
 				{
-					Path:            group0Path + "backend1",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					Path:              group0Path + "backend0",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					RestoreRequestURI: true,
 				},
 				{
-					Path:     group0Path + "split-clients",
-					Type:     http.InternalLocationType,
-					Rewrites: []string{"^ $inference_backend_group_testNS__routeName_rule0_pathRule0 last"},
+					Path:              group0Path + "backend1",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					RestoreRequestURI: true,
 				},
 				createDefaultRootLocation(),
-			},
-			expMatches: httpMatchPairs{
-				"1_0": {
-					{Any: true, RedirectPath: group0Path + "split-clients"},
-					{Any: true, RedirectPath: group0Path + "split-clients"},
-				},
 			},
 		},
 		{
@@ -3145,35 +3461,40 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 			pathRules: []dataplane.PathRule{pathRuleMultipleInferenceWithMatch},
 			expLocs: []http.Location{
 				{
-					Path:         "= /weighted-inference-match",
-					Type:         http.RedirectLocationType,
-					HTTPMatchKey: "1_0",
+					Path:     "= /weighted-inference-match",
+					Type:     http.RedirectLocationType,
+					Rewrites: []string{"^ /_ngf-internal-exact-1-0 last"},
 				},
 				{
-					Path:            group0Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					Path: "^~ /_ngf-internal-exact-1-0",
+					Type: http.InternalLocationType,
+					Children: []http.Location{
+						{
+							Path:              "$ngf_match_1_0_0",
+							Type:              http.RedirectLocationType,
+							Rewrites:          []string{"^ $inference_backend_group_testNS__routeName_rule0_pathRule0 last"},
+							RestoreRequestURI: true,
+						},
+					},
+					Return: notFound,
 				},
 				{
-					Path:            group0Path + "backend1",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					Path:              group0Path + "backend0",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					RestoreRequestURI: true,
 				},
 				{
-					Path:     group0Path + "split-clients",
-					Type:     http.InternalLocationType,
-					Rewrites: []string{"^ $inference_backend_group_testNS__routeName_rule0_pathRule0 last"},
+					Path:              group0Path + "backend1",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					RestoreRequestURI: true,
 				},
 				createDefaultRootLocation(),
-			},
-			expMatches: httpMatchPairs{
-				"1_0": {
-					{Method: "GET", RedirectPath: group0Path + "split-clients"},
-				},
 			},
 		},
 		{
@@ -3195,74 +3516,83 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 				},
 				// 2. Single inference pool with match (rule index 1)
 				{
-					Path:         "= /inference-match",
-					Type:         http.RedirectLocationType,
-					HTTPMatchKey: "1_1",
+					Path:     "= /inference-match",
+					Type:     http.RedirectLocationType,
+					Rewrites: []string{"^ /_ngf-internal-exact-1-1 last"},
 				},
 				{
-					Path:            group1Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
+					Path: "^~ /_ngf-internal-exact-1-1",
+					Type: http.InternalLocationType,
+					Children: []http.Location{
+						{
+							Path:              "$ngf_match_1_1_0",
+							Type:              http.ExternalLocationType,
+							ProxyPass:         "http://$inference_endpoint$request_uri",
+							ProxySetHeaders:   proxySetHeaders,
+							InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.10:80"},
+							RestoreRequestURI: true,
+						},
+					},
+					Return: notFound,
 				},
 				// 3. Multiple inference pools, no match (rule index 2)
 				{
-					Path:            group2Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					Path:              group2Path + "backend0",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					RestoreRequestURI: true,
 				},
 				{
-					Path:            group2Path + "backend1",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					Path:              group2Path + "backend1",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					RestoreRequestURI: true,
 				},
 				{
 					Path:     "= /weighted-inference",
-					Type:     http.ExternalLocationType,
+					Type:     http.RedirectLocationType,
 					Rewrites: []string{"^ $inference_backend_group_testNS__routeName_rule2_pathRule2 last"},
 				},
 				// 4. Multiple inference pools with match (rule index 3)
 				{
-					Path:         "= /weighted-inference-match",
-					Type:         http.RedirectLocationType,
-					HTTPMatchKey: "1_3",
+					Path:     "= /weighted-inference-match",
+					Type:     http.RedirectLocationType,
+					Rewrites: []string{"^ /_ngf-internal-exact-1-3 last"},
 				},
 				{
-					Path:            group3Path + "backend0",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					Path: "^~ /_ngf-internal-exact-1-3",
+					Type: http.InternalLocationType,
+					Children: []http.Location{
+						{
+							Path:              "$ngf_match_1_3_0",
+							Type:              http.RedirectLocationType,
+							Rewrites:          []string{"^ $inference_backend_group_testNS__routeName_rule3_pathRule3 last"},
+							RestoreRequestURI: true,
+						},
+					},
+					Return: notFound,
 				},
 				{
-					Path:            group3Path + "backend1",
-					Type:            http.InternalLocationType,
-					ProxyPass:       "http://$inference_endpoint$request_uri",
-					ProxySetHeaders: proxySetHeaders,
-					InferenceEPP:    &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					Path:              group3Path + "backend0",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.20:80"},
+					RestoreRequestURI: true,
 				},
 				{
-					Path:     group3Path + "split-clients",
-					Type:     http.InternalLocationType,
-					Rewrites: []string{"^ $inference_backend_group_testNS__routeName_rule3_pathRule3 last"},
+					Path:              group3Path + "backend1",
+					Type:              http.InternalLocationType,
+					ProxyPass:         "http://$inference_endpoint$request_uri",
+					ProxySetHeaders:   proxySetHeaders,
+					InferenceEPP:      &http.InferenceEPPConfig{Endpoint: "10.96.0.30:80"},
+					RestoreRequestURI: true,
 				},
 				createDefaultRootLocation(),
-			},
-			expMatches: httpMatchPairs{
-				"1_1": {
-					{Method: "POST", RedirectPath: group1Path + "backend0"},
-				},
-				"1_3": {
-					{
-						Method:       "GET",
-						RedirectPath: group3Path + "split-clients",
-					},
-				},
 			},
 		},
 	}
@@ -3272,7 +3602,7 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			locs, matches, _ := createLocations(
+			locs, _ := createLocations(
 				&dataplane.VirtualServer{
 					Hostname:  "example.com",
 					PathRules: tc.pathRules,
@@ -3286,7 +3616,6 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 			)
 
 			g.Expect(helpers.Diff(tc.expLocs, locs)).To(BeEmpty())
-			g.Expect(matches).To(Equal(tc.expMatches))
 		})
 	}
 }
@@ -3337,7 +3666,7 @@ func TestCreateLocations_InferenceRoutesSharingPath(t *testing.T) {
 			}
 
 			server := &dataplane.VirtualServer{Hostname: "example.com", Port: 80, PathRules: []dataplane.PathRule{rule}}
-			locs, matches, _ := createLocations(
+			locs, _ := createLocations(
 				server, "1", newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, nil, nil,
 			)
 			locationsByPath := make(map[string]http.Location, len(locs))
@@ -3347,8 +3676,12 @@ func TestCreateLocations_InferenceRoutesSharingPath(t *testing.T) {
 			}
 			maxLocs, _ := getMaxLocationCountAndPathMap(server.PathRules)
 			g.Expect(maxLocs).To(Equal(len(locs)))
-			g.Expect(matches["1_0"]).To(HaveLen(2))
-			g.Expect(matches["1_0"][0].RedirectPath).NotTo(Equal(matches["1_0"][1].RedirectPath))
+
+			holderPath := "^~ /_ngf-internal-exact-1-0"
+			g.Expect(locationsByPath).To(HaveKey(holderPath))
+			children := locationsByPath[holderPath].Children
+			g.Expect(children).To(HaveLen(2))
+			g.Expect(children[0].Path).NotTo(Equal(children[1].Path))
 			splits := createBackendGroupSplitClients(groups)
 			if backendCount == 1 {
 				g.Expect(splits).To(BeEmpty())
@@ -3356,19 +3689,21 @@ func TestCreateLocations_InferenceRoutesSharingPath(t *testing.T) {
 				g.Expect(splits).To(HaveLen(2))
 			}
 			for routeIdx, group := range groups {
-				match := matches["1_0"][routeIdx]
-				g.Expect(match.Headers).To(Equal([]string{"X-Route:Exact:" + group.Source.Name}))
+				child := children[routeIdx]
+				g.Expect(child.Path).To(Equal(fmt.Sprintf("$ngf_match_1_0_%d", routeIdx)))
 				prefix := fmt.Sprintf("/_ngf-internal-inference-%x-", group.Name())
 				if backendCount == 1 {
-					g.Expect(match.RedirectPath).To(Equal(prefix + "backend0"))
-				} else {
-					g.Expect(match.RedirectPath).To(Equal(prefix + "split-clients"))
-					g.Expect(locationsByPath).To(HaveKey(match.RedirectPath))
-					g.Expect(locationsByPath[match.RedirectPath].Rewrites).To(Equal(
-						[]string{"^ $" + splits[routeIdx].VariableName + " last"},
-					))
-					g.Expect(splits[routeIdx].Distributions).To(HaveLen(backendCount))
+					g.Expect(child.InferenceEPP).To(Equal(&http.InferenceEPPConfig{
+						Endpoint: group.Backends[0].EndpointPickerConfig.ClusterIP + ":9002",
+					}))
+					g.Expect(child.ProxyPass).To(Equal("http://$inference_endpoint$request_uri"))
+					continue
 				}
+
+				g.Expect(child.Rewrites).To(Equal(
+					[]string{"^ $" + splits[routeIdx].VariableName + " last"},
+				))
+				g.Expect(splits[routeIdx].Distributions).To(HaveLen(backendCount))
 				for backendIdx, backend := range group.Backends {
 					path := prefix + fmt.Sprintf("backend%d", backendIdx)
 					g.Expect(locationsByPath).To(HaveKey(path))
@@ -3376,12 +3711,10 @@ func TestCreateLocations_InferenceRoutesSharingPath(t *testing.T) {
 						Endpoint: backend.EndpointPickerConfig.ClusterIP + ":9002",
 					}))
 					g.Expect(locationsByPath[path].ProxyPass).To(Equal("http://$inference_endpoint$request_uri"))
-					if backendCount > 1 {
-						g.Expect(splits[routeIdx].Distributions[backendIdx]).To(Equal(http.SplitClientDistribution{
-							Percent: "50.00",
-							Value:   path,
-						}))
-					}
+					g.Expect(splits[routeIdx].Distributions[backendIdx]).To(Equal(http.SplitClientDistribution{
+						Percent: "50.00",
+						Value:   path,
+					}))
 				}
 			}
 		})
@@ -3427,7 +3760,7 @@ func TestCreateLocations_InferenceMatchesSharingBackendGroup(t *testing.T) {
 			}
 
 			server := &dataplane.VirtualServer{Hostname: "example.com", Port: 80, PathRules: []dataplane.PathRule{rule}}
-			locs, matches, _ := createLocations(
+			locs, _ := createLocations(
 				server, "1", newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, nil, nil,
 			)
 
@@ -3440,17 +3773,36 @@ func TestCreateLocations_InferenceMatchesSharingBackendGroup(t *testing.T) {
 			g.Expect(len(locs)).To(BeNumerically("<=", maxLocs))
 
 			prefix := fmt.Sprintf("/_ngf-internal-inference-%x-", group.Name())
-			want := prefix + "backend0"
+			holderPath := "^~ /_ngf-internal-exact-1-0"
+			g.Expect(locationsByPath).To(HaveKey(holderPath))
+			children := locationsByPath[holderPath].Children
+			g.Expect(children).To(HaveLen(2))
+			for _, child := range children {
+				if backendCount > 1 {
+					// Both matches rewrite through the group's split_clients variable.
+					g.Expect(child.Rewrites).To(Equal([]string{
+						"^ $" + createInferenceSplitClientsVariableName(
+							convertStringToSafeVariableName(group.Name()),
+						) + " last",
+					}))
+				} else {
+					g.Expect(child.InferenceEPP).To(Equal(&http.InferenceEPPConfig{Endpoint: "10.96.1.0:9002"}))
+				}
+			}
+
+			backendLocs := 0
+			for path := range locationsByPath {
+				if strings.HasPrefix(path, prefix) {
+					backendLocs++
+				}
+			}
 			if backendCount > 1 {
-				want = prefix + "split-clients"
-			}
-			g.Expect(matches["1_0"]).To(HaveLen(2))
-			for _, m := range matches["1_0"] {
-				g.Expect(m.RedirectPath).To(Equal(want))
-			}
-			g.Expect(locationsByPath).To(HaveKey(want))
-			for backendIdx := range backendCount {
-				g.Expect(locationsByPath).To(HaveKey(prefix + fmt.Sprintf("backend%d", backendIdx)))
+				g.Expect(backendLocs).To(Equal(backendCount))
+				for backendIdx := range backendCount {
+					g.Expect(locationsByPath).To(HaveKey(prefix + fmt.Sprintf("backend%d", backendIdx)))
+				}
+			} else {
+				g.Expect(backendLocs).To(BeZero())
 			}
 		})
 	}
@@ -3652,7 +4004,7 @@ func TestCreateLocationsRootPath(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			locs, httpMatchPair, grpc := createLocations(
+			locs, grpc := createLocations(
 				&dataplane.VirtualServer{
 					PathRules: test.pathRules,
 					Port:      80,
@@ -3664,7 +4016,6 @@ func TestCreateLocationsRootPath(t *testing.T) {
 				nil,
 			)
 			g.Expect(locs).To(Equal(test.expLocations))
-			g.Expect(httpMatchPair).To(BeEmpty())
 			g.Expect(grpc).To(Equal(test.grpc))
 		})
 	}
@@ -3785,7 +4136,7 @@ func TestCreateLocationsPath(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			locs, httpMatchPair, grpc := createLocations(
+			locs, grpc := createLocations(
 				&dataplane.VirtualServer{
 					PathRules: test.pathRules,
 					Port:      80,
@@ -3797,7 +4148,6 @@ func TestCreateLocationsPath(t *testing.T) {
 				nil,
 			)
 			g.Expect(locs).To(Equal(test.expLocations))
-			g.Expect(httpMatchPair).To(BeEmpty())
 			g.Expect(grpc).To(Equal(test.grpc))
 		})
 	}
@@ -4491,249 +4841,6 @@ func TestCreateRewritesValForRewriteFilter(t *testing.T) {
 	}
 }
 
-func TestCreateRouteMatch(t *testing.T) {
-	t.Parallel()
-	testPath := "/internal_loc"
-
-	testMethodMatch := helpers.GetPointer("PUT")
-	testHeaderMatches := []dataplane.HTTPHeaderMatch{
-		{
-			Name:  "header-1",
-			Value: "val-1",
-			Type:  dataplane.MatchTypeExact,
-		},
-		{
-			Name:  "header-2",
-			Value: "val-2",
-			Type:  dataplane.MatchTypeExact,
-		},
-		{
-			Name:  "header-3",
-			Value: "val-3",
-			Type:  dataplane.MatchTypeExact,
-		},
-	}
-
-	testDuplicateHeaders := make([]dataplane.HTTPHeaderMatch, 0, 4)
-	duplicateHeaderMatch := dataplane.HTTPHeaderMatch{
-		Name:  "HEADER-2", // header names are case-insensitive
-		Value: "val-2",
-	}
-	testDuplicateHeaders = append(testDuplicateHeaders, testHeaderMatches...)
-	testDuplicateHeaders = append(testDuplicateHeaders, duplicateHeaderMatch)
-
-	testQueryParamMatches := []dataplane.HTTPQueryParamMatch{
-		{
-			Name:  "arg1",
-			Value: "val1",
-			Type:  dataplane.MatchTypeExact,
-		},
-		{
-			Name:  "arg2",
-			Value: "val2=another-val",
-			Type:  dataplane.MatchTypeExact,
-		},
-		{
-			Name:  "arg3",
-			Value: "==val3",
-			Type:  dataplane.MatchTypeExact,
-		},
-	}
-
-	expectedHeaders := []string{"header-1:Exact:val-1", "header-2:Exact:val-2", "header-3:Exact:val-3"}
-	expectedArgs := []string{"arg1=Exact=val1", "arg2=Exact=val2=another-val", "arg3=Exact===val3"}
-
-	tests := []struct {
-		match    dataplane.Match
-		msg      string
-		expected routeMatch
-	}{
-		{
-			match: dataplane.Match{},
-			expected: routeMatch{
-				Any:          true,
-				RedirectPath: testPath,
-			},
-			msg: "path only match",
-		},
-		{
-			match: dataplane.Match{
-				Method: testMethodMatch, // A path match with a method should not set the Any field to true
-			},
-			expected: routeMatch{
-				Method:       "PUT",
-				RedirectPath: testPath,
-			},
-			msg: "method only match",
-		},
-		{
-			match: dataplane.Match{
-				Headers: testHeaderMatches,
-			},
-			expected: routeMatch{
-				RedirectPath: testPath,
-				Headers:      expectedHeaders,
-			},
-			msg: "headers only match",
-		},
-		{
-			match: dataplane.Match{
-				QueryParams: testQueryParamMatches,
-			},
-			expected: routeMatch{
-				QueryParams:  expectedArgs,
-				RedirectPath: testPath,
-			},
-			msg: "query params only match",
-		},
-		{
-			match: dataplane.Match{
-				Method:      testMethodMatch,
-				QueryParams: testQueryParamMatches,
-			},
-			expected: routeMatch{
-				Method:       "PUT",
-				QueryParams:  expectedArgs,
-				RedirectPath: testPath,
-			},
-			msg: "method and query params match",
-		},
-		{
-			match: dataplane.Match{
-				Method:  testMethodMatch,
-				Headers: testHeaderMatches,
-			},
-			expected: routeMatch{
-				Method:       "PUT",
-				Headers:      expectedHeaders,
-				RedirectPath: testPath,
-			},
-			msg: "method and headers match",
-		},
-		{
-			match: dataplane.Match{
-				QueryParams: testQueryParamMatches,
-				Headers:     testHeaderMatches,
-			},
-			expected: routeMatch{
-				QueryParams:  expectedArgs,
-				Headers:      expectedHeaders,
-				RedirectPath: testPath,
-			},
-			msg: "query params and headers match",
-		},
-		{
-			match: dataplane.Match{
-				Headers:     testHeaderMatches,
-				QueryParams: testQueryParamMatches,
-				Method:      testMethodMatch,
-			},
-			expected: routeMatch{
-				Method:       "PUT",
-				Headers:      expectedHeaders,
-				QueryParams:  expectedArgs,
-				RedirectPath: testPath,
-			},
-			msg: "method, headers, and query params match",
-		},
-		{
-			match: dataplane.Match{
-				Headers: testDuplicateHeaders,
-			},
-			expected: routeMatch{
-				Headers:      expectedHeaders,
-				RedirectPath: testPath,
-			},
-			msg: "duplicate header names",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.msg, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			result := createRouteMatch(tc.match, testPath)
-			g.Expect(helpers.Diff(result, tc.expected)).To(BeEmpty())
-		})
-	}
-}
-
-func TestCreateQueryParamKeyValString(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		msg      string
-		input    dataplane.HTTPQueryParamMatch
-		expected string
-	}{
-		{
-			msg: "Exact match",
-			input: dataplane.HTTPQueryParamMatch{
-				Name:  "key",
-				Value: "value",
-				Type:  dataplane.MatchTypeExact,
-			},
-			expected: "key=Exact=value",
-		},
-		{
-			msg: "RegularExpression match",
-			input: dataplane.HTTPQueryParamMatch{
-				Name:  "KeY",
-				Value: "vaLUe-[a-z]==",
-				Type:  dataplane.MatchTypeRegularExpression,
-			},
-			expected: "KeY=RegularExpression=vaLUe-[a-z]==",
-		},
-		{
-			msg: "empty match type",
-			input: dataplane.HTTPQueryParamMatch{
-				Name:  "keY",
-				Value: "vaLUe==",
-				Type:  dataplane.MatchTypeExact,
-			},
-			expected: "keY=Exact=vaLUe==",
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.msg, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-			result := createQueryParamKeyValString(tc.input)
-			g.Expect(result).To(Equal(tc.expected))
-		})
-	}
-}
-
-func TestCreateHeaderKeyValString(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	expected := "kEy:Exact:vALUe"
-
-	result := createHeaderKeyValString(
-		dataplane.HTTPHeaderMatch{
-			Name:  "kEy",
-			Value: "vALUe",
-			Type:  dataplane.MatchTypeExact,
-		},
-	)
-
-	g.Expect(result).To(Equal(expected))
-
-	expected = "kEy:RegularExpression:vALUe-[0-9]"
-
-	result = createHeaderKeyValString(
-		dataplane.HTTPHeaderMatch{
-			Name:  "kEy",
-			Value: "vALUe-[0-9]",
-			Type:  dataplane.MatchTypeRegularExpression,
-		},
-	)
-
-	g.Expect(result).To(Equal(expected))
-}
-
 func TestIsPathOnlyMatch(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -4796,8 +4903,8 @@ func TestCreateProxyPass(t *testing.T) {
 	tests := []struct {
 		rewrite          *dataplane.HTTPURLRewriteFilter
 		expected         string
-		locationType     http.LocationType
 		grp              dataplane.BackendGroup
+		restore          uriRestore
 		GRPC             bool
 		inferenceBackend bool
 	}{
@@ -4812,7 +4919,7 @@ func TestCreateProxyPass(t *testing.T) {
 					},
 				},
 			},
-			locationType: http.ExternalLocationType,
+			restore: uriRestoreOff,
 		},
 		{
 			expected: "http://10.0.0.1:80$request_uri",
@@ -4825,9 +4932,8 @@ func TestCreateProxyPass(t *testing.T) {
 					},
 				},
 			},
-			locationType: http.InternalLocationType,
+			restore: uriRestoreOn,
 		},
-		// Inference case (internal location)
 		{
 			expected: "http://$inference_endpoint$request_uri",
 			grp: dataplane.BackendGroup{
@@ -4840,7 +4946,7 @@ func TestCreateProxyPass(t *testing.T) {
 				},
 			},
 			inferenceBackend: true,
-			locationType:     http.InternalLocationType,
+			restore:          uriRestoreOn,
 		},
 		{
 			expected: "http://$group_ns1__bg_rule0_pathRule0",
@@ -4859,7 +4965,7 @@ func TestCreateProxyPass(t *testing.T) {
 					},
 				},
 			},
-			locationType: http.ExternalLocationType,
+			restore: uriRestoreOff,
 		},
 		{
 			expected: "http://10.0.0.1:80",
@@ -4875,7 +4981,7 @@ func TestCreateProxyPass(t *testing.T) {
 					},
 				},
 			},
-			locationType: http.ExternalLocationType,
+			restore: uriRestoreOff,
 		},
 		{
 			expected: "grpc://10.0.0.1:80",
@@ -4888,8 +4994,40 @@ func TestCreateProxyPass(t *testing.T) {
 					},
 				},
 			},
-			GRPC:         true,
-			locationType: http.ExternalLocationType,
+			GRPC:    true,
+			restore: uriRestoreOff,
+		},
+		{
+			// A URLRewrite path sets the URI itself, so $request_uri is not appended.
+			expected: "http://10.0.0.2:80",
+			rewrite: &dataplane.HTTPURLRewriteFilter{
+				Path: &dataplane.HTTPPathModifier{},
+			},
+			grp: dataplane.BackendGroup{
+				Backends: []dataplane.Backend{
+					{
+						UpstreamName: "10.0.0.2:80",
+						Valid:        true,
+						Weight:       1,
+					},
+				},
+			},
+			restore: uriRestoreOn,
+		},
+		{
+			// gRPC restores the URI with a rewrite instead.
+			expected: "grpc://10.0.0.2:80",
+			grp: dataplane.BackendGroup{
+				Backends: []dataplane.Backend{
+					{
+						UpstreamName: "10.0.0.2:80",
+						Valid:        true,
+						Weight:       1,
+					},
+				},
+			},
+			GRPC:    true,
+			restore: uriRestoreOn,
 		},
 	}
 
@@ -4903,35 +5041,11 @@ func TestCreateProxyPass(t *testing.T) {
 				generateProtocolString(nil, tc.GRPC),
 				tc.GRPC,
 				tc.inferenceBackend,
-				tc.locationType,
+				tc.restore,
 			)
 			g.Expect(result).To(Equal(tc.expected))
 		})
 	}
-}
-
-func TestCreateMatchLocation(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	expectedNoGRPC := http.Location{
-		Path: "/path",
-		Type: http.InternalLocationType,
-	}
-
-	grpc := false
-	result := createMatchLocation("/path", grpc)
-	g.Expect(result).To(Equal(expectedNoGRPC))
-
-	expectedWithGRPC := http.Location{
-		Path:     "/path",
-		Type:     http.InternalLocationType,
-		Rewrites: []string{"^ $request_uri break"},
-	}
-
-	grpc = true
-	result = createMatchLocation("/path", grpc)
-	g.Expect(result).To(Equal(expectedWithGRPC))
 }
 
 func TestGenerateProxySetHeaders(t *testing.T) {
@@ -6023,7 +6137,7 @@ func TestCreateLocations_RegexPathWithUnsafeGroupsIsSkipped(t *testing.T) {
 		Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
 	}
 
-	locs, _, _ := createLocations(
+	locs, _ := createLocations(
 		&dataplane.VirtualServer{
 			PathRules: []dataplane.PathRule{
 				{
@@ -6091,7 +6205,7 @@ func TestCreateLocations_RegexCatchAllShouldSuppressDefault404(t *testing.T) {
 		},
 	}
 
-	locs, _, _ := createLocations(
+	locs, _ := createLocations(
 		&dataplane.VirtualServer{
 			PathRules: pathRules,
 			Port:      80,
@@ -6214,7 +6328,7 @@ func TestCreateLocations_RegexNonRootShouldNotSuppressDefault404(t *testing.T) {
 		},
 	}
 
-	locs, _, _ := createLocations(
+	locs, _ := createLocations(
 		&dataplane.VirtualServer{
 			PathRules: pathRules,
 			Port:      80,
@@ -7891,7 +8005,7 @@ func TestOIDCCallbackLocation(t *testing.T) {
 	}
 
 	callbackFrom := func(pathRules []dataplane.PathRule) *http.Location {
-		locs, _, _ := createLocations(
+		locs, _ := createLocations(
 			&dataplane.VirtualServer{PathRules: pathRules, Port: 80},
 			"1",
 			newEmptyPolicyGenerator(),
@@ -7994,7 +8108,7 @@ func TestOIDCCallbackLocation(t *testing.T) {
 					}},
 				}
 
-				locs, _, _ := createLocations(
+				locs, _ := createLocations(
 					&dataplane.VirtualServer{
 						Port: 80,
 						PathRules: []dataplane.PathRule{
@@ -8042,7 +8156,7 @@ func TestOIDCCallbackLocation(t *testing.T) {
 					}},
 				}
 
-				locs, _, _ := createLocations(
+				locs, _ := createLocations(
 					&dataplane.VirtualServer{
 						Port: 80,
 						PathRules: []dataplane.PathRule{
@@ -8092,7 +8206,7 @@ func TestOIDCCallbackLocation(t *testing.T) {
 					}},
 				}
 
-				locs, _, _ := createLocations(
+				locs, _ := createLocations(
 					&dataplane.VirtualServer{
 						Port: 80,
 						PathRules: []dataplane.PathRule{
@@ -8146,7 +8260,7 @@ func TestOIDCCallbackLocation(t *testing.T) {
 				t.Helper()
 				g := NewWithT(t)
 
-				locs, _, _ := createLocations(
+				locs, _ := createLocations(
 					&dataplane.VirtualServer{
 						Port: 80,
 						PathRules: []dataplane.PathRule{
@@ -8246,7 +8360,7 @@ func TestOIDCURILocations(t *testing.T) {
 
 	// runCreateLocations creates locations for a virtual server with the given path rule.
 	runCreateLocations := func(pathRules []dataplane.PathRule) []http.Location {
-		locs, _, _ := createLocations(
+		locs, _ := createLocations(
 			&dataplane.VirtualServer{Port: 80, PathRules: pathRules},
 			"1",
 			newEmptyPolicyGenerator(),
@@ -10276,6 +10390,514 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 			result := extractGuardrailsInternalLocations(test.locations)
 			g.Expect(result).To(Equal(test.expected))
 		})
+	}
+}
+
+//nolint:gosec // Test data with a mock API key result variable, not real credentials.
+func TestExecuteServers_NestedLocations(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	conf := http.ServerConfig{
+		APIKeySafeLogPath:       "/var/log/nginx/apikey-safe.log",
+		APIKeySafeLogFormatName: "ngf_apikey_safe",
+		Servers: []http.Server{
+			{
+				ServerName: "cafe.example.com",
+				Listen:     "8080",
+				Locations: []http.Location{
+					{
+						Path: "/coffee/",
+						Children: []http.Location{
+							{Path: "$ngf_match_0_0_0", ProxyPass: "http://a"},
+							{
+								Path:       "$ngf_true",
+								ProxyPass:  "http://b",
+								AuthAPIKey: &http.AuthAPIKey{ResultVar: "ngf_apikey_result"},
+								Children: []http.Location{
+									{Path: "$ngf_grandchild", ProxyPass: "http://c"},
+								},
+							},
+						},
+						Return: &http.Return{Code: 404},
+					},
+				},
+			},
+		},
+	}
+
+	cfg := string(helpers.MustExecuteTemplate(serversTemplate, conf))
+
+	g.Expect(strings.Count(cfg, "location $ngf_match_0_0_0 {")).To(Equal(1))
+	g.Expect(strings.Count(cfg, "location $ngf_true {")).To(Equal(1))
+	g.Expect(strings.Count(cfg, "location $ngf_grandchild {")).To(Equal(1))
+	g.Expect(strings.Count(cfg, "proxy_pass http://a;")).To(Equal(1))
+	g.Expect(strings.Count(cfg, "proxy_pass http://c;")).To(Equal(1))
+	g.Expect(strings.Count(cfg, `return 404 "";`)).To(Equal(1))
+	g.Expect(strings.Count(cfg, "access_log /var/log/nginx/apikey-safe.log ngf_apikey_safe;")).To(Equal(1))
+
+	parentIdx := strings.Index(cfg, "location /coffee/ {")
+	childIdx := strings.Index(cfg, "location $ngf_match_0_0_0 {")
+	trueIdx := strings.Index(cfg, "location $ngf_true {")
+	grandchildIdx := strings.Index(cfg, "location $ngf_grandchild {")
+	returnIdx := strings.Index(cfg, "return 404")
+
+	g.Expect(parentIdx).To(BeNumerically(">=", 0))
+	g.Expect(parentIdx).To(BeNumerically("<", childIdx))
+	g.Expect(childIdx).To(BeNumerically("<", trueIdx))
+	g.Expect(trueIdx).To(BeNumerically("<", grandchildIdx))
+	g.Expect(trueIdx).To(BeNumerically("<", returnIdx))
+	g.Expect(grandchildIdx).To(BeNumerically("<", returnIdx))
+}
+
+//nolint:gosec // Test data with a mock API key result variable, not real credentials.
+func TestExecuteServers_NestedLocationsAPIKeySafeLogDisabled(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	conf := http.ServerConfig{
+		APIKeySafeLogPath:       "/var/log/nginx/apikey-safe.log",
+		APIKeySafeLogFormatName: "ngf_apikey_safe",
+		APIKeySafeLogDisable:    true,
+		Servers: []http.Server{
+			{
+				ServerName: "cafe.example.com",
+				Listen:     "8080",
+				Locations: []http.Location{
+					{
+						Path: "/coffee/",
+						Children: []http.Location{
+							{
+								Path:       "$ngf_true",
+								ProxyPass:  "http://b",
+								AuthAPIKey: &http.AuthAPIKey{ResultVar: "ngf_apikey_result"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	cfg := string(helpers.MustExecuteTemplate(serversTemplate, conf))
+
+	g.Expect(cfg).ToNot(ContainSubstring("access_log /var/log/nginx/apikey-safe.log"))
+	g.Expect(strings.Count(cfg, `if ($ngf_apikey_result = "nokey") {`)).To(Equal(1))
+}
+
+func TestCreateLocations_ExtractorsSeeChildren(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	server := dataplane.VirtualServer{
+		Hostname: "example.com",
+		Port:     80,
+		PathRules: []dataplane.PathRule{
+			{
+				Path:     "/coffee",
+				PathType: dataplane.PathTypePrefix,
+				MatchRules: []dataplane.MatchRule{
+					{
+						Match: dataplane.Match{
+							Headers: []dataplane.HTTPHeaderMatch{
+								{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+							},
+						},
+						BackendGroup: dataplane.BackendGroup{
+							Source:   types.NamespacedName{Namespace: "test", Name: "route1"},
+							Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+						},
+						Filters: dataplane.HTTPFilters{
+							ExternalAuthFilter: &dataplane.HTTPExternalAuthFilter{
+								UpstreamName: "default_ext-auth_80",
+								InternalPath: "/_ngf-internal-ext-auth-test_route1_rule0",
+							},
+							AuthenticationFilter: &dataplane.AuthenticationFilter{
+								JWT: &dataplane.AuthJWT{
+									Realm: "jwt",
+									Remote: &dataplane.AuthJWTRemote{
+										URI:  "https://idp.example.com/jwks",
+										Path: "/_ngf-internal-jwks-test_route1",
+									},
+								},
+							},
+						},
+					},
+					{
+						Match: dataplane.Match{Method: helpers.GetPointer("POST")},
+						BackendGroup: dataplane.BackendGroup{
+							Source:   types.NamespacedName{Namespace: "test", Name: "route1"},
+							Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+						},
+						Guardrails: &dataplane.GuardrailsConfig{
+							Enabled:      true,
+							APIURL:       "http://guardrails.test.svc:8080",
+							InternalPath: "/_ngf-internal-guardrails-test_route1",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	locs, _ := createLocations(&server, "1", newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, nil, nil)
+
+	counts := make(map[string]int)
+	for _, loc := range locs {
+		counts[loc.Path]++
+	}
+
+	g.Expect(counts).To(HaveKeyWithValue("/_ngf-internal-ext-auth-test_route1_rule0", 1))
+	g.Expect(counts).To(HaveKeyWithValue("/_ngf-internal-jwks-test_route1", 1))
+	g.Expect(counts).To(HaveKeyWithValue("/_ngf-internal-guardrails-test_route1", 1))
+}
+
+func TestCreateLocations_PoliciesOnChildOnly(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	server := dataplane.VirtualServer{
+		Hostname: "example.com",
+		Port:     80,
+		PathRules: []dataplane.PathRule{
+			{
+				Path:     "/coffee",
+				PathType: dataplane.PathTypePrefix,
+				Policies: []policies.Policy{&policiesfakes.PolicyMock{}},
+				MatchRules: []dataplane.MatchRule{
+					{
+						Match: dataplane.Match{Method: helpers.GetPointer("GET")},
+						BackendGroup: dataplane.BackendGroup{
+							Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+						},
+					},
+					{
+						Match: dataplane.Match{},
+						BackendGroup: dataplane.BackendGroup{
+							Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	fakeGenerator := newEmptyPolicyGenerator()
+	fakeGenerator.GenerateForLocationFunc = func(_ []policies.Policy, loc http.Location) policies.GenerateResultFiles {
+		return policies.GenerateResultFiles{{Name: "policy" + loc.Path + ".conf", Content: []byte("policy")}}
+	}
+
+	locs, _ := createLocations(&server, "1", fakeGenerator, alwaysFalseKeepAliveChecker, nil, nil)
+
+	var outer []http.Location
+	for _, loc := range locs {
+		if loc.Path == "/coffee/" || loc.Path == "= /coffee" || strings.HasPrefix(loc.Path, "^~ ") {
+			outer = append(outer, loc)
+		}
+	}
+	g.Expect(outer).To(HaveLen(3))
+
+	childPaths := make([]string, 0, 4)
+	for _, loc := range outer {
+		if loc.Path == "= /coffee" {
+			g.Expect(loc.Type).To(Equal(http.RedirectLocationType))
+			g.Expect(loc.Includes).To(Equal([]shared.Include{
+				{Name: includesFolder + "/policy= /coffee.conf", Content: []byte("policy")},
+			}))
+			continue
+		}
+		g.Expect(loc.Includes).To(BeEmpty(), "outer location %s must not have includes", loc.Path)
+		for _, child := range loc.Children {
+			g.Expect(child.Includes).To(Equal([]shared.Include{
+				{Name: includesFolder + "/policy" + child.Path + ".conf", Content: []byte("policy")},
+			}))
+			childPaths = append(childPaths, child.Path)
+		}
+	}
+	g.Expect(childPaths).To(Equal([]string{"$ngf_match_1_0_0", "$ngf_true", "$ngf_match_1_0_0", "$ngf_true"}))
+
+	calledPaths := make([]string, 0, 5)
+	for _, call := range fakeGenerator.GenerateForLocationCalls() {
+		calledPaths = append(calledPaths, call.Location.Path)
+	}
+	g.Expect(calledPaths).To(ConsistOf(append([]string{"= /coffee"}, childPaths...)))
+}
+
+func TestCreateLocations_HopLocationsStartTraces(t *testing.T) {
+	t.Parallel()
+
+	group := dataplane.BackendGroup{Source: types.NamespacedName{Namespace: "test", Name: "route"}}
+	for backendIdx := range 2 {
+		eppName := fmt.Sprintf("epp-%d", backendIdx)
+		group.Backends = append(group.Backends, dataplane.Backend{
+			UpstreamName: eppName,
+			Valid:        true,
+			Weight:       1,
+			EndpointPickerConfig: &dataplane.EndpointPickerConfig{
+				NsName:    "test",
+				ClusterIP: fmt.Sprintf("10.96.2.%d", backendIdx),
+				EndpointPickerRef: &inference.EndpointPickerRef{
+					Name: inference.ObjectName(eppName),
+					Port: &inference.Port{Number: 9002},
+				},
+			},
+		})
+	}
+	plainGroup := dataplane.BackendGroup{
+		Source:   types.NamespacedName{Namespace: "test", Name: "plain"},
+		Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+	}
+
+	backendPrefix := fmt.Sprintf("/_ngf-internal-inference-%x-backend", group.Name())
+	backend0, backend1 := backendPrefix+"0", backendPrefix+"1"
+	split := "^ $" + createInferenceSplitClientsVariableName(convertStringToSafeVariableName(group.Name())) + " last"
+	holder := "^~ /_ngf-internal-exact-1-0"
+	header := dataplane.Match{
+		Headers: []dataplane.HTTPHeaderMatch{{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact}},
+	}
+
+	typeInclude := func(locType http.LocationType) []shared.Include {
+		return []shared.Include{{Name: includesFolder + "/" + string(locType) + ".conf", Content: []byte(locType)}}
+	}
+
+	type expLoc struct {
+		locType  http.LocationType
+		rewrites []string
+		includes []shared.Include
+	}
+
+	tests := []struct {
+		expected map[string]expLoc
+		name     string
+		rule     dataplane.PathRule
+	}{
+		{
+			name: "multi-backend inference with match: the exact location and the predicate location hand off",
+			rule: dataplane.PathRule{
+				Path:                 "/inference",
+				PathType:             dataplane.PathTypeExact,
+				HasInferenceBackends: true,
+				MatchRules: []dataplane.MatchRule{
+					{Match: dataplane.Match{Method: helpers.GetPointer("POST")}, BackendGroup: group},
+				},
+			},
+			expected: map[string]expLoc{
+				"= /inference": {
+					locType:  http.RedirectLocationType,
+					rewrites: []string{"^ /_ngf-internal-exact-1-0 last"},
+					includes: typeInclude(http.RedirectLocationType),
+				},
+				holder: {locType: http.InternalLocationType},
+				"$ngf_match_1_0_0": {
+					locType:  http.RedirectLocationType,
+					rewrites: []string{split},
+					includes: typeInclude(http.RedirectLocationType),
+				},
+				backend0: {locType: http.InternalLocationType, includes: typeInclude(http.InternalLocationType)},
+				backend1: {locType: http.InternalLocationType, includes: typeInclude(http.InternalLocationType)},
+			},
+		},
+		{
+			name: "non-slashed prefix with header match: only the exact half hands off",
+			rule: dataplane.PathRule{
+				Path:       "/coffee",
+				PathType:   dataplane.PathTypePrefix,
+				MatchRules: []dataplane.MatchRule{{Match: header, BackendGroup: plainGroup}},
+			},
+			expected: map[string]expLoc{
+				"/coffee/": {locType: http.ExternalLocationType},
+				"= /coffee": {
+					locType:  http.RedirectLocationType,
+					rewrites: []string{"^ /_ngf-internal-exact-1-0 last"},
+					includes: typeInclude(http.RedirectLocationType),
+				},
+				holder: {locType: http.InternalLocationType},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			tc.rule.Policies = []policies.Policy{&policiesfakes.PolicyMock{}}
+			server := dataplane.VirtualServer{
+				Hostname:  "example.com",
+				Port:      80,
+				PathRules: []dataplane.PathRule{tc.rule},
+			}
+
+			fakeGenerator := newEmptyPolicyGenerator()
+			fakeGenerator.GenerateForLocationFunc = func(
+				_ []policies.Policy,
+				loc http.Location,
+			) policies.GenerateResultFiles {
+				return policies.GenerateResultFiles{{Name: string(loc.Type) + ".conf", Content: []byte(loc.Type)}}
+			}
+
+			locs, _ := createLocations(&server, "1", fakeGenerator, alwaysFalseKeepAliveChecker, nil, nil)
+
+			locationsByPath := make(map[string][]http.Location)
+			for _, loc := range flattenLocations(locs) {
+				locationsByPath[loc.Path] = append(locationsByPath[loc.Path], loc)
+			}
+
+			for path, exp := range tc.expected {
+				g.Expect(locationsByPath).To(HaveKey(path))
+				for _, loc := range locationsByPath[path] {
+					g.Expect(loc.Type).To(Equal(exp.locType), "type of %s", path)
+					g.Expect(loc.Includes).To(Equal(exp.includes), "includes of %s", path)
+					if exp.rewrites != nil {
+						g.Expect(loc.Rewrites).To(Equal(exp.rewrites), "rewrites of %s", path)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestExecuteServers_HopLocationsStartTraces(t *testing.T) {
+	t.Parallel()
+
+	obsPolicy := &v1alpha2.ObservabilityPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "obs", Namespace: "test"},
+		Spec: v1alpha2.ObservabilityPolicySpec{
+			Tracing: &v1alpha2.Tracing{
+				Strategy: v1alpha2.TraceStrategyRatio,
+				Context:  helpers.GetPointer(v1alpha2.TraceContextPropagate),
+			},
+		},
+	}
+
+	group := dataplane.BackendGroup{Source: types.NamespacedName{Namespace: "test", Name: "route"}}
+	for backendIdx := range 2 {
+		eppName := fmt.Sprintf("epp-%d", backendIdx)
+		group.Backends = append(group.Backends, dataplane.Backend{
+			UpstreamName: eppName,
+			Valid:        true,
+			Weight:       1,
+			EndpointPickerConfig: &dataplane.EndpointPickerConfig{
+				NsName:    "test",
+				ClusterIP: fmt.Sprintf("10.96.3.%d", backendIdx),
+				EndpointPickerRef: &inference.EndpointPickerRef{
+					Name: inference.ObjectName(eppName),
+					Port: &inference.Port{Number: 9002},
+				},
+			},
+		})
+	}
+
+	conf := dataplane.Configuration{
+		HTTPServers: []dataplane.VirtualServer{
+			{
+				Hostname: "example.com",
+				Port:     8080,
+				PathRules: []dataplane.PathRule{
+					{
+						Path:     "/coffee",
+						PathType: dataplane.PathTypeExact,
+						Policies: []policies.Policy{obsPolicy},
+						MatchRules: []dataplane.MatchRule{
+							{
+								Match: dataplane.Match{
+									Headers: []dataplane.HTTPHeaderMatch{
+										{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact},
+									},
+								},
+								BackendGroup: dataplane.BackendGroup{
+									Source:   types.NamespacedName{Namespace: "test", Name: "plain"},
+									Backends: []dataplane.Backend{{UpstreamName: "test_foo_80", Valid: true, Weight: 1}},
+								},
+							},
+						},
+					},
+					{
+						Path:                 "/inference",
+						PathType:             dataplane.PathTypeExact,
+						HasInferenceBackends: true,
+						Policies:             []policies.Policy{obsPolicy},
+						MatchRules:           []dataplane.MatchRule{{BackendGroup: group}},
+					},
+				},
+			},
+		},
+	}
+
+	g := NewWithT(t)
+
+	results := GeneratorImpl{}.executeServers(
+		conf,
+		observability.NewGenerator(dataplane.Telemetry{}),
+		alwaysFalseKeepAliveChecker,
+		nil,
+	)
+
+	files := make(map[string]string, len(results))
+	for _, res := range results {
+		files[res.dest] = string(res.data)
+	}
+
+	const (
+		hopFile  = includesFolder + "/ObservabilityPolicy_test_obs_redirect.conf"
+		bodyFile = includesFolder + "/ObservabilityPolicy_test_obs_ext-uri.conf"
+	)
+
+	g.Expect(files).To(HaveKey(hopFile))
+
+	g.Expect(files).To(HaveKey(bodyFile))
+
+	cfg := files[httpConfigFile]
+	g.Expect(cfg).To(MatchRegexp(
+		`(?s)location = /coffee \{\s*include ` + regexp.QuoteMeta(hopFile) + `;.*?rewrite \^ /_ngf-internal-exact-0-0 last;`,
+	))
+	g.Expect(cfg).To(MatchRegexp(
+		`(?s)location = /inference \{\s*include ` + regexp.QuoteMeta(hopFile) + `;.*?rewrite \^ \$inference_backend_`,
+	))
+	g.Expect(cfg).To(MatchRegexp(
+		`(?s)location \$ngf_match_0_0_0 \{.*?include ` + regexp.QuoteMeta(bodyFile) + `;`,
+	))
+	g.Expect(cfg).To(MatchRegexp(
+		`(?s)location /_ngf-internal-inference-[0-9a-f]+-backend0 \{.*?include ` + regexp.QuoteMeta(bodyFile) + `;`,
+	))
+}
+
+// regexGuardTestServer returns a server with a regex PathRule, a non-slashed prefix PathRule with a header match and
+// a path-only match, and a regex PathRule with a header match.
+func regexGuardTestServer() dataplane.VirtualServer {
+	group := func(upstream string) dataplane.BackendGroup {
+		return dataplane.BackendGroup{
+			Source:   types.NamespacedName{Namespace: "test", Name: upstream},
+			Backends: []dataplane.Backend{{UpstreamName: upstream, Valid: true, Weight: 1}},
+		}
+	}
+	versionMatch := dataplane.Match{
+		Headers: []dataplane.HTTPHeaderMatch{{Name: "version", Value: "v1", Type: dataplane.MatchTypeExact}},
+	}
+
+	return dataplane.VirtualServer{
+		Hostname: "example.com",
+		Port:     8080,
+		PathRules: []dataplane.PathRule{
+			{
+				Path:       `/coffee/.*\.jpg`,
+				PathType:   dataplane.PathTypeRegularExpression,
+				MatchRules: []dataplane.MatchRule{{BackendGroup: group("regex")}},
+			},
+			{
+				Path:     "/coffee",
+				PathType: dataplane.PathTypePrefix,
+				MatchRules: []dataplane.MatchRule{
+					{Match: versionMatch, BackendGroup: group("matched")},
+					{BackendGroup: group("pathonly")},
+				},
+			},
+			{
+				Path:       "/tea/[0-9]+",
+				PathType:   dataplane.PathTypeRegularExpression,
+				MatchRules: []dataplane.MatchRule{{Match: versionMatch, BackendGroup: group("tea")}},
+			},
+		},
 	}
 }
 

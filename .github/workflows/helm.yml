@@ -129,7 +129,6 @@ jobs:
           cache-from: type=gha,scope=${{ inputs.image }}
           pull: true
           build-args: |
-            NJS_DIR=internal/controller/nginx/modules/src
             NGINX_CONF_DIR=internal/controller/nginx/conf
             BUILD_AGENT=gha
             RUST_MODULES_DIR=rust-modules

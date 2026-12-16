@@ -166,8 +166,9 @@ func validatePathInMatch(path string) error {
 //  4. Can be written into the NGINX configuration without named capturing groups; see
 //     NginxRegexLocationPattern.
 //  5. What is written defines no named capturing groups and as many capturing groups as the path does.
+//  6. Has no lookbehind assertion whose length is not bounded; see rejectUnsupportedRegexConstructs.
 //
-// Checks 3 to 5 run on the path as PCRE receives it, after NGINX has unescaped it; see
+// Checks 3 to 6 run on the path as PCRE receives it, after NGINX has unescaped it; see
 // unescapeNginxConfigToken. Check 5 compiles the rewritten pattern with a second parser, regexp2, so a
 // mistake in the walk NginxRegexLocationPattern makes is caught here instead of reaching NGINX.
 //
@@ -196,7 +197,14 @@ func validatePathInRegexMatch(path string) error {
 		return err
 	}
 
-	return validateRewrittenPattern(re, unescapeNginxConfigToken(nginxPattern))
+	rewritten := unescapeNginxConfigToken(nginxPattern)
+
+	// PCRE rejects a lookbehind assertion whose length is not bounded.
+	if err := rejectUnsupportedRegexConstructs(rewritten); err != nil {
+		return fmt.Errorf("invalid regex for path %q: %w", path, err)
+	}
+
+	return validateRewrittenPattern(re, rewritten)
 }
 
 // CompileUserRegex compiles a regular expression that comes from a user, with regexp2 and its RE2 option.

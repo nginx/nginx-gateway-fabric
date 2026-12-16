@@ -32,13 +32,6 @@ repos:
     hooks:
       - id: gitleaks
 
-  - repo: https://github.com/rbubley/mirrors-prettier
-    rev: v3.10.2
-    hooks:
-      - id: prettier
-        types:
-          - javascript
-
   - repo: https://github.com/golangci/golangci-lint
     rev: v2.15.0
     hooks:
@@ -98,6 +91,6 @@ repos:
           - --append-newline
 
 ci:
-  skip: [golangci-lint-full, prettier, markdownlint-cli2, yamllint]
+  skip: [golangci-lint-full, markdownlint-cli2, yamllint]
   autofix_prs: false
   autoupdate_schedule: quarterly # We use renovate for more frequent updates and there's no way to disable autoupdate

@@ -25,11 +25,7 @@ func createIncludeExecuteResultsFromServers(servers []http.Server) []executeResu
 			uniqueIncludes[include.Name] = include.Content
 		}
 
-		for _, loc := range server.Locations {
-			for _, include := range loc.Includes {
-				uniqueIncludes[include.Name] = include.Content
-			}
-		}
+		collectLocationIncludes(server.Locations, uniqueIncludes)
 	}
 
 	results := make([]executeResult, 0, len(uniqueIncludes))
@@ -42,6 +38,17 @@ func createIncludeExecuteResultsFromServers(servers []http.Server) []executeResu
 	}
 
 	return results
+}
+
+// collectLocationIncludes adds the includes of the locations and their Children to the map, keyed by filename.
+func collectLocationIncludes(locs []http.Location, into map[string][]byte) {
+	for _, loc := range locs {
+		for _, include := range loc.Includes {
+			into[include.Name] = include.Content
+		}
+
+		collectLocationIncludes(loc.Children, into)
+	}
 }
 
 // createIncludeExecuteResultsFromStreamServers creates a list of executeResults from all includes in stream config.

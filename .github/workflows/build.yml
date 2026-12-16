@@ -474,7 +474,6 @@ jobs:
             DOCKER_REGISTRY=${{ inputs.docker_registry }}
             GHCR_REGISTRY=${{ inputs.ghcr_registry }}
             ${{ inputs.buildkit_syntax != '' && format('BUILDKIT_SYNTAX={0}', inputs.buildkit_syntax) || '' }}
-            NJS_DIR=internal/controller/nginx/modules/src
             NGINX_CONF_DIR=internal/controller/nginx/conf
             BUILD_AGENT=gha
             INCLUDE_NAP_WAF=${{ inputs.image == 'plus-nap-waf' && 'true' || 'false' }}

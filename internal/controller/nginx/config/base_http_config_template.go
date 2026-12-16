@@ -46,6 +46,11 @@ map $http_upgrade $connection_keepalive {
     '' '';
 }
 
+# $ngf_true always evaluates to 1. It is the predicate of nested locations for path-only route matches.
+map "" $ngf_true {
+    default 1;
+}
+
 ## Returns just the path from the original request URI.
 map $request_uri $request_uri_path {
   "~^(?P<path>[^?]*)(\?.*)?$"  $path;

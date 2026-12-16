@@ -258,14 +258,12 @@ func TestGenerate(t *testing.T) {
 				switch locType {
 				case http.ExternalLocationType, http.InferenceExternalLocationType:
 					expStrings = test.expExternalStrings
-					resFiles = generator.GenerateForLocation([]policies.Policy{test.policy}, http.Location{Type: locType})
 				case http.RedirectLocationType:
 					expStrings = test.expRedirectStrings
-					resFiles = generator.GenerateForLocation([]policies.Policy{test.policy}, http.Location{Type: locType})
 				case http.InternalLocationType:
 					expStrings = test.expInternalStrings
-					resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy})
 				}
+				resFiles = generator.GenerateForLocation([]policies.Policy{test.policy}, http.Location{Type: locType})
 
 				g.Expect(resFiles).To(HaveLen(1))
 
@@ -295,9 +293,104 @@ func TestGenerateNoPolicies(t *testing.T) {
 	resFiles = generator.GenerateForLocation([]policies.Policy{&ngfAPIv1alpha1.ClientSettingsPolicy{}}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{})
+	internalLoc := http.Location{Type: http.InternalLocationType}
+
+	resFiles = generator.GenerateForLocation([]policies.Policy{}, internalLoc)
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{&ngfAPIv1alpha1.ClientSettingsPolicy{}})
+	resFiles = generator.GenerateForLocation([]policies.Policy{&ngfAPIv1alpha1.ClientSettingsPolicy{}}, internalLoc)
 	g.Expect(resFiles).To(BeEmpty())
+}
+
+func TestGenerateForLocation_DefaultSpanName(t *testing.T) {
+	t.Parallel()
+
+	newPolicy := func(spanName *string) *ngfAPIv1alpha2.ObservabilityPolicy {
+		return &ngfAPIv1alpha2.ObservabilityPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "pol", Namespace: "ns"},
+			Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+				Tracing: &ngfAPIv1alpha2.Tracing{
+					Strategy: ngfAPIv1alpha2.TraceStrategyRatio,
+					SpanName: spanName,
+				},
+			},
+		}
+	}
+
+	const defaultSpanName = "otel_span_name $request_uri_path;"
+
+	tests := []struct {
+		name        string
+		spanName    *string
+		expFileName string
+		expPresent  []string
+		expAbsent   []string
+		location    http.Location
+	}{
+		{
+			name:        "predicate location without span name uses the request URI path",
+			location:    http.Location{Path: "$ngf_match_1_0_0", Type: http.ExternalLocationType},
+			expFileName: "ObservabilityPolicy_ns_pol_ext-uri.conf",
+			expPresent:  []string{"otel_trace on;", defaultSpanName},
+		},
+		{
+			name:        "always-true predicate location without span name uses the request URI path",
+			location:    http.Location{Path: "$ngf_true", Type: http.CORSLocationType},
+			expFileName: "ObservabilityPolicy_ns_pol_ext-uri.conf",
+			expPresent:  []string{"otel_trace on;", defaultSpanName},
+		},
+		{
+			name: "internal location without span name uses the request URI path",
+			location: http.Location{
+				Path: "/_ngf-internal-inference-6162-backend0",
+				Type: http.InternalLocationType,
+			},
+			expFileName: "ObservabilityPolicy_ns_pol_ext-uri.conf",
+			expPresent:  []string{"otel_trace on;", defaultSpanName},
+		},
+		{
+			name:        "normal location without span name keeps the location name",
+			location:    http.Location{Path: "/coffee", Type: http.ExternalLocationType},
+			expFileName: "ObservabilityPolicy_ns_pol_ext.conf",
+			expPresent:  []string{"otel_trace on;"},
+			expAbsent:   []string{"otel_span_name"},
+		},
+		{
+			name:        "predicate location with span name uses the span name",
+			spanName:    helpers.GetPointer("my-span"),
+			location:    http.Location{Path: "$ngf_match_1_0_0", Type: http.ExternalLocationType},
+			expFileName: "ObservabilityPolicy_ns_pol_ext.conf",
+			expPresent:  []string{`otel_span_name "my-span";`},
+			expAbsent:   []string{defaultSpanName},
+		},
+		{
+			name:        "normal location with span name uses the span name",
+			spanName:    helpers.GetPointer("my-span"),
+			location:    http.Location{Path: "/coffee", Type: http.ExternalLocationType},
+			expFileName: "ObservabilityPolicy_ns_pol_ext.conf",
+			expPresent:  []string{`otel_span_name "my-span";`},
+			expAbsent:   []string{defaultSpanName},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			generator := observability.NewGenerator(dataplane.Telemetry{})
+			resFiles := generator.GenerateForLocation([]policies.Policy{newPolicy(test.spanName)}, test.location)
+
+			g.Expect(resFiles).To(HaveLen(1))
+			g.Expect(resFiles[0].Name).To(Equal(test.expFileName))
+
+			content := string(resFiles[0].Content)
+			for _, str := range test.expPresent {
+				g.Expect(content).To(ContainSubstring(str))
+			}
+			for _, str := range test.expAbsent {
+				g.Expect(content).ToNot(ContainSubstring(str))
+			}
+		})
+	}
 }

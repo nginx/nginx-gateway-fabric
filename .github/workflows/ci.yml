@@ -151,32 +151,6 @@ jobs:
           path: ${{ github.workspace }}/cover.html
         if: always()
 
-  njs-unit-tests:
-    name: NJS Unit Tests
-    runs-on: ubuntu-26.04
-    needs: vars
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js Environment
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .nvmrc
-          cache: 'npm'
-          cache-dependency-path: internal/controller/nginx/modules/package-lock.json
-
-      - name: Run tests
-        run: npm --prefix ${{ github.workspace }}/internal/controller/nginx/modules install-ci-test
-
-      # Public only: this job also runs in the mirror, and coverage from there
-      # describes code that is not public yet.
-      - name: Upload coverage reports to Codecov
-        if: ${{ github.repository == 'nginx/nginx-gateway-fabric' }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-
   rust-unit-tests:
     name: Rust Unit Tests
     runs-on: ubuntu-26.04

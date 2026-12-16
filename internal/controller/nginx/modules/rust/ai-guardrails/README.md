@@ -423,7 +423,7 @@ these targets.)
 | `make rust-lint` | Runs `clippy` (Rust's linter) with `-D warnings`, so any warning fails the build. Uses `Dockerfile.testing`. |
 | `make rust-unit-test` | Runs the unit tests (`cargo test --lib`). Uses `Dockerfile.testing`. |
 
-`make dev-all` runs `rust-fmt` and `rust-unit-test` alongside the Go and NJS checks.
+`make dev-all` runs `rust-fmt` and `rust-unit-test` alongside the Go checks.
 
 ### How the shipped module is built
 

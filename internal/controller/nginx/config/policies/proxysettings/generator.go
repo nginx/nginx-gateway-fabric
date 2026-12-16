@@ -340,7 +340,7 @@ func isHTTPContextOnly(psp *ngfAPI.ProxySettingsPolicy) bool {
 	return exists && value == dataplane.InternalPSPAnnotationValue
 }
 
-// GenerateForLocation generates policy configuration for a normal location block.
+// GenerateForLocation generates policy configuration for a location block.
 func (g Generator) GenerateForLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
 	return generate(pols, g.plus, g.cacheZoneName)
 }

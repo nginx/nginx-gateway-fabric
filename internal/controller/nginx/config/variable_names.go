@@ -37,6 +37,26 @@ func generateAddHeaderMapVariableName(name string) string {
 	return httpHeaderVariableName(name) + "_header_var"
 }
 
+// matchPredicateVariableName returns the variable holding the predicate for one match rule.
+func matchPredicateVariableName(serverID string, pathRuleIdx, matchRuleIdx int, guarded regexGuard) string {
+	name := fmt.Sprintf(
+		"$ngf_match_%s_%d_%d",
+		convertStringToSafeVariableName(serverID),
+		pathRuleIdx,
+		matchRuleIdx,
+	)
+	if guarded == regexGuardOn {
+		name += "_guarded"
+	}
+
+	return name
+}
+
+// regexHitVariableName returns the regex-precedence guard variable for a server.
+func regexHitVariableName(serverID string) string {
+	return "$ngf_regex_hit_" + convertStringToSafeVariableName(serverID)
+}
+
 func generateCORSAllowedOriginVariableName(serverID string, pathRuleIndex, matchRuleIndex int) string {
 	return fmt.Sprintf("$cors_allowed_origin_server%s_path%d_match%d", serverID, pathRuleIndex, matchRuleIndex)
 }
