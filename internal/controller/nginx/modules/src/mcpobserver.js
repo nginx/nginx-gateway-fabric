@@ -58,8 +58,11 @@ function stop(r) {
 	r.done();
 }
 
+// Every chunk is sent with a flush. njs doesn't pass on the upstream's flush, so without it NGINX holds
+// small chunks (postpone_output) until more data arrives. For an SSE stream, that delays an event until the
+// server sends the next one.
 function observe(r, data, flags) {
-	r.sendBuffer(data, flags);
+	r.sendBuffer(data, { last: flags.last, flush: true });
 
 	let state = r.ngfMCP;
 	if (state === undefined) {

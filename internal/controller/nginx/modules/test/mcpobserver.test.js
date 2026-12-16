@@ -147,6 +147,8 @@ describe('observe', () => {
 		expect(r.variables[mcp.RPC_STATUS_CODE_VAR]).to.equal('-32601');
 		expect(r.variables[mcp.SERVER_NAME_VAR]).to.equal('');
 		expect(r.sent.length).to.equal(2);
+		expect(r.sent[0].flags).to.deep.equal({ last: false, flush: true });
+		expect(r.sent[1].flags).to.deep.equal({ last: true, flush: true });
 		expect(r.doneCalled).to.equal(true);
 	});
 
@@ -177,12 +179,22 @@ describe('observe', () => {
 		expectVariablesUnset(r);
 	});
 
+	it('flushes the first chunk of an SSE response, so the event is not held', () => {
+		const r = createRequest({ 'Content-Type': 'text/event-stream' });
+		mcp.observe(r, Buffer.from('data: {}\n\n'), { last: false });
+
+		expect(r.sent.length).to.equal(1);
+		expect(r.sent[0].data.toString()).to.equal('data: {}\n\n');
+		expect(r.sent[0].flags).to.deep.equal({ last: false, flush: true });
+	});
+
 	it('stops reading a response larger than the limit', () => {
 		const r = createRequest();
 		mcp.observe(r, Buffer.alloc(mcp.MAX_BYTES), { last: false });
 		expect(r.doneCalled).to.equal(false);
 
 		mcp.observe(r, Buffer.from('x'), { last: false });
+		expect(r.sent[1].flags).to.deep.equal({ last: false, flush: true });
 		expect(r.doneCalled).to.equal(true);
 		expect(r.ngfMCP).to.equal(undefined);
 		expectVariablesUnset(r);
@@ -194,6 +206,7 @@ describe('observe', () => {
 		mcp.observe(r, Buffer.from(body), { last: true });
 
 		expect(r.sent[0].data.toString()).to.equal(body);
+		expect(r.sent[0].flags).to.deep.equal({ last: true, flush: true });
 		expect(r.doneCalled).to.equal(true);
 		expect(r.ngfMCP).to.equal(undefined);
 		expectVariablesUnset(r);
