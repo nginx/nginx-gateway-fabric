@@ -30,7 +30,7 @@ otel_span_attr "{{ $attr.Key }}" "{{ $attr.Value }}";
 client_body_buffer_size {{ .ClientBodyBufferSize }};
   {{- end }}
   {{- if .BodyFilter }}
-js_var {{ .SampledVariable }} {{ .Strategy }};
+set {{ .SampledVariable }} {{ .Strategy }};
 js_body_filter {{ .BodyFilter }} buffer_type=buffer;
   {{- end }}`
 
