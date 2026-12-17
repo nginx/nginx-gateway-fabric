@@ -238,7 +238,7 @@ var _ = Describe(
 					Location:     "/coffee",
 				}
 				Expect(framework.ValidateNginxFieldExists(conf, capture)).To(Succeed())
-				Expect(authPath).To(HavePrefix("/_ngf_pf_"))
+				Expect(authPath).To(HavePrefix("/_ngf-internal-pf-"))
 
 				authLoc := framework.ExpectedNginxField{
 					Directive:             "proxy_pass",

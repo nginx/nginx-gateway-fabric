@@ -1995,7 +1995,10 @@ func newExternalAuthLocation(
 		{Name: extAuthAuthorizationHeader, Value: headerValue(extAuthAuthorizationHeader)},
 	}
 	for _, h := range allowedRequestHeaders {
-		if strings.EqualFold(h, extAuthAuthorizationHeader) {
+		// Skip headers that are already set above, or that NGINX sets itself (Content-Length).
+		if strings.EqualFold(h, "Content-Length") || slices.ContainsFunc(headers, func(set http.Header) bool {
+			return strings.EqualFold(set.Name, h)
+		}) {
 			continue
 		}
 		headers = append(headers, http.Header{Name: h, Value: headerValue(h)})
@@ -2007,7 +2010,8 @@ func newExternalAuthLocation(
 	}
 
 	return http.Location{
-		Path:                    path,
+		// Exact match, so that a regex route location cannot intercept the auth_request subrequest.
+		Path:                    exactPath(path),
 		Type:                    http.AuxiliaryInternalLocationType,
 		ProxyPass:               proxyPass,
 		ProxySetHeaders:         headers,

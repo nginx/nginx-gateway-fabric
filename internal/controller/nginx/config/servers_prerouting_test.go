@@ -112,7 +112,7 @@ func TestCreateLocationsPreRouting(t *testing.T) {
 		g.Expect(entry.Type).To(Equal(http.RedirectLocationType))
 		g.Expect(entry.HTTPMatchKey).To(Equal("0_0"))
 		g.Expect(entry.PreRoutingFilter).NotTo(BeNil())
-		g.Expect(entry.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf_pf_0_auth0"))
+		g.Expect(entry.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf-internal-pf-0-auth0"))
 		g.Expect(entry.PreRoutingFilter.ResponseHeaders).To(Equal(
 			[]http.Header{{Name: "X-User-Id", Value: "$ngf_pf_0_f0_h1"}},
 		))
@@ -125,7 +125,7 @@ func TestCreateLocationsPreRouting(t *testing.T) {
 		f1 := byPath["@ngf_pf_0_f1_pr0"]
 		g.Expect(f1.Type).To(Equal(http.RedirectLocationType))
 		g.Expect(f1.PreRoutingFilter).NotTo(BeNil())
-		g.Expect(f1.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf_pf_0_auth1"))
+		g.Expect(f1.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf-internal-pf-0-auth1"))
 		g.Expect(f1.PreRoutingFilter.ResponseHeaders).To(Equal([]http.Header{
 			{Name: "X-Group", Value: "$ngf_pf_0_f1_h0"},
 			{Name: "X-User-Id", Value: "$ngf_pf_0_f1_h1"},
@@ -145,7 +145,7 @@ func TestCreateLocationsPreRouting(t *testing.T) {
 	t.Run("auth internal locations", func(t *testing.T) {
 		t.Parallel()
 		g := NewWithT(t)
-		auth0 := byPath["/_ngf_pf_0_auth0"]
+		auth0 := byPath["= /_ngf-internal-pf-0-auth0"]
 		g.Expect(auth0.Type).To(Equal(http.AuxiliaryInternalLocationType))
 		g.Expect(auth0.ProxyPass).To(Equal("http://default_auth1_8080/auth1"))
 		g.Expect(auth0.ProxySetHeaders).To(Equal([]http.Header{
@@ -159,7 +159,7 @@ func TestCreateLocationsPreRouting(t *testing.T) {
 		g.Expect(auth0.ProxyPassRequestHeaders).To(Equal(proxyPassRequestHeadersOff))
 		g.Expect(auth0.ProxySSLVerify).To(BeNil())
 
-		auth1 := byPath["/_ngf_pf_0_auth1"]
+		auth1 := byPath["= /_ngf-internal-pf-0-auth1"]
 		g.Expect(auth1.Type).To(Equal(http.AuxiliaryInternalLocationType))
 		g.Expect(auth1.ProxyPass).To(Equal("http://default_auth2_9090/auth2"))
 	})
@@ -193,7 +193,7 @@ func TestCreateLocationsPreRouting(t *testing.T) {
 		g.Expect(catchAll.Type).To(Equal(http.ExternalLocationType))
 		g.Expect(catchAll.HTTPMatchKey).To(BeEmpty())
 		g.Expect(catchAll.PreRoutingFilter).NotTo(BeNil())
-		g.Expect(catchAll.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf_pf_0_auth0"))
+		g.Expect(catchAll.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf-internal-pf-0-auth0"))
 		g.Expect(catchAll.PreRoutingFilter.ChainNext).To(Equal("@ngf_pf_0_f1_prdefault"))
 
 		f1 := byPath["@ngf_pf_0_f1_prdefault"]
@@ -249,6 +249,25 @@ func TestCreateLocationsPreRoutingChainLength(t *testing.T) {
 			g.Expect(byPath[path].PreRoutingFilter).To(BeNil(), "chain must end at the match location")
 			g.Expect(byPath[path].HTTPMatchKey).To(Equal("0_0"))
 		})
+	}
+}
+
+// A regex route location beats a plain prefix location in NGINX, so the auth locations must be exact
+// matches or a catch-all regex route would intercept the auth_request subrequests.
+func TestCreateLocationsPreRoutingAuthLocationsBeatRegexRoute(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	rule := testPreRoutingPathRule()
+	rule.Path = "/.*"
+	rule.PathType = dataplane.PathTypeRegularExpression
+
+	byPath := preRoutingLocs(t, testPreRouting(), rule)
+
+	g.Expect(byPath).To(HaveKey("~ ^/.*"))
+	for _, path := range []string{"= /_ngf-internal-pf-0-auth0", "= /_ngf-internal-pf-0-auth1"} {
+		g.Expect(byPath).To(HaveKey(path))
+		g.Expect(byPath[path].Type).To(Equal(http.AuxiliaryInternalLocationType))
 	}
 }
 
@@ -390,12 +409,12 @@ func TestCreateLocationsPreRoutingAuthRequestHeaderSources(t *testing.T) {
 		})
 
 		// No earlier filter ran, so the first filter still reads what the client sent.
-		auth0 := byPath["/_ngf_pf_0_auth0"]
+		auth0 := byPath["= /_ngf-internal-pf-0-auth0"]
 		g.Expect(auth0.ProxySetHeaders).To(ContainElement(
 			http.Header{Name: "X-User-Id", Value: "$http_x_user_id"},
 		))
 
-		auth1 := byPath["/_ngf_pf_0_auth1"]
+		auth1 := byPath["= /_ngf-internal-pf-0-auth1"]
 		// Case-insensitive match on a header only filter 0 returned, merged as of filter 0.
 		g.Expect(auth1.ProxySetHeaders).To(ContainElement(
 			http.Header{Name: "x-user-id", Value: "$ngf_pf_0_h1_m0"},
@@ -422,7 +441,7 @@ func TestCreateLocationsPreRoutingAuthRequestHeaderSources(t *testing.T) {
 		// Headers sorted: X-Only is h0, X-Token is h1.
 		// X-Token: filters 0 and 1 returned it, and 1 is the last one, so the merged value is final.
 		// X-Only: only filter 0 returned it, so its value is final too.
-		auth2 := byPath["/_ngf_pf_0_auth2"]
+		auth2 := byPath["= /_ngf-internal-pf-0-auth2"]
 		g.Expect(auth2.ProxySetHeaders).To(ContainElements(
 			http.Header{Name: "X-Token", Value: "$ngf_pf_0_h1"},
 			http.Header{Name: "X-Only", Value: "$ngf_pf_0_h0"},
@@ -444,7 +463,7 @@ func TestCreateLocationsPreRoutingAuthRequestHeaderSources(t *testing.T) {
 		})
 
 		// Filter 2 both forwards and returns X-Token: it must see the merge of filters 0 and 1 only.
-		auth2 := byPath["/_ngf_pf_0_auth2"]
+		auth2 := byPath["= /_ngf-internal-pf-0-auth2"]
 		g.Expect(auth2.ProxySetHeaders).To(ContainElement(
 			http.Header{Name: "X-Token", Value: "$ngf_pf_0_h0_m1"},
 		))
@@ -459,12 +478,12 @@ func TestCreateLocationsPreRoutingAuthRequestHeaderSources(t *testing.T) {
 			{UpstreamName: "default_auth2_8080"},
 		})
 
-		auth0 := byPath["/_ngf_pf_0_auth0"]
+		auth0 := byPath["= /_ngf-internal-pf-0-auth0"]
 		g.Expect(auth0.ProxySetHeaders).To(ContainElement(
 			http.Header{Name: "Authorization", Value: "$http_authorization"},
 		))
 
-		auth1 := byPath["/_ngf_pf_0_auth1"]
+		auth1 := byPath["= /_ngf-internal-pf-0-auth1"]
 		g.Expect(auth1.ProxySetHeaders).To(ContainElement(
 			http.Header{Name: "Authorization", Value: "$ngf_pf_0_h0"},
 		))
@@ -481,7 +500,7 @@ func TestCreateLocationsPreRoutingAuthRequestHeaderSources(t *testing.T) {
 			},
 		})
 
-		auth0 := byPath["/_ngf_pf_0_auth0"]
+		auth0 := byPath["= /_ngf-internal-pf-0-auth0"]
 		var authorizationHeaders []http.Header
 		for _, header := range auth0.ProxySetHeaders {
 			if strings.EqualFold(header.Name, "Authorization") {
@@ -561,7 +580,7 @@ func TestCreateLocationsPreRoutingFailClosed(t *testing.T) {
 				g.Expect(l.Return.Code).To(Equal(http.StatusInternalServerError))
 				g.Expect(l.PreRoutingFilter).To(BeNil())
 				g.Expect(l.Path).ToNot(HavePrefix("@"))
-				g.Expect(l.Path).ToNot(HavePrefix("/_ngf_pf_"))
+				g.Expect(l.Path).ToNot(ContainSubstring("/_ngf-internal-pf-"))
 			}
 		})
 	}
@@ -952,7 +971,7 @@ func TestCreateLocationsPreRoutingRouteExternalAuthUsesMergedHeaders(t *testing.
 
 	byPath := preRoutingLocs(t, testPreRouting(), rule)
 
-	g.Expect(byPath[internalPath].ProxySetHeaders).To(Equal([]http.Header{
+	g.Expect(byPath[exactPath(internalPath)].ProxySetHeaders).To(Equal([]http.Header{
 		{Name: "Host", Value: "$gw_api_compliant_host"},
 		{Name: "Path", Value: "$request_uri"},
 		{Name: "Method", Value: "$request_method"},
@@ -1021,7 +1040,7 @@ func TestCreateLocationsPreRoutingCatchAll(t *testing.T) {
 			g.Expect(catchAll.PreRoutingFilter.ChainNext).To(Equal("@ngf_pf_0_f1_prdefault"))
 
 			// the same filters as the path-rule chains, ending in a 404
-			g.Expect(catchAll.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf_pf_0_auth0"))
+			g.Expect(catchAll.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf-internal-pf-0-auth0"))
 			g.Expect(byPath["@ngf_pf_0_f1_prdefault"].PreRoutingFilter.ChainNext).To(Equal("@ngf_pf_0_notfound"))
 			g.Expect(byPath["@ngf_pf_0_notfound"].Return.Code).To(Equal(http.StatusNotFound))
 		})
@@ -1078,7 +1097,7 @@ func TestCreateLocationsPreRoutingOIDCCallbacks(t *testing.T) {
 			entry := byPath[path]
 			g.Expect(entry.AuthOIDC).To(BeNil(), path)
 			g.Expect(entry.PreRoutingFilter).NotTo(BeNil(), path)
-			g.Expect(entry.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf_pf_0_auth0"), path)
+			g.Expect(entry.PreRoutingFilter.AuthInternalPath).To(Equal("/_ngf-internal-pf-0-auth0"), path)
 			g.Expect(entry.PreRoutingFilter.ChainNext).To(Equal(fmt.Sprintf("@ngf_pf_0_f1_proidc%d", i)), path)
 
 			hop := byPath[fmt.Sprintf("@ngf_pf_0_f1_proidc%d", i)]

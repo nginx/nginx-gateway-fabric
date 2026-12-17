@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"strings"
+
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 )
 
 // safeVariableNameReplacer escapes characters that are valid in Kubernetes names but
@@ -73,8 +75,9 @@ func generatePreRoutingMergedVarName(serverID string, headerIdx int) string {
 }
 
 // generatePreRoutingAuthPath generates the internal auth_request location path for a filter.
+// It sits under the reserved internal prefix so that no route path can collide with it.
 func generatePreRoutingAuthPath(serverID string, filterIdx int) string {
-	return fmt.Sprintf("/_ngf_pf_%s_auth%d", serverID, filterIdx)
+	return fmt.Sprintf("%s-pf-%s-auth%d", http.InternalRoutePathPrefix, serverID, filterIdx)
 }
 
 // generatePreRoutingChainName generates the named location that runs filter filterIdx of the
