@@ -27,7 +27,6 @@ const (
 // BackendRef is an internal representation of a backendRef in an HTTP/GRPC/TLSRoute.
 type BackendRef struct {
 	// AppProtocol is the application protocol for this backend.
-	// For XBackend backends it is mapped from Spec.Protocol.
 	AppProtocol string
 	// BackendTLSPolicy is the BackendTLSPolicy of the Service which is referenced by the backendRef.
 	BackendTLSPolicy *BackendTLSPolicy
@@ -169,16 +168,12 @@ func addBackendRefsToRules(
 		}
 
 		if len(backendRefs) > 1 {
-			invalidate := func(cond *conditions.Condition) {
-				if cond == nil {
-					return
-				}
+			if cond := validateBackendTLSPolicyMatchingAllBackends(backendRefs); cond != nil {
 				route.Conditions = append(route.Conditions, *cond)
 				for i := range backendRefs {
 					backendRefs[i].Valid = false
 				}
 			}
-			invalidate(validateBackendTLSPolicyMatchingAllBackends(backendRefs))
 		}
 		route.Spec.Rules[idx].BackendRefs = backendRefs
 		if cond := invalidateRuleIfExternalAuthBackendUnresolved(route, idx); cond != nil {
@@ -351,9 +346,9 @@ func resolveBackendRef(
 // endpoints and port come from the Backend itself.
 //
 // If the Backend has sessionPersistence configured and the route rule also has sessionPersistence,
-// both are disallowed simultaneously: a condition is added to the route and the Backend's Accepted
-// condition is overridden to False. This is a temporary safeguard for the transition period while
-// route-level sessionPersistence is deprecated in favor of the Backend resource.
+// both are disallowed: the BackendRef is marked invalid and a condition is added to the route. This is a
+// temporary safeguard for the transition period while route-level sessionPersistence is deprecated in
+// favor of the Backend resource.
 func createBackendRefForBackend(
 	ref RouteBackendRef,
 	routeType RouteType,
@@ -399,9 +394,6 @@ func createBackendRefForBackend(
 			)
 			backendRef.Valid = false
 			conds = append(conds, conditions.NewRouteBackendRefUnsupportedValue(conflictMsg))
-			refBackend.Conditions = conditions.DeduplicateConditions(
-				append(refBackend.Conditions, conditions.NewBackendNotAccepted(conflictMsg)),
-			)
 		} else {
 			backendRef.SessionPersistence = refBackend.SessionPersistenceConfig
 		}

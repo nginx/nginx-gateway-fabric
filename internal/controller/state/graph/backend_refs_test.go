@@ -2373,14 +2373,136 @@ func TestCreateBackendRefForBackendSessionPersistence(t *testing.T) {
 		g.Expect(backendRef.Valid).To(BeFalse())
 		g.Expect(backendRef.SessionPersistence).To(BeNil())
 
-		// The conflict is flagged on the Backend directly so all gateway ancestors see it.
+		// The Backend itself is not affected; unrelated gateway ancestors stay Accepted=True.
 		backendConds := referencedBackends[backendNsName].Conditions
 		g.Expect(backendConds).To(HaveLen(1))
 		g.Expect(backendConds[0].Type).To(Equal(string(apisx.BackendConditionAccepted)))
-		g.Expect(backendConds[0].Status).To(Equal(metav1.ConditionFalse))
-		g.Expect(backendConds[0].Reason).To(Equal(string(conditions.BackendReasonUnsupportedValue)))
-		g.Expect(backendConds[0].Message).To(ContainSubstring("sessionPersistence is set on both"))
+		g.Expect(backendConds[0].Status).To(Equal(metav1.ConditionTrue))
 	})
+}
+
+func TestCreateBackendRefForBackendProtocol(t *testing.T) {
+	t.Parallel()
+
+	routeNsName := types.NamespacedName{Namespace: "test", Name: "route"}
+	backendNsName := types.NamespacedName{Namespace: "test", Name: "backend"}
+
+	makeReferencedBackend := func(protocol *apisx.BackendProtocol) map[types.NamespacedName]*ReferencedBackend {
+		src := &apisx.XBackend{
+			Spec: apisx.BackendSpec{
+				Type:     apisx.BackendTypeEndpointSelector,
+				Port:     apisx.BackendPort{Number: 8080},
+				Protocol: protocol,
+			},
+		}
+		return map[types.NamespacedName]*ReferencedBackend{
+			backendNsName: {
+				Source:      src,
+				PodSelector: map[string]string{"app": "backend"},
+				Valid:       true,
+				Conditions:  []conditions.Condition{conditions.NewBackendAccepted()},
+			},
+		}
+	}
+
+	makeRef := func() RouteBackendRef {
+		return RouteBackendRef{
+			BackendRef: gatewayv1.BackendRef{
+				BackendObjectReference: gatewayv1.BackendObjectReference{
+					Group: helpers.GetPointer[gatewayv1.Group](apisx.GroupName),
+					Kind:  helpers.GetPointer[gatewayv1.Kind](kinds.Backend),
+					Name:  gatewayv1.ObjectName(backendNsName.Name),
+				},
+			},
+		}
+	}
+
+	refPath := field.NewPath("spec").Child("rules").Index(0).Child("backendRefs").Index(0)
+
+	httpProto := apisx.BackendProtocolHTTP
+	grpcProto := apisx.BackendProtocolGRPC
+
+	tests := []struct {
+		routeType       RouteType
+		protocol        *apisx.BackendProtocol
+		name            string
+		expectValid     bool
+		expectCondition bool
+	}{
+		{
+			name:            "an HTTPRoute with no protocol set on the Backend is valid",
+			routeType:       RouteTypeHTTP,
+			protocol:        nil,
+			expectValid:     true,
+			expectCondition: false,
+		},
+		{
+			name:            "an HTTPRoute referencing a Backend with HTTP protocol is valid",
+			routeType:       RouteTypeHTTP,
+			protocol:        &httpProto,
+			expectValid:     true,
+			expectCondition: false,
+		},
+		{
+			name:            "an HTTPRoute referencing a Backend with GRPC protocol is rejected",
+			routeType:       RouteTypeHTTP,
+			protocol:        &grpcProto,
+			expectValid:     false,
+			expectCondition: true,
+		},
+		{
+			name:            "a GRPCRoute with no protocol set on the Backend is valid",
+			routeType:       RouteTypeGRPC,
+			protocol:        nil,
+			expectValid:     true,
+			expectCondition: false,
+		},
+		{
+			name:            "a GRPCRoute referencing a Backend with GRPC protocol is valid",
+			routeType:       RouteTypeGRPC,
+			protocol:        &grpcProto,
+			expectValid:     true,
+			expectCondition: false,
+		},
+		{
+			name:            "a GRPCRoute referencing a Backend with HTTP protocol is rejected",
+			routeType:       RouteTypeGRPC,
+			protocol:        &httpProto,
+			expectValid:     false,
+			expectCondition: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			referencedBackends := makeReferencedBackend(test.protocol)
+			ref := makeRef()
+
+			backendRef, conds := createBackendRefForBackend(
+				ref, test.routeType, routeNsName.Namespace, referencedBackends, refPath, 1,
+			)
+
+			g.Expect(backendRef.Valid).To(Equal(test.expectValid))
+
+			if test.expectCondition {
+				g.Expect(conds).To(HaveLen(1))
+				g.Expect(conds[0].Type).To(Equal(string(gatewayv1.RouteConditionResolvedRefs)))
+				g.Expect(conds[0].Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(conds[0].Reason).To(Equal(string(gatewayv1.RouteReasonUnsupportedProtocol)))
+			} else {
+				g.Expect(conds).To(BeEmpty())
+			}
+
+			// The Backend itself is never affected by a protocol mismatch on the route ref.
+			backendConds := referencedBackends[backendNsName].Conditions
+			g.Expect(backendConds).To(HaveLen(1))
+			g.Expect(backendConds[0].Type).To(Equal(string(apisx.BackendConditionAccepted)))
+			g.Expect(backendConds[0].Status).To(Equal(metav1.ConditionTrue))
+		})
+	}
 }
 
 func TestGetServicePort(t *testing.T) {

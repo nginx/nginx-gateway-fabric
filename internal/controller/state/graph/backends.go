@@ -129,10 +129,13 @@ func processBackendSessionPersistence(
 	spConfig, errors := processSessionPersistenceConfig(sp, spPath, validator)
 
 	if len(errors.warn) > 0 {
-		return nil, errors.warn.ToAggregate().Error()
+		return nil, fmt.Sprintf(
+			"spec.sessionPersistence is invalid; the Backend cannot accept traffic: %s",
+			errors.warn[:len(errors.warn)-1].ToAggregate().Error(),
+		)
 	}
 
-	if spConfig == nil || !spConfig.Valid {
+	if !spConfig.Valid {
 		return nil, ""
 	}
 
