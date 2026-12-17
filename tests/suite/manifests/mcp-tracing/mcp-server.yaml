@@ -111,7 +111,7 @@ spec:
     spec:
       containers:
       - name: nginx
-        image: nginx:1.31.11-alpine
+        image: nginx:alpine
         ports:
         - containerPort: 8080
         readinessProbe:
