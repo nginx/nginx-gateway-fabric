@@ -330,7 +330,15 @@ func newTestHandlerForZoneSizeRetry(
 		},
 	}
 	fakeNginxUpdater := &agentfakes.NginxUpdaterMock{
-		UpdateConfigFunc:          func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool { return true },
+		UpdateConfigFunc: func(
+			*agent.Deployment,
+			[]agent.File,
+			[]agent.File,
+			[]v1.VolumeMount,
+			[]string,
+		) bool {
+			return true
+		},
 		UpdateUpstreamServersFunc: func(*agent.Deployment, dataplane.Configuration) {},
 	}
 
@@ -369,7 +377,7 @@ func TestApplyConfigWithZoneSizeRetry_SuccessFirstTry(t *testing.T) {
 		ZoneSizeMaxSize: shared.DefaultZoneSizeMaxSize,
 	}
 
-	pushed := handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	pushed := handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(pushed).To(BeTrue())
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
@@ -402,7 +410,13 @@ func TestApplyConfigWithZoneSizeRetry_GrowsAndRetriesOnZoneTooSmall(t *testing.T
 	)
 
 	callCount := 0
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		callCount++
 		if callCount == 1 {
 			deployment.SetLatestConfigError(tooSmallErr)
@@ -412,7 +426,7 @@ func TestApplyConfigWithZoneSizeRetry_GrowsAndRetriesOnZoneTooSmall(t *testing.T
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(2))
 	g.Expect(fakeNginxUpdater.UpdateConfigCalls()).To(HaveLen(2))
@@ -455,7 +469,13 @@ func TestApplyConfigWithZoneSizeRetry_ReportsPushedWhenRetryIsNoOp(t *testing.T)
 	)
 
 	callCount := 0
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		callCount++
 		if callCount == 1 {
 			deployment.SetLatestConfigError(tooSmallErr)
@@ -466,7 +486,7 @@ func TestApplyConfigWithZoneSizeRetry_ReportsPushedWhenRetryIsNoOp(t *testing.T)
 		return false
 	}
 
-	pushed := handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	pushed := handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeNginxUpdater.UpdateConfigCalls()).To(HaveLen(2))
 	g.Expect(pushed).To(BeTrue())
@@ -506,7 +526,13 @@ func TestApplyConfigWithZoneSizeRetry_GrowsOnReloadSlabAllocOutOfMemory(t *testi
 	)
 
 	callCount := 0
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		callCount++
 		if callCount == 1 {
 			deployment.SetLatestConfigError(slabAllocErr)
@@ -516,7 +542,7 @@ func TestApplyConfigWithZoneSizeRetry_GrowsOnReloadSlabAllocOutOfMemory(t *testi
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(2))
 	g.Expect(fakeNginxUpdater.UpdateConfigCalls()).To(HaveLen(2))
@@ -552,12 +578,18 @@ func TestApplyConfigWithZoneSizeRetry_ReloadSlabAllocOutOfMemory_NotAutoSized(t 
 	// up1 has an explicit static size, so it's not eligible for auto-growth even though NGINX
 	// reports it as out of memory; the error should be surfaced as-is without retry.
 	slabAllocErr := errors.New(`nginx: [crit] ngx_slab_alloc() failed: no memory in upstream zone "up1"`)
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		deployment.SetLatestConfigError(slabAllocErr)
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
 	g.Expect(deployment.GetZoneSizeOverrides()).To(BeEmpty())
@@ -590,7 +622,13 @@ func TestApplyConfigWithZoneSizeRetry_GrowsFromTheAutoStart(t *testing.T) {
 	tooSmallErr := errors.New(`zone "up1" is too small`)
 
 	callCount := 0
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		callCount++
 		if callCount == 1 {
 			deployment.SetLatestConfigError(tooSmallErr)
@@ -600,7 +638,7 @@ func TestApplyConfigWithZoneSizeRetry_GrowsFromTheAutoStart(t *testing.T) {
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(2))
 
@@ -645,7 +683,7 @@ func TestApplyConfigWithZoneSizeRetry_GrowsOnPlusAPIOutOfMemory(t *testing.T) {
 		deployment.SetLatestUpstreamError(nil)
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	// Config apply itself succeeds every time; only the Plus API push fails on the first
 	// attempt, but that's still enough to trigger a regenerate-and-reapply cycle since growing
@@ -680,7 +718,7 @@ func TestApplyConfigWithZoneSizeRetry_PlusAPIUnrelatedErrorNotRetried(t *testing
 		deployment.SetLatestUpstreamError(unrelatedErr)
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
 	g.Expect(deployment.GetZoneSizeOverrides()).To(BeEmpty())
@@ -699,7 +737,7 @@ func TestApplyConfigWithZoneSizeRetry_NotPlus_NeverCallsUpdateUpstreamServers(t 
 		ZoneSizeMaxSize: shared.DefaultZoneSizeMaxSize,
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeNginxUpdater.UpdateUpstreamServersCalls()).To(BeEmpty())
 }
@@ -717,12 +755,18 @@ func TestApplyConfigWithZoneSizeRetry_StopsOnUnrelatedError(t *testing.T) {
 	}
 
 	unrelatedErr := errors.New("msg: Config apply failed; error: some unrelated nginx error")
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		deployment.SetLatestConfigError(unrelatedErr)
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	// Should only try once; not our failure mode to retry.
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
@@ -754,12 +798,18 @@ func TestApplyConfigWithZoneSizeRetry_StopsWhenZoneNotAutoSized(t *testing.T) {
 	// NGINX reports up1's zone as too small, but up1 has an explicit static size, so it's not
 	// eligible for auto-growth; the error should be surfaced as-is without retry.
 	tooSmallErr := errors.New(`zone "up1" is too small`)
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		deployment.SetLatestConfigError(tooSmallErr)
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
 	g.Expect(deployment.GetZoneSizeOverrides()).To(BeEmpty())
@@ -785,12 +835,18 @@ func TestApplyConfigWithZoneSizeRetry_StopsWhenZoneSizeUnset(t *testing.T) {
 	// NGINX reports up1's zone as too small, but up1's ZoneSize is unset (not "auto"), so it's
 	// not eligible for auto-growth; the error should be surfaced as-is without retry.
 	tooSmallErr := errors.New(`zone "up1" is too small`)
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		deployment.SetLatestConfigError(tooSmallErr)
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
 	g.Expect(deployment.GetZoneSizeOverrides()).To(BeEmpty())
@@ -819,12 +875,18 @@ func TestApplyConfigWithZoneSizeRetry_StopsAtMaxSize(t *testing.T) {
 	}
 
 	tooSmallErr := errors.New(`zone "up1" is too small`)
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		deployment.SetLatestConfigError(tooSmallErr)
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	// Already at max size, so no growth possible; should give up after the first attempt.
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
@@ -856,12 +918,18 @@ func TestApplyConfigWithZoneSizeRetry_PrunesStaleOverrides(t *testing.T) {
 		ZoneSizeMaxSize: shared.DefaultZoneSizeMaxSize,
 	}
 
-	fakeNginxUpdater.UpdateConfigFunc = func(*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount) bool {
+	fakeNginxUpdater.UpdateConfigFunc = func(
+		*agent.Deployment,
+		[]agent.File,
+		[]agent.File,
+		[]v1.VolumeMount,
+		[]string,
+	) bool {
 		deployment.SetLatestConfigError(nil)
 		return true
 	}
 
-	handler.updateNginxConf(logr.Discard(), deployment, conf, nil)
+	handler.updateNginxConf(logr.Discard(), deployment, conf, nil, nil)
 
 	g.Expect(fakeGenerator.GenerateCalls()).To(HaveLen(1))
 	overrides := deployment.GetZoneSizeOverrides()

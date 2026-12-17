@@ -5,9 +5,12 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/types"
+	k8svalidation "k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/mirror"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
@@ -121,11 +124,20 @@ func convertGRPCRouteFilters(filters []v1.GRPCRouteFilter) []Filter {
 	return routeFilters
 }
 
+// routeRuleID identifies the Route rule whose filters are being validated.
+type routeRuleID struct {
+	// routeNsName is the namespace and name of the Route that owns the rule.
+	routeNsName types.NamespacedName
+	// ruleIdx is the index of the rule within the Route.
+	ruleIdx int
+}
+
 func processRouteRuleFilters(
 	filters []Filter,
 	path *field.Path,
 	validator validation.HTTPFieldsValidator,
 	extRefFilterResolvers map[string]resolveExtRefFilter,
+	ruleID routeRuleID,
 ) (RouteRuleFilters, routeRuleErrors) {
 	errors := routeRuleErrors{}
 	valid := true
@@ -163,7 +175,7 @@ func processRouteRuleFilters(
 			seenAuth = true
 		}
 
-		validateErrs := validateFilter(validator, f, filterPath)
+		validateErrs := validateFilter(validator, f, filterPath, ruleID)
 		if len(validateErrs) > 0 {
 			errors.invalid = append(errors.invalid, validateErrs...)
 			valid = false
@@ -235,6 +247,7 @@ func validateFilter(
 	validator validation.HTTPFieldsValidator,
 	filter Filter,
 	filterPath *field.Path,
+	ruleID routeRuleID,
 ) field.ErrorList {
 	var allErrs field.ErrorList
 
@@ -249,7 +262,7 @@ func validateFilter(
 	case FilterURLRewrite:
 		return validateFilterRewrite(validator, filter.URLRewrite, filterPath)
 	case FilterRequestMirror:
-		return validateFilterMirror(filter.RequestMirror, filterPath)
+		return validateFilterMirror(validator, filter.RequestMirror, filterPath, ruleID)
 	case FilterRequestHeaderModifier:
 		return validateFilterHeaderModifier(
 			validator,
@@ -338,48 +351,114 @@ func verifyExternalAuthHeaders(
 	return allErrs
 }
 
-func validateFilterMirror(mirror *v1.HTTPRequestMirrorFilter, filterPath *field.Path) field.ErrorList {
+// validateFilterMirror validates a RequestMirror filter.
+//
+// The backendRef of the filter is used to build the internal route and location that NGF creates for
+// mirroring (see state/mirror). That internal route skips validation, so the backendRef is validated here.
+func validateFilterMirror(
+	validator validation.HTTPFieldsValidator,
+	mirrorFilter *v1.HTTPRequestMirrorFilter,
+	filterPath *field.Path,
+	ruleID routeRuleID,
+) field.ErrorList {
 	mirrorPath := filterPath.Child("requestMirror")
 
-	if mirror == nil {
+	if mirrorFilter == nil {
 		return field.ErrorList{field.Required(mirrorPath, "cannot be nil")}
 	}
 
-	if mirror.Percent != nil && mirror.Fraction != nil {
-		return field.ErrorList{field.Invalid(mirrorPath, mirror, "cannot set both percent and fraction")}
+	if mirrorFilter.Percent != nil && mirrorFilter.Fraction != nil {
+		return field.ErrorList{field.Invalid(mirrorPath, mirrorFilter, "cannot set both percent and fraction")}
 	}
 
-	if mirror.Fraction != nil && mirror.Fraction.Denominator != nil {
-		if *mirror.Fraction.Denominator <= 0 {
+	if mirrorFilter.Fraction != nil && mirrorFilter.Fraction.Denominator != nil {
+		if *mirrorFilter.Fraction.Denominator <= 0 {
 			return field.ErrorList{
 				field.Invalid(
 					mirrorPath.Child("fraction", "denominator"),
-					mirror.Fraction.Denominator,
+					mirrorFilter.Fraction.Denominator,
 					"must be greater than 0",
 				),
 			}
 		}
-		if mirror.Fraction.Numerator < 0 {
+		if mirrorFilter.Fraction.Numerator < 0 {
 			return field.ErrorList{
 				field.Invalid(
 					mirrorPath.Child("fraction", "numerator"),
-					mirror.Fraction.Numerator,
+					mirrorFilter.Fraction.Numerator,
 					"must be greater than or equal to 0",
 				),
 			}
 		}
-		if mirror.Fraction.Numerator > *mirror.Fraction.Denominator {
+		if mirrorFilter.Fraction.Numerator > *mirrorFilter.Fraction.Denominator {
 			return field.ErrorList{
 				field.Invalid(
 					mirrorPath.Child("fraction", "numerator"),
-					mirror.Fraction.Numerator,
+					mirrorFilter.Fraction.Numerator,
 					"must be less than or equal to denominator",
 				),
 			}
 		}
 	}
 
-	return nil
+	return validateMirrorBackendRef(validator, mirrorFilter.BackendRef, mirrorPath, ruleID)
+}
+
+// validateMirrorBackendRef validates the parts of a mirror backendRef that are used in the name and location
+// path of the internal mirror route. An invalid backendRef makes the rule invalid, so no internal route is
+// built for it.
+func validateMirrorBackendRef(
+	validator validation.HTTPFieldsValidator,
+	backendRef v1.BackendObjectReference,
+	mirrorPath *field.Path,
+	ruleID routeRuleID,
+) field.ErrorList {
+	var allErrs field.ErrorList
+
+	backendRefPath := mirrorPath.Child("backendRef")
+
+	// A mirrored Service is addressed by name, and Gateway API also allows a fully qualified name for
+	// imported services, so a DNS subdomain is the loosest name that can still be a real object.
+	if msgs := k8svalidation.IsDNS1123Subdomain(string(backendRef.Name)); len(msgs) > 0 {
+		allErrs = append(
+			allErrs,
+			field.Invalid(backendRefPath.Child("name"), backendRef.Name, strings.Join(msgs, "; ")),
+		)
+	}
+
+	// Namespaces are DNS labels, which are DNS subdomains restricted to a single dot-separated label.
+	if backendRef.Namespace != nil {
+		if msgs := k8svalidation.IsDNS1123Label(string(*backendRef.Namespace)); len(msgs) > 0 {
+			allErrs = append(
+				allErrs,
+				field.Invalid(backendRefPath.Child("namespace"), *backendRef.Namespace, strings.Join(msgs, "; ")),
+			)
+		}
+	}
+
+	if len(allErrs) > 0 {
+		return allErrs
+	}
+
+	// The path is built from the values above, along with the namespace and name of the Route, which
+	// Kubernetes has already validated, and the index of the rule.
+	mirrorLocPath := *mirror.PathWithBackendRef(ruleID.ruleIdx, backendRef, ruleID.routeNsName)
+
+	// With the checks above, the path can only contain DNS characters, so this cannot fail today. It is
+	// kept because it checks the exact string written into the config, and so still holds if the way the
+	// path is built ever changes.
+	if err := validator.ValidatePathInMatch(mirrorLocPath); err != nil {
+		allErrs = append(
+			allErrs,
+			field.Invalid(
+				backendRefPath.Child("name"),
+				backendRef.Name,
+				fmt.Sprintf("cannot be used in the mirrored location %q: %s", mirrorLocPath, err.Error()),
+			),
+		)
+	}
+
+	return allErrs
 }
 
 func validateFilterHeaderModifier(
