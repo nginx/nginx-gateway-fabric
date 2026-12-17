@@ -229,7 +229,7 @@ var _ = Describe("Tracing", FlakeAttempts(2), Ordered, Label("functional", "trac
 })
 
 func verifyGatewayClassResolvedRefs() error {
-	GinkgoWriter.Println("Verifying GatewayClass ResolvedRefs condition is True\n")
+	GinkgoWriter.Println("Verifying GatewayClass ResolvedRefs condition is True")
 	ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.GetTimeout)
 	defer cancel()
 
@@ -247,7 +247,7 @@ func verifyGatewayClassResolvedRefs() error {
 			metav1.ConditionTrue,
 		)
 		if cond.Type == string(conditions.GatewayClassResolvedRefs) && cond.Status == metav1.ConditionTrue {
-			GinkgoWriter.Println("Success: GatewayClass ResolvedRefs condition is True\n")
+			GinkgoWriter.Println("Success: GatewayClass ResolvedRefs condition is True")
 			return nil
 		}
 	}
