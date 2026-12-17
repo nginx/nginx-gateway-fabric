@@ -1688,6 +1688,7 @@ type hostPathRules struct {
 	rulesPerHost     map[string]map[pathAndType]PathRule
 	listenersForHost map[string]*graph.Listener
 	httpsListeners   []*graph.Listener
+	listeners        []*graph.Listener
 	port             int32
 	listenersExist   bool
 }
@@ -1709,6 +1710,7 @@ func (hpr *hostPathRules) upsertListener(
 ) {
 	hpr.listenersExist = true
 	hpr.port = l.Source.Port
+	hpr.listeners = append(hpr.listeners, l)
 
 	if l.Source.Protocol == v1.HTTPSProtocolType {
 		hpr.httpsListeners = append(hpr.httpsListeners, l)
@@ -1834,6 +1836,33 @@ func (hpr *hostPathRules) ensureHostEntries(hostnames []string, listener *graph.
 	}
 }
 
+// ensureHostsUnderFilteredListeners gives each listener whose hostname falls under a filtered listener on the
+// same port its own server, even without routes, so its requests do not run the filtered listener's filters.
+func (hpr *hostPathRules) ensureHostsUnderFilteredListeners() {
+	for _, filtered := range hpr.listeners {
+		if len(filtered.PreRoutingFilters) == 0 {
+			continue
+		}
+
+		filteredHostname := getListenerHostname(filtered.Source.Hostname)
+		for _, l := range hpr.listeners {
+			if hostname := getListenerHostname(l.Source.Hostname); hostnameUnderListener(hostname, filteredHostname) {
+				hpr.ensureHostEntries([]string{hostname}, l)
+			}
+		}
+	}
+}
+
+// hostnameUnderListener reports whether hostname is narrower than, and matched by, the listener hostname.
+func hostnameUnderListener(hostname, listenerHostname string) bool {
+	if hostname == wildcardHostname || hostname == listenerHostname {
+		return false
+	}
+
+	return listenerHostname == wildcardHostname ||
+		(strings.HasPrefix(listenerHostname, "*.") && strings.HasSuffix(hostname, listenerHostname[1:]))
+}
+
 // upsertRuleMatches applies all matches from a single route rule across the accepted hostnames for
 // the listener, delegating the actual host/path entry update to upsertMatchRule.
 func (hpr *hostPathRules) upsertRuleMatches(
@@ -1922,6 +1951,8 @@ func (hpr *hostPathRules) upsertMatchRule(
 }
 
 func (hpr *hostPathRules) buildServers(extAuthCertBundleIDs map[CertBundleID]struct{}) []VirtualServer {
+	hpr.ensureHostsUnderFilteredListeners()
+
 	servers := make([]VirtualServer, 0, len(hpr.rulesPerHost)+len(hpr.httpsListeners))
 
 	for h, rules := range hpr.rulesPerHost {

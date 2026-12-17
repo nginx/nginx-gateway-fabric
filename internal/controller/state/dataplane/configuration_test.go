@@ -15026,6 +15026,8 @@ func TestBuildServersPreRoutingMostSpecificListener(t *testing.T) {
 
 	wildcard := newListener("wildcard", "*.example.com", true)
 	exact := newListener("exact", "api.example.com", false)
+	empty := newListener("empty", "public.example.com", false)
+	otherDomain := newListener("other-domain", "public.other.com", false)
 
 	addRoute(wildcard, "wildcard-route", "api.example.com")
 	addRoute(exact, "exact-route", "api.example.com")
@@ -15039,6 +15041,8 @@ func TestBuildServersPreRoutingMostSpecificListener(t *testing.T) {
 	hpr := newHostPathRules()
 	hpr.upsertListener(wildcard, gw, nil, nil, map[CertBundleID]struct{}{})
 	hpr.upsertListener(exact, gw, nil, nil, map[CertBundleID]struct{}{})
+	hpr.upsertListener(empty, gw, nil, nil, map[CertBundleID]struct{}{})
+	hpr.upsertListener(otherDomain, gw, nil, nil, map[CertBundleID]struct{}{})
 
 	servers := hpr.buildServers(map[CertBundleID]struct{}{})
 
@@ -15049,6 +15053,15 @@ func TestBuildServersPreRoutingMostSpecificListener(t *testing.T) {
 
 	// The exact listener owns its hostname, so the wildcard listener's filters do not apply to it.
 	g.Expect(byHost["api.example.com"].PreRouting).To(BeNil())
+
+	// A listener without routes under the filtered wildcard still gets its own server, so its requests
+	// do not run the wildcard listener's filters.
+	g.Expect(byHost).To(HaveKey("public.example.com"))
+	g.Expect(byHost["public.example.com"].PreRouting).To(BeNil())
+	g.Expect(byHost["public.example.com"].PathRules).To(BeEmpty())
+
+	// A listener outside the filtered wildcard is unaffected.
+	g.Expect(byHost).NotTo(HaveKey("public.other.com"))
 
 	// The wildcard listener still owns its own hostname and runs its filters there.
 	g.Expect(byHost["*.example.com"].PreRouting).NotTo(BeNil())

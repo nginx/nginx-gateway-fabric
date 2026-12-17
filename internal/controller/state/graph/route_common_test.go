@@ -5938,6 +5938,39 @@ func TestIsolateL7Listeners(t *testing.T) {
 		},
 	}
 
+	nestedWildcardRoute := createHTTPRouteWithSectionNameAndPort(
+		"hr-nested",
+		[]parentRef{
+			{
+				parentRefNsName: client.ObjectKeyFromObject(gw),
+				sectionName:     helpers.GetPointer[gatewayv1.SectionName]("wildcard"),
+			},
+		},
+		"test",
+		"*.team.secure.example.com", "web.example.com",
+	)
+	nestedWildcardAttachment := func(hostnames []string, port gatewayv1.PortNumber) []ListenerAttachmentStatus {
+		return []ListenerAttachmentStatus{
+			{
+				Key:               CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard"),
+				Port:              port,
+				AcceptedHostnames: hostnames,
+			},
+		}
+	}
+	nestedWildcardListenerMap := map[string]hostPort{
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard"): {
+			hostname:        "*.example.com",
+			port:            80,
+			parentRefNsName: client.ObjectKeyFromObject(gw),
+		},
+		CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "secure"): {
+			hostname:        "*.secure.example.com",
+			port:            80,
+			parentRefNsName: client.ObjectKeyFromObject(gw),
+		},
+	}
+
 	tests := []struct {
 		expectedResult map[string][]ParentRef
 		listenersMap   map[string]hostPort
@@ -5949,6 +5982,67 @@ func TestIsolateL7Listeners(t *testing.T) {
 			routes:         routesHostnameIntersection,
 			listenersMap:   listenerMapHostnameIntersection,
 			expectedResult: expectedResultHostnameIntersection,
+		},
+		{
+			name: "remove nested wildcard hostname covered by a more specific wildcard listener",
+			routes: []*L7Route{
+				createL7RoutewithAcceptedHostnames(
+					nestedWildcardRoute,
+					nestedWildcardAttachment([]string{"*.team.secure.example.com", "web.example.com"}, 80),
+					[]gatewayv1.Hostname{"*.team.secure.example.com", "web.example.com"},
+					helpers.GetPointer[gatewayv1.SectionName]("wildcard"),
+				),
+			},
+			listenersMap: nestedWildcardListenerMap,
+			expectedResult: map[string][]ParentRef{
+				"hr-nested": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: nestedWildcardAttachment([]string{"web.example.com"}, 80),
+							Attached:  true,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "no isolation for nested wildcard hostname when the more specific wildcard listener is on another port",
+			routes: []*L7Route{
+				createL7RoutewithAcceptedHostnames(
+					nestedWildcardRoute,
+					nestedWildcardAttachment([]string{"*.team.secure.example.com", "web.example.com"}, 80),
+					[]gatewayv1.Hostname{"*.team.secure.example.com", "web.example.com"},
+					helpers.GetPointer[gatewayv1.SectionName]("wildcard"),
+				),
+			},
+			listenersMap: map[string]hostPort{
+				CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "wildcard"): {
+					hostname:        "*.example.com",
+					port:            80,
+					parentRefNsName: client.ObjectKeyFromObject(gw),
+				},
+				CreateParentRefListenerKey(client.ObjectKeyFromObject(gw), "secure"): {
+					hostname:        "*.secure.example.com",
+					port:            8080,
+					parentRefNsName: client.ObjectKeyFromObject(gw),
+				},
+			},
+			expectedResult: map[string][]ParentRef{
+				"hr-nested": {
+					{
+						NamespacedName: client.ObjectKeyFromObject(gw),
+						Idx:            0,
+						SectionName:    helpers.GetPointer[gatewayv1.SectionName]("wildcard"),
+						Attachment: &ParentRefAttachmentStatus{
+							Listeners: nestedWildcardAttachment([]string{"*.team.secure.example.com", "web.example.com"}, 80),
+							Attached:  true,
+						},
+					},
+				},
+			},
 		},
 		{
 			name: "no isolation for listeners with same hostname, different ports",
@@ -6572,6 +6666,36 @@ func TestIsolateL7Listeners(t *testing.T) {
 				result[route.Source.GetName()] = route.ParentRefs
 			}
 			g.Expect(helpers.Diff(result, test.expectedResult)).To(BeEmpty())
+		})
+	}
+}
+
+func TestHostnameCoveredBy(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		hostname  string
+		candidate string
+		expected  bool
+	}{
+		{name: "equal hostnames", hostname: "foo.example.com", candidate: "foo.example.com", expected: true},
+		{name: "equal wildcards", hostname: "*.example.com", candidate: "*.example.com", expected: true},
+		{name: "exact under wildcard", hostname: "foo.example.com", candidate: "*.example.com", expected: true},
+		{name: "nested wildcard under wildcard", hostname: "*.team.example.com", candidate: "*.example.com", expected: true},
+		{name: "exact under nested wildcard", hostname: "a.team.example.com", candidate: "*.example.com", expected: true},
+		{name: "broader wildcard is not covered", hostname: "*.example.com", candidate: "*.secure.example.com"},
+		{name: "wildcard not covered by exact", hostname: "*.example.com", candidate: "foo.example.com"},
+		{name: "different exact hostnames", hostname: "foo.example.com", candidate: "bar.example.com"},
+		{name: "suffix must follow a dot", hostname: "*.xsecure.example.com", candidate: "*.secure.example.com"},
+		{name: "other domain", hostname: "foo.other.com", candidate: "*.example.com"},
+		{name: "catch-all marker is not covered", hostname: wildcardHostname, candidate: "*.example.com"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(hostnameCoveredBy(tt.hostname, tt.candidate)).To(Equal(tt.expected))
 		})
 	}
 }

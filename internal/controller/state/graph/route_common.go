@@ -703,8 +703,6 @@ func isolateL4RouteListeners(routes []*L4Route, listenerHostPortMap map[string]h
 // isolateHostnamesForParentRefs enforces listener isolation: when listeners on a Gateway share a port,
 // a hostname belongs to the most specific listener that matches it. Any accepted hostname that belongs to
 // another listener is removed from the listener the route is attached to.
-// For example, with listeners "*.example.com" and "foo.example.com" on the same port, a route attached to
-// "*.example.com" loses "foo.example.com".
 func isolateHostnamesForParentRefs(parentRefs []ParentRef, listeners map[string]hostPort) {
 	for _, ref := range parentRefs {
 		// A nil sectionName here means a port-only parentRef, which is not isolated.
@@ -771,16 +769,12 @@ func listenersInSameGateway(ref ParentRef, hp hostPort) bool {
 	return ref.NamespacedName == hp.parentRefNsName
 }
 
-// hostnameCoveredBy reports whether an accepted hostname is fully covered by the candidate listener hostname.
+// hostnameCoveredBy reports whether every host matched by hostname is also matched by the candidate listener hostname.
 func hostnameCoveredBy(hostname, candidate string) bool {
 	if hostname == candidate {
 		return true
 	}
-	// A wildcard hostname also matches hosts the candidate does not (e.g. "*.example.com" vs "foo.example.com").
-	if strings.HasPrefix(hostname, "*.") {
-		return false
-	}
-	return match(candidate, hostname)
+	return strings.HasPrefix(candidate, "*.") && strings.HasSuffix(hostname, candidate[1:])
 }
 
 func validateParentRef(
