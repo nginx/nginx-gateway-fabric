@@ -28,7 +28,7 @@ GO_LINKER_FLAGS = $(GO_LINKER_FLAGS_OPTIMIZATIONS) $(GO_LINKER_FlAGS_VARS)
 
 # tools versions
 # renovate: datasource=github-tags depName=golangci/golangci-lint
-GOLANGCI_LINT_VERSION = v2.15.0
+GOLANGCI_LINT_VERSION = v2.16.0
 # renovate: datasource=github-tags depName=gardener/gardener
 LOGCHECK_VERSION = v1.156.0
 # renovate: datasource=docker depName=kindest/node

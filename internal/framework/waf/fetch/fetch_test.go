@@ -181,7 +181,7 @@ func newNIMBundleServer(
 			})
 		}
 
-		json.NewEncoder(w).Encode(map[string]any{"items": respItems}) //nolint:errcheck
+		json.NewEncoder(w).Encode(map[string]any{"items": respItems}) //nolint:errcheck,errchkjson
 	}))
 }
 
@@ -667,7 +667,7 @@ func TestN1CFetchExpectedChecksumEnforced(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch r.URL.Path {
 			case "/api/nginx/one/namespaces/my-ns/app-protect/policies":
-				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 					"total": 1,
 					"items": []map[string]any{{
 						"name":      "my-policy",
@@ -682,7 +682,7 @@ func TestN1CFetchExpectedChecksumEnforced(t *testing.T) {
 					w.Write([]byte("corrupted-bundle-content")) //nolint:errcheck
 				} else {
 					// Return the hash of the original (non-corrupt) bundle.
-					json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+					json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 						"status": "succeeded",
 						"hash":   bundleHash,
 					})
@@ -908,7 +908,7 @@ func TestN1CFetchLatestVersion(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/nginx/one/namespaces/my-ns/app-protect/policies":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"total": 1,
 				"items": []map[string]any{{
 					"name":      "my-policy",
@@ -962,7 +962,7 @@ func TestN1CFetchPinnedVersion(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/nginx/one/namespaces/my-ns/app-protect/policies":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"total": 1,
 				"items": []map[string]any{{
 					"name":      "my-policy",
@@ -1009,7 +1009,7 @@ func TestN1CFetchPolicyNotFound(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"total": 0, "items": []any{}}) //nolint:errcheck
+		json.NewEncoder(w).Encode(map[string]any{"total": 0, "items": []any{}}) //nolint:errcheck,errchkjson
 	}))
 	defer srv.Close()
 
@@ -1038,7 +1038,7 @@ func TestN1CFetchVersionNotFound(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/app-protect/policies"):
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"total": 1,
 				"items": []map[string]any{{
 					"name":      "my-policy",
@@ -1082,7 +1082,7 @@ func TestN1CFetchByObjectIDLatestVersion(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/nginx/one/namespaces/my-ns/app-protect/policies/" + polObjID + "/versions":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"total": 2,
 				"items": []map[string]any{
 					{"object_id": "pv_OlderVersion", "latest": false},
@@ -1202,7 +1202,7 @@ func TestN1CFetchCompilePending(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/api/nginx/one/namespaces/my-ns/app-protect/policies":
-					json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+					json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 						"total": 1,
 						"items": []map[string]any{{
 							"name":      "my-policy",
@@ -1219,11 +1219,11 @@ func TestN1CFetchCompilePending(t *testing.T) {
 						// Return the pending status code on the first call, 200 succeeded on subsequent calls.
 						if callCount.Add(1) == 1 {
 							w.WriteHeader(tc.pendingStatus)
-							json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+							json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 								"status": "pending",
 							})
 						} else {
-							json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+							json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 								"status": "succeeded",
 								"hash":   bundleHash,
 							})
@@ -1264,7 +1264,7 @@ func TestN1CFetchCompileFailed(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/nginx/one/namespaces/my-ns/app-protect/policies":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"total": 1,
 				"items": []map[string]any{{
 					"name":      "my-policy",
@@ -1274,7 +1274,7 @@ func TestN1CFetchCompileFailed(t *testing.T) {
 			})
 		case "/api/nginx/one/namespaces/my-ns/app-protect/policies/" + polObjID +
 			"/versions/" + polVersionID + "/compile":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"status": "failed",
 			})
 		default:
@@ -1342,13 +1342,13 @@ func TestN1CFetchPolicyByNamePagination(t *testing.T) {
 						"latest":    map[string]any{"object_id": fmt.Sprintf("pv_other%d", i+1)},
 					}
 				}
-				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 					"total": 101,
 					"items": items,
 				})
 			case "101":
 				// Second page: return the target policy
-				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 					"total": 101,
 					"items": []map[string]any{
 						{"name": policyName, "object_id": polObjID, "latest": map[string]any{"object_id": polVersionID}},
@@ -1356,7 +1356,7 @@ func TestN1CFetchPolicyByNamePagination(t *testing.T) {
 				})
 			default:
 				// Empty page or unexpected offset
-				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 					"total": 101,
 					"items": []map[string]any{},
 				})
@@ -1532,9 +1532,9 @@ func TestHTTPFetcherFetchLogProfileBundleNIM(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.EscapedPath() {
 		case fetch.NIMCompilerVersionEndpoint:
-			json.NewEncoder(w).Encode(map[string]any{"version": compilerVersion}) //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{"version": compilerVersion}) //nolint:errcheck,errchkjson
 		case "/api/platform/v1/security/logprofiles/" + escapedProfileName + "/" + escapedCompilerVersion + "/bundle":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"compiledBundle": encoded,
 				"metaData":       map[string]any{},
 			})
@@ -1634,13 +1634,13 @@ func TestHTTPFetcherFetchLogProfileBundleN1CByName(t *testing.T) {
 						"object_id": fmt.Sprintf("lp_other%d", i+1),
 					}
 				}
-				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 					"total": 101,
 					"items": items,
 				})
 			case "101":
 				// Second page: return the target profile
-				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 					"total": 101,
 					"items": []map[string]any{
 						{"name": profileName, "object_id": lpObjID},
@@ -1648,7 +1648,7 @@ func TestHTTPFetcherFetchLogProfileBundleN1CByName(t *testing.T) {
 				})
 			default:
 				// Empty page or unexpected offset
-				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 					"total": 101,
 					"items": []map[string]any{},
 				})
@@ -1861,10 +1861,10 @@ func TestFetchPolicyBundleChecksumNIM(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case fetch.NIMCompilerVersionEndpoint:
-			json.NewEncoder(w).Encode(map[string]any{"version": "4.6.0"}) //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{"version": "4.6.0"}) //nolint:errcheck,errchkjson
 		case fetch.NIMBundlesEndpoint:
 			includeBundleContent = r.URL.Query().Get("includeBundleContent")
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"items": []map[string]any{{
 					"metadata": map[string]any{
 						"hash":                 bundleHash,
@@ -1904,7 +1904,7 @@ func TestFetchPolicyBundleChecksumNIMMultipleItems(t *testing.T) {
 			http.NotFound(w, r)
 		case fetch.NIMBundlesEndpoint:
 			// Items deliberately NOT in chronological order to verify timestamp-based selection.
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"items": []map[string]any{
 					{
 						"metadata": map[string]any{
@@ -1951,9 +1951,9 @@ func TestFetchLogProfileBundleChecksumNIM(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.EscapedPath() {
 		case fetch.NIMCompilerVersionEndpoint:
-			json.NewEncoder(w).Encode(map[string]any{"version": compilerVersion}) //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{"version": compilerVersion}) //nolint:errcheck,errchkjson
 		case "/api/platform/v1/security/logprofiles/" + escapedProfileName + "/" + escapedCompilerVersion + "/bundle":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"compiledBundle": encoded,
 				"metaData":       map[string]any{},
 			})
@@ -2069,7 +2069,7 @@ func TestFetchPolicyBundleChecksumN1C(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/nginx/one/namespaces/my-ns/app-protect/policies":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"total": 1,
 				"items": []map[string]any{{
 					"name":      "my-policy",
@@ -2083,7 +2083,7 @@ func TestFetchPolicyBundleChecksumN1C(t *testing.T) {
 				downloadCalled = true
 				w.Write(bundleContent) //nolint:errcheck
 			} else {
-				json.NewEncoder(w).Encode(map[string]string{"status": "succeeded", "hash": bundleHash}) //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]string{"status": "succeeded", "hash": bundleHash}) //nolint:errcheck,errchkjson
 			}
 		default:
 			http.NotFound(w, r)
@@ -2117,7 +2117,7 @@ func TestFetchLogProfileBundleChecksumN1C(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/nginx/one/namespaces/my-ns/app-protect/log-profiles":
-			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck,errchkjson
 				"total": 1,
 				"items": []map[string]any{{"name": "default", "object_id": lpObjID}},
 			})
@@ -2126,7 +2126,7 @@ func TestFetchLogProfileBundleChecksumN1C(t *testing.T) {
 				downloadCalled = true
 				w.Write(bundleContent) //nolint:errcheck
 			} else {
-				json.NewEncoder(w).Encode(map[string]string{"status": "succeeded", "hash": bundleHash}) //nolint:errcheck
+				json.NewEncoder(w).Encode(map[string]string{"status": "succeeded", "hash": bundleHash}) //nolint:errcheck,errchkjson
 			}
 		default:
 			http.NotFound(w, r)
