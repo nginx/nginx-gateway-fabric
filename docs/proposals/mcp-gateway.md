@@ -255,7 +255,7 @@ type MCPRouteBackendRef struct {
 	// Defaults to "/".
 	// +optional
 	// +kubebuilder:validation:MaxLength=1024
-	// +kubebuilder:validation:Pattern=`^(/([A-Za-z0-9\-._~!&'()*+,/:@=]|%[0-9A-Fa-f]{2})*)$`
+	// +kubebuilder:validation:Pattern=`^(/[A-Za-z0-9\-._~!&'()*+,/:@=]*)$`
 	Path *string `json:"path,omitempty"`
 
 	// Credentials is a credential injected into requests to this member

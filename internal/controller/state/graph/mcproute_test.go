@@ -388,6 +388,17 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedMCP:     &MCPRuleSettings{Path: `/bad"path`},
 			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
 		},
+		{
+			name: "member path with a percent-encoded character is invalid",
+			rules: []ngfAPI.MCPRouteRule{
+				{Name: "rule", BackendRefs: []ngfAPI.MCPRouteBackendRef{withPath("/my%20tool")}},
+			},
+			expectedValid:   false,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: "/my%20tool"},
+			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
 	}
 
 	for _, test := range tests {

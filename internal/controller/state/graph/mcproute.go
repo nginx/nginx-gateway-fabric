@@ -24,7 +24,7 @@ const (
 
 // mcpMemberPathRegexp mirrors the CRD pattern of a member path. The path is written to an NGINX rewrite directive,
 // and the shared path validator accepts characters (such as quotes and backslashes) that would break it.
-var mcpMemberPathRegexp = regexp.MustCompile(`^(/([A-Za-z0-9\-._~!&'()*+,/:@=]|%[0-9A-Fa-f]{2})*)$`)
+var mcpMemberPathRegexp = regexp.MustCompile(`^(/[A-Za-z0-9\-._~!&'()*+,/:@=]*)$`)
 
 // MCPRuleSettings holds the MCPRoute-specific settings of a RouteRule.
 // Single member support: the settings belong to the first backendRef of the rule.
