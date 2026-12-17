@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -547,11 +548,47 @@ var _ = Describe("ChangeProcessor", func() {
 				refSvc, refGRPCSvc, refTLSSvc                              types.NamespacedName
 			)
 
+			// addMCPRouteKind adds MCPRoute to the supported kinds of every listener that supports HTTPRoute,
+			// since HTTP and HTTPS listeners accept MCPRoutes in addition to HTTPRoutes and GRPCRoutes.
+			addMCPRouteKind := func(listeners []*graph.Listener) {
+				for _, l := range listeners {
+					hasHTTPRoute := slices.ContainsFunc(l.SupportedKinds, func(k v1.RouteGroupKind) bool {
+						return k.Kind == kinds.HTTPRoute
+					})
+					hasMCPRoute := slices.ContainsFunc(l.SupportedKinds, func(k v1.RouteGroupKind) bool {
+						return k.Kind == kinds.MCPRoute
+					})
+
+					if hasHTTPRoute && !hasMCPRoute {
+						l.SupportedKinds = append(l.SupportedKinds, v1.RouteGroupKind{
+							Kind:  kinds.MCPRoute,
+							Group: helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName),
+						})
+					}
+				}
+			}
+
+			addMCPRouteKindToGraph := func(gr *graph.Graph) {
+				for _, gw := range gr.Gateways {
+					addMCPRouteKind(gw.Listeners)
+
+					for _, ls := range gw.AttachedListenerSets {
+						addMCPRouteKind(ls.Listeners)
+					}
+				}
+
+				for _, ls := range gr.ListenerSets {
+					addMCPRouteKind(ls.Listeners)
+				}
+			}
+
 			processAndValidateGraph := func(expGraph *graph.Graph, batch ...events.EventBatch) {
 				var processBatch events.EventBatch
 				if len(batch) > 0 {
 					processBatch = batch[0]
 				}
+
+				addMCPRouteKindToGraph(expGraph)
 
 				graphCfg := processor.Process(context.Background(), logr.Discard(), processBatch)
 
@@ -1875,6 +1912,8 @@ var _ = Describe("ChangeProcessor", func() {
 					)
 					expGraph.GatewayClass.BestEffort = true
 
+					addMCPRouteKindToGraph(expGraph)
+
 					graphCfg := processor.Process(context.Background(), logr.Discard(), upsertEventBatch(gatewayAPICRDSameVersion))
 					Expect(graphCfg).To(BeNil())
 					Expect(helpers.Diff(expGraph, processor.GetLatestGraph())).To(BeEmpty())
@@ -1996,6 +2035,8 @@ var _ = Describe("ChangeProcessor", func() {
 						CertBundle: diffNsTLSCert,
 					}
 
+					addMCPRouteKindToGraph(expGraph)
+
 					graphCfg := processor.Process(context.Background(), logr.Discard(), nil)
 					Expect(graphCfg).To(BeNil())
 					Expect(helpers.Diff(expGraph, processor.GetLatestGraph())).To(BeEmpty())
@@ -2007,6 +2048,8 @@ var _ = Describe("ChangeProcessor", func() {
 						Source:     diffNsTLSSecret,
 						CertBundle: diffNsTLSCert,
 					}
+
+					addMCPRouteKindToGraph(expGraph)
 
 					graphCfg := processor.Process(context.Background(), logr.Discard(), upsertEventBatch(sameNsTLSSecret))
 					Expect(graphCfg).To(BeNil())

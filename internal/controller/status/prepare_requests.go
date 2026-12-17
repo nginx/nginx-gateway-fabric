@@ -2,6 +2,7 @@ package status
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
+	ngftypes "github.com/nginx/nginx-gateway-fabric/v2/internal/framework/types"
 )
 
 // unusableGatewayIPAddress 198.51.100.0 is a publicly reserved IP address specifically for documentation.
@@ -29,6 +31,7 @@ const unusableGatewayIPAddress = "198.51.100.0"
 type HandledStatusResources struct {
 	HTTPRoutes         map[types.NamespacedName]struct{}
 	GRPCRoutes         map[types.NamespacedName]struct{}
+	MCPRoutes          map[types.NamespacedName]struct{}
 	TLSRoutes          map[types.NamespacedName]struct{}
 	TCPRoutes          map[types.NamespacedName]struct{}
 	UDPRoutes          map[types.NamespacedName]struct{}
@@ -46,6 +49,7 @@ func EmptyHandledStatusResources() HandledStatusResources {
 	return HandledStatusResources{
 		HTTPRoutes:            make(map[types.NamespacedName]struct{}),
 		GRPCRoutes:            make(map[types.NamespacedName]struct{}),
+		MCPRoutes:             make(map[types.NamespacedName]struct{}),
 		TLSRoutes:             make(map[types.NamespacedName]struct{}),
 		TCPRoutes:             make(map[types.NamespacedName]struct{}),
 		UDPRoutes:             make(map[types.NamespacedName]struct{}),
@@ -87,48 +91,59 @@ func collectHandledRoutes(
 	handledResources *HandledStatusResources,
 	droppedResources *HandledStatusResources,
 ) {
-	for nsname := range previousResources.HTTPRoutes {
-		droppedResources.HTTPRoutes[nsname] = struct{}{}
-	}
-
-	for nsname := range previousResources.GRPCRoutes {
-		droppedResources.GRPCRoutes[nsname] = struct{}{}
-	}
+	maps.Copy(droppedResources.HTTPRoutes, previousResources.HTTPRoutes)
+	maps.Copy(droppedResources.GRPCRoutes, previousResources.GRPCRoutes)
+	maps.Copy(droppedResources.MCPRoutes, previousResources.MCPRoutes)
 
 	for routeKey := range gr.Routes {
+		nsname := routeKey.NamespacedName
+
 		switch routeKey.RouteType {
 		case graph.RouteTypeHTTP:
-			handledResources.HTTPRoutes[routeKey.NamespacedName] = struct{}{}
-			delete(droppedResources.HTTPRoutes, routeKey.NamespacedName)
+			markHandled(handledResources.HTTPRoutes, droppedResources.HTTPRoutes, nsname)
 		case graph.RouteTypeGRPC:
-			handledResources.GRPCRoutes[routeKey.NamespacedName] = struct{}{}
-			delete(droppedResources.GRPCRoutes, routeKey.NamespacedName)
+			markHandled(handledResources.GRPCRoutes, droppedResources.GRPCRoutes, nsname)
+		case graph.RouteTypeMCP:
+			markHandled(handledResources.MCPRoutes, droppedResources.MCPRoutes, nsname)
 		}
 	}
 
-	for nsname := range previousResources.TLSRoutes {
-		droppedResources.TLSRoutes[nsname] = struct{}{}
-	}
-
-	for nsname := range previousResources.TCPRoutes {
-		droppedResources.TCPRoutes[nsname] = struct{}{}
-	}
-
-	for nsname := range previousResources.UDPRoutes {
-		droppedResources.UDPRoutes[nsname] = struct{}{}
-	}
+	maps.Copy(droppedResources.TLSRoutes, previousResources.TLSRoutes)
+	maps.Copy(droppedResources.TCPRoutes, previousResources.TCPRoutes)
+	maps.Copy(droppedResources.UDPRoutes, previousResources.UDPRoutes)
 
 	for routeKey := range gr.L4Routes {
+		nsname := routeKey.NamespacedName
+
 		switch routeKey.RouteType {
 		case kinds.TLSRoute:
-			handledResources.TLSRoutes[routeKey.NamespacedName] = struct{}{}
-			delete(droppedResources.TLSRoutes, routeKey.NamespacedName)
+			markHandled(handledResources.TLSRoutes, droppedResources.TLSRoutes, nsname)
 		case kinds.TCPRoute:
-			handledResources.TCPRoutes[routeKey.NamespacedName] = struct{}{}
-			delete(droppedResources.TCPRoutes, routeKey.NamespacedName)
+			markHandled(handledResources.TCPRoutes, droppedResources.TCPRoutes, nsname)
 		case kinds.UDPRoute:
-			handledResources.UDPRoutes[routeKey.NamespacedName] = struct{}{}
-			delete(droppedResources.UDPRoutes, routeKey.NamespacedName)
+			markHandled(handledResources.UDPRoutes, droppedResources.UDPRoutes, nsname)
+		}
+	}
+}
+
+// markHandled records that the resource is handled, so it is no longer dropped.
+func markHandled[K comparable](handled, dropped map[K]struct{}, key K) {
+	handled[key] = struct{}{}
+	delete(dropped, key)
+}
+
+// collectHandledResources seeds dropped from the previous snapshot, then removes the resources that are still
+// present in current and handled, while recording them as handled.
+func collectHandledResources[K comparable, V any](
+	previous, handled, dropped map[K]struct{},
+	current map[K]V,
+	isHandled func(V) bool,
+) {
+	maps.Copy(dropped, previous)
+
+	for key, resource := range current {
+		if isHandled(resource) {
+			markHandled(handled, dropped, key)
 		}
 	}
 }
@@ -139,16 +154,13 @@ func collectHandledBackendTLSPolicies(
 	handledResources *HandledStatusResources,
 	droppedResources *HandledStatusResources,
 ) {
-	for nsname := range previousResources.BackendTLSPolicies {
-		droppedResources.BackendTLSPolicies[nsname] = struct{}{}
-	}
-
-	for nsname, pol := range gr.BackendTLSPolicies {
-		if pol != nil && pol.IsReferenced && !pol.Ignored {
-			handledResources.BackendTLSPolicies[nsname] = struct{}{}
-			delete(droppedResources.BackendTLSPolicies, nsname)
-		}
-	}
+	collectHandledResources(
+		previousResources.BackendTLSPolicies,
+		handledResources.BackendTLSPolicies,
+		droppedResources.BackendTLSPolicies,
+		gr.BackendTLSPolicies,
+		func(pol *graph.BackendTLSPolicy) bool { return pol != nil && pol.IsReferenced && !pol.Ignored },
+	)
 }
 
 func collectHandledNGFPolicies(
@@ -157,9 +169,7 @@ func collectHandledNGFPolicies(
 	handledResources *HandledStatusResources,
 	droppedResources *HandledStatusResources,
 ) {
-	for key, pol := range previousResources.NGFPolicies {
-		droppedResources.NGFPolicies[key] = pol
-	}
+	maps.Copy(droppedResources.NGFPolicies, previousResources.NGFPolicies)
 
 	for key, pol := range gr.NGFPolicies {
 		if pol == nil || pol.Source == nil || len(pol.Ancestors) == 0 {
@@ -176,38 +186,29 @@ func collectHandledFiltersAndLoadBalancers(
 	handledResources *HandledStatusResources,
 	droppedResources *HandledStatusResources,
 ) {
-	for nsname := range previousResources.SnippetsFilters {
-		droppedResources.SnippetsFilters[nsname] = struct{}{}
-	}
+	collectHandledResources(
+		previousResources.SnippetsFilters,
+		handledResources.SnippetsFilters,
+		droppedResources.SnippetsFilters,
+		gr.SnippetsFilters,
+		func(filter *graph.SnippetsFilter) bool { return filter != nil && filter.Source != nil },
+	)
 
-	for nsname, filter := range gr.SnippetsFilters {
-		if filter != nil && filter.Source != nil {
-			handledResources.SnippetsFilters[nsname] = struct{}{}
-			delete(droppedResources.SnippetsFilters, nsname)
-		}
-	}
+	collectHandledResources(
+		previousResources.AuthenticationFilters,
+		handledResources.AuthenticationFilters,
+		droppedResources.AuthenticationFilters,
+		gr.AuthenticationFilters,
+		func(filter *graph.AuthenticationFilter) bool { return filter != nil && filter.Source != nil },
+	)
 
-	for nsname := range previousResources.AuthenticationFilters {
-		droppedResources.AuthenticationFilters[nsname] = struct{}{}
-	}
-
-	for nsname, filter := range gr.AuthenticationFilters {
-		if filter != nil && filter.Source != nil {
-			handledResources.AuthenticationFilters[nsname] = struct{}{}
-			delete(droppedResources.AuthenticationFilters, nsname)
-		}
-	}
-
-	for nsname := range previousResources.ExternalLoadBalancers {
-		droppedResources.ExternalLoadBalancers[nsname] = struct{}{}
-	}
-
-	for nsname, elb := range gr.ExternalLoadBalancers {
-		if elb != nil && elb.Source != nil {
-			handledResources.ExternalLoadBalancers[nsname] = struct{}{}
-			delete(droppedResources.ExternalLoadBalancers, nsname)
-		}
-	}
+	collectHandledResources(
+		previousResources.ExternalLoadBalancers,
+		handledResources.ExternalLoadBalancers,
+		droppedResources.ExternalLoadBalancers,
+		gr.ExternalLoadBalancers,
+		func(elb *graph.ExternalLoadBalancer) bool { return elb != nil && elb.Source != nil },
+	)
 }
 
 func collectHandledListenerSets(
@@ -216,156 +217,81 @@ func collectHandledListenerSets(
 	handledResources *HandledStatusResources,
 	droppedResources *HandledStatusResources,
 ) {
-	for nsname := range previousResources.ListenerSets {
-		droppedResources.ListenerSets[nsname] = struct{}{}
-	}
-
-	for nsname, listenerSet := range gr.ListenerSets {
-		if listenerSet != nil && listenerSet.Source != nil {
-			handledResources.ListenerSets[nsname] = struct{}{}
-			delete(droppedResources.ListenerSets, nsname)
-		}
-	}
+	collectHandledResources(
+		previousResources.ListenerSets,
+		handledResources.ListenerSets,
+		droppedResources.ListenerSets,
+		gr.ListenerSets,
+		func(listenerSet *graph.ListenerSet) bool { return listenerSet != nil && listenerSet.Source != nil },
+	)
 }
 
 func PrepareDroppedRequests(dropped HandledStatusResources, gatewayCtlrName string) []UpdateRequest {
 	reqs := make([]UpdateRequest, 0)
-	reqs = appendRouteCleanupRequests(reqs, dropped.HTTPRoutes, func(nsname types.NamespacedName) UpdateRequest {
-		return newHTTPRouteUpdateRequest(nsname, v1.HTTPRouteStatus{}, gatewayCtlrName)
-	})
-	reqs = appendRouteCleanupRequests(reqs, dropped.GRPCRoutes, func(nsname types.NamespacedName) UpdateRequest {
-		return newGRPCRouteUpdateRequest(nsname, v1.GRPCRouteStatus{}, gatewayCtlrName)
-	})
-	reqs = appendRouteCleanupRequests(reqs, dropped.TLSRoutes, func(nsname types.NamespacedName) UpdateRequest {
-		return newTLSRouteUpdateRequest(nsname, v1.TLSRouteStatus{}, gatewayCtlrName)
-	})
-	reqs = appendRouteCleanupRequests(reqs, dropped.TCPRoutes, func(nsname types.NamespacedName) UpdateRequest {
-		return newTCPRouteUpdateRequest(nsname, v1.TCPRouteStatus{}, gatewayCtlrName)
-	})
-	reqs = appendRouteCleanupRequests(reqs, dropped.UDPRoutes, func(nsname types.NamespacedName) UpdateRequest {
-		return newUDPRouteUpdateRequest(nsname, v1.UDPRouteStatus{}, gatewayCtlrName)
-	})
 
-	for nsname := range dropped.BackendTLSPolicies {
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: &v1.BackendTLSPolicy{},
-			Setter:       newBackendTLSPolicyStatusSetter(v1.PolicyStatus{}, gatewayCtlrName),
-		})
-	}
+	// The statuses of the dropped resources are cleared of the entries written by this controller.
+	routeSetter := newRouteStatusSetter(v1.RouteStatus{}, gatewayCtlrName)
+	policySetter := newPolicyStatusSetter(v1.PolicyStatus{}, gatewayCtlrName)
+	controllerSetter := newControllerStatusSetter(nil, gatewayCtlrName)
 
+	reqs = appendCleanupRequests(reqs, dropped.HTTPRoutes, &v1.HTTPRoute{}, routeSetter)
+	reqs = appendCleanupRequests(reqs, dropped.GRPCRoutes, &v1.GRPCRoute{}, routeSetter)
+	reqs = appendCleanupRequests(reqs, dropped.MCPRoutes, &ngfAPI.MCPRoute{}, routeSetter)
+	reqs = appendCleanupRequests(reqs, dropped.TLSRoutes, &v1.TLSRoute{}, routeSetter)
+	reqs = appendCleanupRequests(reqs, dropped.TCPRoutes, &v1.TCPRoute{}, routeSetter)
+	reqs = appendCleanupRequests(reqs, dropped.UDPRoutes, &v1.UDPRoute{}, routeSetter)
+	reqs = appendCleanupRequests(reqs, dropped.BackendTLSPolicies, &v1.BackendTLSPolicy{}, policySetter)
+	reqs = appendCleanupRequests(reqs, dropped.SnippetsFilters, &ngfAPI.SnippetsFilter{}, controllerSetter)
+	reqs = appendCleanupRequests(reqs, dropped.AuthenticationFilters, &ngfAPI.AuthenticationFilter{}, controllerSetter)
+	reqs = appendCleanupRequests(reqs, dropped.ExternalLoadBalancers, &ngfAPI.ExternalLoadBalancer{}, controllerSetter)
+	reqs = appendCleanupRequests(
+		reqs,
+		dropped.ListenerSets,
+		&v1.ListenerSet{},
+		newListenerSetStatusSetter(v1.ListenerSetStatus{}),
+	)
+
+	// NGF policies are of different types, so the type of each dropped policy is needed.
 	for key, pol := range dropped.NGFPolicies {
 		reqs = append(reqs, UpdateRequest{
 			NsName:       key.NsName,
 			ResourceType: pol,
-			Setter:       newNGFPolicyStatusSetter(v1.PolicyStatus{}, gatewayCtlrName),
-		})
-	}
-
-	for nsname := range dropped.SnippetsFilters {
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: &ngfAPI.SnippetsFilter{},
-			Setter:       newSnippetsFilterStatusSetter(ngfAPI.SnippetsFilterStatus{}, gatewayCtlrName),
-		})
-	}
-
-	for nsname := range dropped.AuthenticationFilters {
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: &ngfAPI.AuthenticationFilter{},
-			Setter:       newAuthenticationFilterStatusSetter(ngfAPI.AuthenticationFilterStatus{}, gatewayCtlrName),
-		})
-	}
-
-	for nsname := range dropped.ListenerSets {
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: &v1.ListenerSet{},
-			Setter:       newListenerSetStatusSetter(v1.ListenerSetStatus{}),
-		})
-	}
-
-	for nsname := range dropped.ExternalLoadBalancers {
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: &ngfAPI.ExternalLoadBalancer{},
-			Setter:       newExternalLoadBalancerStatusSetter(ngfAPI.ExternalLoadBalancerStatus{}, gatewayCtlrName),
+			Setter:       policySetter,
 		})
 	}
 
 	return reqs
 }
 
-func appendRouteCleanupRequests[T any](
+// appendCleanupRequests appends a request that clears the status of each dropped resource of the given type.
+func appendCleanupRequests[V any](
 	reqs []UpdateRequest,
-	droppedRoutes map[types.NamespacedName]T,
-	buildReq func(types.NamespacedName) UpdateRequest,
+	dropped map[types.NamespacedName]V,
+	resourceType ngftypes.ObjectType,
+	setter Setter,
 ) []UpdateRequest {
-	for nsname := range droppedRoutes {
-		reqs = append(reqs, buildReq(nsname))
+	for nsname := range dropped {
+		reqs = append(reqs, UpdateRequest{
+			NsName:       nsname,
+			ResourceType: resourceType,
+			Setter:       setter,
+		})
 	}
 
 	return reqs
 }
 
-func newHTTPRouteUpdateRequest(
+// newRouteUpdateRequest creates a request to update the status of a Route.
+func newRouteUpdateRequest(
 	nsname types.NamespacedName,
-	status v1.HTTPRouteStatus,
+	route ngftypes.ObjectType,
+	status v1.RouteStatus,
 	gatewayCtlrName string,
 ) UpdateRequest {
 	return UpdateRequest{
 		NsName:       nsname,
-		ResourceType: &v1.HTTPRoute{},
-		Setter:       newHTTPRouteStatusSetter(status, gatewayCtlrName),
-	}
-}
-
-func newGRPCRouteUpdateRequest(
-	nsname types.NamespacedName,
-	status v1.GRPCRouteStatus,
-	gatewayCtlrName string,
-) UpdateRequest {
-	return UpdateRequest{
-		NsName:       nsname,
-		ResourceType: &v1.GRPCRoute{},
-		Setter:       newGRPCRouteStatusSetter(status, gatewayCtlrName),
-	}
-}
-
-func newTLSRouteUpdateRequest(
-	nsname types.NamespacedName,
-	status v1.TLSRouteStatus,
-	gatewayCtlrName string,
-) UpdateRequest {
-	return UpdateRequest{
-		NsName:       nsname,
-		ResourceType: &v1.TLSRoute{},
-		Setter:       newTLSRouteStatusSetter(status, gatewayCtlrName),
-	}
-}
-
-func newTCPRouteUpdateRequest(
-	nsname types.NamespacedName,
-	status v1.TCPRouteStatus,
-	gatewayCtlrName string,
-) UpdateRequest {
-	return UpdateRequest{
-		NsName:       nsname,
-		ResourceType: &v1.TCPRoute{},
-		Setter:       newTCPRouteStatusSetter(status, gatewayCtlrName),
-	}
-}
-
-func newUDPRouteUpdateRequest(
-	nsname types.NamespacedName,
-	status v1.UDPRouteStatus,
-	gatewayCtlrName string,
-) UpdateRequest {
-	return UpdateRequest{
-		NsName:       nsname,
-		ResourceType: &v1.UDPRoute{},
-		Setter:       newUDPRouteStatusSetter(status, gatewayCtlrName),
+		ResourceType: route,
+		Setter:       newRouteStatusSetter(status, gatewayCtlrName),
 	}
 }
 
@@ -392,19 +318,7 @@ func PrepareActiveRouteRequests(
 			nil,
 		)
 
-		switch r.Source.(type) {
-		case *v1.TLSRoute:
-			reqs = append(reqs, newTLSRouteUpdateRequest(nsname, v1.TLSRouteStatus{RouteStatus: routeStatus}, gatewayCtlrName))
-
-		case *v1.TCPRoute:
-			reqs = append(reqs, newTCPRouteUpdateRequest(nsname, v1.TCPRouteStatus{RouteStatus: routeStatus}, gatewayCtlrName))
-
-		case *v1.UDPRoute:
-			reqs = append(reqs, newUDPRouteUpdateRequest(nsname, v1.UDPRouteStatus{RouteStatus: routeStatus}, gatewayCtlrName))
-
-		default:
-			panic(fmt.Sprintf("Unknown L4 route source type: %T", r.Source))
-		}
+		reqs = append(reqs, newRouteUpdateRequest(nsname, r.Source, routeStatus, gatewayCtlrName))
 	}
 
 	for routeKey, r := range routes {
@@ -426,16 +340,7 @@ func PrepareActiveRouteRequests(
 			emptyUpstreams,
 		)
 
-		switch r.RouteType {
-		case graph.RouteTypeHTTP:
-			reqs = append(reqs, newHTTPRouteUpdateRequest(nsname, v1.HTTPRouteStatus{RouteStatus: routeStatus}, gatewayCtlrName))
-
-		case graph.RouteTypeGRPC:
-			reqs = append(reqs, newGRPCRouteUpdateRequest(nsname, v1.GRPCRouteStatus{RouteStatus: routeStatus}, gatewayCtlrName))
-
-		default:
-			panic(fmt.Sprintf("Unknown route type: %s", r.RouteType))
-		}
+		reqs = append(reqs, newRouteUpdateRequest(nsname, r.Source, routeStatus, gatewayCtlrName))
 	}
 
 	return reqs
@@ -923,7 +828,7 @@ func PrepareActiveNGFPolicyRequests(
 		reqs = append(reqs, UpdateRequest{
 			NsName:       key.NsName,
 			ResourceType: pol.Source,
-			Setter:       newNGFPolicyStatusSetter(status, gatewayCtlrName),
+			Setter:       newPolicyStatusSetter(status, gatewayCtlrName),
 		})
 	}
 
@@ -969,7 +874,7 @@ func PrepareActiveBackendTLSPolicyRequests(
 		reqs = append(reqs, UpdateRequest{
 			NsName:       nsname,
 			ResourceType: &v1.BackendTLSPolicy{},
-			Setter:       newBackendTLSPolicyStatusSetter(status, gatewayCtlrName),
+			Setter:       newPolicyStatusSetter(status, gatewayCtlrName),
 		})
 	}
 
@@ -984,33 +889,51 @@ func PrepareActiveSnippetsFilterRequests(
 	reqs := make([]UpdateRequest, 0, len(snippetsFilters))
 
 	for nsname, snippetsFilter := range snippetsFilters {
-		allConds := make([]conditions.Condition, 0, len(snippetsFilter.Conditions)+1)
-
-		// The order of conditions matters here.
-		// We add the default condition first, followed by the snippetsFilter conditions.
-		// DeduplicateConditions will ensure the last condition wins.
-		allConds = append(allConds, conditions.NewSnippetsFilterAccepted())
-		allConds = append(allConds, snippetsFilter.Conditions...)
-
-		conds := conditions.DeduplicateConditions(allConds)
-		apiConds := conditions.ConvertConditions(conds, snippetsFilter.Source.GetGeneration(), transitionTime)
-		status := ngfAPI.SnippetsFilterStatus{
-			Controllers: []ngfAPI.ControllerStatus{
-				{
-					Conditions:     apiConds,
-					ControllerName: v1.GatewayController(gatewayCtlrName),
-				},
-			},
-		}
-
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: snippetsFilter.Source,
-			Setter:       newSnippetsFilterStatusSetter(status, gatewayCtlrName),
-		})
+		reqs = append(reqs, newControllerStatusRequest(
+			nsname,
+			snippetsFilter.Source,
+			conditions.NewSnippetsFilterAccepted(),
+			snippetsFilter.Conditions,
+			transitionTime,
+			gatewayCtlrName,
+		))
 	}
 
 	return reqs
+}
+
+// newControllerStatusRequest creates a request to update the status of a resource that reports its status per
+// controller, such as a SnippetsFilter. The resource is accepted unless its conditions say otherwise.
+func newControllerStatusRequest(
+	nsname types.NamespacedName,
+	resource ngftypes.ObjectType,
+	acceptedCond conditions.Condition,
+	resourceConds []conditions.Condition,
+	transitionTime metav1.Time,
+	gatewayCtlrName string,
+) UpdateRequest {
+	allConds := make([]conditions.Condition, 0, len(resourceConds)+1)
+
+	// The order of conditions matters here.
+	// We add the default condition first, followed by the resource conditions.
+	// DeduplicateConditions will ensure the last condition wins.
+	allConds = append(allConds, acceptedCond)
+	allConds = append(allConds, resourceConds...)
+
+	conds := conditions.DeduplicateConditions(allConds)
+	apiConds := conditions.ConvertConditions(conds, resource.GetGeneration(), transitionTime)
+	controllers := []ngfAPI.ControllerStatus{
+		{
+			Conditions:     apiConds,
+			ControllerName: v1.GatewayController(gatewayCtlrName),
+		},
+	}
+
+	return UpdateRequest{
+		NsName:       nsname,
+		ResourceType: resource,
+		Setter:       newControllerStatusSetter(controllers, gatewayCtlrName),
+	}
 }
 
 func PrepareActiveAuthenticationFilterRequests(
@@ -1021,26 +944,14 @@ func PrepareActiveAuthenticationFilterRequests(
 	reqs := make([]UpdateRequest, 0, len(authenticationFilters))
 
 	for nsname, authenticationFilter := range authenticationFilters {
-		allConds := make([]conditions.Condition, 0, len(authenticationFilter.Conditions)+1)
-		allConds = append(allConds, conditions.NewAuthenticationFilterAccepted())
-		allConds = append(allConds, authenticationFilter.Conditions...)
-
-		conds := conditions.DeduplicateConditions(allConds)
-		apiConds := conditions.ConvertConditions(conds, authenticationFilter.Source.GetGeneration(), transitionTime)
-		status := ngfAPI.AuthenticationFilterStatus{
-			Controllers: []ngfAPI.ControllerStatus{
-				{
-					Conditions:     apiConds,
-					ControllerName: v1.GatewayController(gatewayCtlrName),
-				},
-			},
-		}
-
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: authenticationFilter.Source,
-			Setter:       newAuthenticationFilterStatusSetter(status, gatewayCtlrName),
-		})
+		reqs = append(reqs, newControllerStatusRequest(
+			nsname,
+			authenticationFilter.Source,
+			conditions.NewAuthenticationFilterAccepted(),
+			authenticationFilter.Conditions,
+			transitionTime,
+			gatewayCtlrName,
+		))
 	}
 
 	return reqs
@@ -1054,30 +965,14 @@ func PrepareActiveExternalLoadBalancerRequests(
 	reqs := make([]UpdateRequest, 0, len(externalLoadBalancers))
 
 	for nsname, elb := range externalLoadBalancers {
-		allConds := make([]conditions.Condition, 0, len(elb.Conditions)+1)
-
-		// The order of conditions matters here.
-		// We add the default condition first, followed by the ExternalLoadBalancer conditions.
-		// DeduplicateConditions will ensure the last condition wins.
-		allConds = append(allConds, conditions.NewExternalLoadBalancerAccepted())
-		allConds = append(allConds, elb.Conditions...)
-
-		conds := conditions.DeduplicateConditions(allConds)
-		apiConds := conditions.ConvertConditions(conds, elb.Source.GetGeneration(), transitionTime)
-		status := ngfAPI.ExternalLoadBalancerStatus{
-			Controllers: []ngfAPI.ControllerStatus{
-				{
-					Conditions:     apiConds,
-					ControllerName: v1.GatewayController(gatewayCtlrName),
-				},
-			},
-		}
-
-		reqs = append(reqs, UpdateRequest{
-			NsName:       nsname,
-			ResourceType: elb.Source,
-			Setter:       newExternalLoadBalancerStatusSetter(status, gatewayCtlrName),
-		})
+		reqs = append(reqs, newControllerStatusRequest(
+			nsname,
+			elb.Source,
+			conditions.NewExternalLoadBalancerAccepted(),
+			elb.Conditions,
+			transitionTime,
+			gatewayCtlrName,
+		))
 	}
 
 	return reqs

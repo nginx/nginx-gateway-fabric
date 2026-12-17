@@ -1,0 +1,575 @@
+package graph
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation/validationfakes"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
+)
+
+func createMCPTokenSecret(name string, data map[string][]byte) (resolver.ResourceKey, client.Object) {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       data,
+	}
+
+	return resolver.ResourceKey{
+		ResourceType:   resolver.ResourceTypeSecret,
+		NamespacedName: client.ObjectKeyFromObject(secret),
+	}, secret
+}
+
+func createMCPValidator() *validationfakes.HTTPFieldsValidatorMock {
+	return &validationfakes.HTTPFieldsValidatorMock{
+		SkipValidationFunc:             func() bool { return false },
+		ValidatePathInMatchFunc:        func(string) error { return nil },
+		ValidateHeaderNameInMatchFunc:  func(string) error { return nil },
+		ValidateHeaderValueInMatchFunc: func(string) error { return nil },
+		ValidatePathFunc:               func(string) error { return nil },
+	}
+}
+
+func createMCPRoute(rules ...ngfAPI.MCPRouteRule) *ngfAPI.MCPRoute {
+	return &ngfAPI.MCPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "mcp"},
+		Spec: ngfAPI.MCPRouteSpec{
+			ParentRefs: []gatewayv1.ParentReference{
+				{Name: "gateway", SectionName: helpers.GetPointer[gatewayv1.SectionName]("listener")},
+			},
+			Hostnames: []gatewayv1.Hostname{"example.com"},
+			Rules:     rules,
+		},
+	}
+}
+
+func createMCPBackendRef(name string) ngfAPI.MCPRouteBackendRef {
+	return ngfAPI.MCPRouteBackendRef{
+		BackendObjectReference: gatewayv1.BackendObjectReference{
+			Name: gatewayv1.ObjectName(name),
+			Port: helpers.GetPointer[gatewayv1.PortNumber](80),
+		},
+	}
+}
+
+func createMCPExactMatch(path string) ngfAPI.MCPRouteMatch {
+	return ngfAPI.MCPRouteMatch{
+		Path: &gatewayv1.HTTPPathMatch{
+			Type:  helpers.GetPointer(gatewayv1.PathMatchExact),
+			Value: helpers.GetPointer(path),
+		},
+	}
+}
+
+func TestBuildMCPRoute(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	gateways := map[types.NamespacedName]*Gateway{
+		gwNsName: {
+			Source: &gatewayv1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"}},
+			Valid:  true,
+		},
+	}
+
+	rule := ngfAPI.MCPRouteRule{
+		Name:        "rule",
+		BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("svc")},
+	}
+
+	t.Run("route attached to a Gateway", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		mcp := createMCPRoute(rule)
+		r := buildMCPRoute(createMCPValidator(), mcp, gateways, resolver.NewResourceResolver(nil), nil)
+
+		g.Expect(r).ToNot(BeNil())
+		g.Expect(r.RouteType).To(Equal(RouteTypeMCP))
+		g.Expect(r.Source).To(BeIdenticalTo(mcp))
+		g.Expect(r.Valid).To(BeTrue())
+		g.Expect(r.Attachable).To(BeTrue())
+		g.Expect(r.Conditions).To(BeEmpty())
+		g.Expect(r.ParentRefs).To(HaveLen(1))
+		g.Expect(r.ParentRefs[0].GatewayNsName).To(Equal(gwNsName))
+		g.Expect(r.Spec.Hostnames).To(Equal(mcp.Spec.Hostnames))
+		g.Expect(r.Spec.Rules).To(HaveLen(1))
+	})
+
+	t.Run("route not attached to any Gateway", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		r := buildMCPRoute(
+			createMCPValidator(),
+			createMCPRoute(rule),
+			map[types.NamespacedName]*Gateway{},
+			resolver.NewResourceResolver(nil),
+			nil,
+		)
+
+		g.Expect(r).To(BeNil())
+	})
+
+	t.Run("invalid hostname", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		mcp := createMCPRoute(rule)
+		mcp.Spec.Hostnames = []gatewayv1.Hostname{"*.*.example.com"}
+
+		r := buildMCPRoute(createMCPValidator(), mcp, gateways, resolver.NewResourceResolver(nil), nil)
+
+		g.Expect(r).ToNot(BeNil())
+		g.Expect(r.Valid).To(BeFalse())
+		g.Expect(r.Attachable).To(BeFalse())
+		g.Expect(r.Conditions).To(HaveLen(1))
+		g.Expect(r.Conditions[0].Reason).To(Equal(string(gatewayv1.RouteReasonUnsupportedValue)))
+	})
+}
+
+func TestProcessMCPRouteRules(t *testing.T) {
+	t.Parallel()
+
+	validTokenKey, validTokenSecret := createMCPTokenSecret("valid-token", map[string][]byte{
+		secrets.MCPTokenKey: []byte("test-token\n"),
+	})
+	badTokenKey, badTokenSecret := createMCPTokenSecret("bad-token", map[string][]byte{
+		secrets.MCPTokenKey: []byte("two words"),
+	})
+	missingKeyKey, missingKeySecret := createMCPTokenSecret("missing-key", map[string][]byte{
+		"other": []byte("abc"),
+	})
+
+	resourceResolver := resolver.NewResourceResolver(map[resolver.ResourceKey]client.Object{
+		validTokenKey: validTokenSecret,
+		badTokenKey:   badTokenSecret,
+		missingKeyKey: missingKeySecret,
+	})
+
+	withCredential := func(secretName string) ngfAPI.MCPRouteBackendRef {
+		ref := createMCPBackendRef("svc")
+		ref.Credentials = &ngfAPI.MemberCredentials{SecretRef: ngfAPI.LocalObjectReference{Name: secretName}}
+		return ref
+	}
+	withPath := func(path string) ngfAPI.MCPRouteBackendRef {
+		ref := createMCPBackendRef("svc")
+		ref.Path = helpers.GetPointer(path)
+		return ref
+	}
+	exactMatches := func(path string) []gatewayv1.HTTPRouteMatch {
+		return []gatewayv1.HTTPRouteMatch{{Path: createMCPExactMatch(path).Path}}
+	}
+	defaultMatches := exactMatches("/")
+
+	tests := []struct {
+		validator       *validationfakes.HTTPFieldsValidatorMock
+		name            string
+		expectedMCP     *MCPRuleSettings
+		expectedReasons []string
+		expectedMatches []gatewayv1.HTTPRouteMatch
+		rules           []ngfAPI.MCPRouteRule
+		expectedBackend []string
+		// expectedValid applies to both the route and the matches of the rule.
+		expectedValid bool
+	}{
+		{
+			name: "defaults to the exact path / for the rule and the member",
+			rules: []ngfAPI.MCPRouteRule{
+				{Name: "rule", BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("svc")}},
+			},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: "/"},
+		},
+		{
+			name: "match path and member path",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name:        "rule",
+					Matches:     []ngfAPI.MCPRouteMatch{createMCPExactMatch("/mcp")},
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{withPath("/member")},
+				},
+			},
+			expectedValid:   true,
+			expectedMatches: exactMatches("/mcp"),
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: "/member"},
+		},
+		{
+			name: "valid credential",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name:        "rule",
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{withCredential("valid-token")},
+				},
+			},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP: &MCPRuleSettings{
+				Path:             "/",
+				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "valid-token"},
+				Token:            "test-token",
+			},
+		},
+		{
+			name: "credential Secret does not exist",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name:        "rule",
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{withCredential("missing")},
+				},
+			},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP: &MCPRuleSettings{
+				Path:             "/",
+				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "missing"},
+			},
+			expectedReasons: []string{string(conditions.RouteReasonSecretNotFound)},
+		},
+		{
+			name: "credential Secret without the token key",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name:        "rule",
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{withCredential("missing-key")},
+				},
+			},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP: &MCPRuleSettings{
+				Path:             "/",
+				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "missing-key"},
+			},
+			expectedReasons: []string{string(conditions.RouteReasonInvalidSecret)},
+		},
+		{
+			name: "credential Secret with an unusable token",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name:        "rule",
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{withCredential("bad-token")},
+				},
+			},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP: &MCPRuleSettings{
+				Path:             "/",
+				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "bad-token"},
+			},
+			expectedReasons: []string{string(conditions.RouteReasonInvalidSecret)},
+		},
+		{
+			name: "filters are not supported",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name: "rule",
+					Filters: []ngfAPI.MCPRouteFilter{
+						{
+							Type:         ngfAPI.MCPRouteFilterExtensionRef,
+							ExtensionRef: &gatewayv1.LocalObjectReference{Name: "filter"},
+						},
+					},
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("svc")},
+				},
+			},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedReasons: []string{string(conditions.RouteReasonUnsupportedField)},
+		},
+		{
+			name: "only the first backendRef is used",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name: "rule",
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{
+						createMCPBackendRef("first"),
+						createMCPBackendRef("second"),
+					},
+				},
+			},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"first"},
+			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedReasons: []string{string(conditions.RouteReasonUnsupportedField)},
+		},
+		{
+			name:            "rule without backendRefs",
+			rules:           []ngfAPI.MCPRouteRule{{Name: "rule"}},
+			expectedValid:   true,
+			expectedMatches: defaultMatches,
+			expectedMCP:     &MCPRuleSettings{Path: "/"},
+		},
+		{
+			name: "path match type other than Exact is invalid",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name: "rule",
+					Matches: []ngfAPI.MCPRouteMatch{
+						{
+							Path: &gatewayv1.HTTPPathMatch{
+								Type:  helpers.GetPointer(gatewayv1.PathMatchPathPrefix),
+								Value: helpers.GetPointer("/mcp"),
+							},
+						},
+					},
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("svc")},
+				},
+			},
+			expectedValid:   false,
+			expectedMatches: exactMatches("/mcp"),
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
+		{
+			name: "path match with the internal prefix is invalid",
+			rules: []ngfAPI.MCPRouteRule{
+				{
+					Name:        "rule",
+					Matches:     []ngfAPI.MCPRouteMatch{createMCPExactMatch("/_ngf-internal-mcp")},
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("svc")},
+				},
+			},
+			expectedValid:   false,
+			expectedMatches: exactMatches("/_ngf-internal-mcp"),
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
+		{
+			name: "invalid member path is invalid",
+			validator: func() *validationfakes.HTTPFieldsValidatorMock {
+				v := createMCPValidator()
+				v.ValidatePathFunc = func(string) error { return errors.New("bad path") }
+
+				return v
+			}(),
+			rules: []ngfAPI.MCPRouteRule{
+				{Name: "rule", BackendRefs: []ngfAPI.MCPRouteBackendRef{withPath("/bad")}},
+			},
+			expectedValid:   false,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: "/bad"},
+			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
+		{
+			name: "member path outside the CRD pattern is invalid",
+			rules: []ngfAPI.MCPRouteRule{
+				{Name: "rule", BackendRefs: []ngfAPI.MCPRouteBackendRef{withPath(`/bad"path`)}},
+			},
+			expectedValid:   false,
+			expectedMatches: defaultMatches,
+			expectedBackend: []string{"svc"},
+			expectedMCP:     &MCPRuleSettings{Path: `/bad"path`},
+			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			validator := test.validator
+			if validator == nil {
+				validator = createMCPValidator()
+			}
+
+			rules, valid, conds := processMCPRouteRules(test.rules, "test", validator, resourceResolver)
+
+			g.Expect(valid).To(Equal(test.expectedValid))
+			g.Expect(rules).To(HaveLen(1))
+
+			rule := rules[0]
+			g.Expect(rule.ValidMatches).To(Equal(test.expectedValid))
+			g.Expect(rule.Filters.Valid).To(BeTrue())
+			g.Expect(rule.Matches).To(Equal(test.expectedMatches))
+			g.Expect(rule.MCP).To(Equal(test.expectedMCP))
+
+			backends := make([]string, 0, len(rule.RouteBackendRefs))
+			for _, ref := range rule.RouteBackendRefs {
+				backends = append(backends, string(ref.Name))
+			}
+			g.Expect(backends).To(ConsistOf(test.expectedBackend))
+
+			reasons := make([]string, 0, len(conds))
+			for _, c := range conds {
+				reasons = append(reasons, c.Reason)
+			}
+			g.Expect(reasons).To(ConsistOf(test.expectedReasons))
+
+			// The credential must never leak into the conditions.
+			for _, c := range conds {
+				g.Expect(c.Message).ToNot(ContainSubstring("test-token"))
+				g.Expect(c.Message).ToNot(ContainSubstring("two words"))
+			}
+		})
+	}
+}
+
+func TestBuildGraph_MCPRoute(t *testing.T) {
+	t.Parallel()
+
+	const (
+		controllerName = "my.controller"
+		gcName         = "my-class"
+	)
+
+	gc := &gatewayv1.GatewayClass{
+		ObjectMeta: metav1.ObjectMeta{Name: gcName},
+		Spec:       gatewayv1.GatewayClassSpec{ControllerName: controllerName},
+	}
+	gw := &gatewayv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+		Spec: gatewayv1.GatewaySpec{
+			GatewayClassName: gcName,
+			Listeners: []gatewayv1.Listener{
+				{Name: "http", Port: 80, Protocol: gatewayv1.HTTPProtocolType},
+			},
+		},
+	}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "svc"},
+		Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}},
+	}
+	tokenSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "token"},
+		Type:       corev1.SecretTypeOpaque,
+		Data:       map[string][]byte{secrets.MCPTokenKey: []byte("abc")},
+	}
+
+	backendRef := createMCPBackendRef("svc")
+	backendRef.Credentials = &ngfAPI.MemberCredentials{SecretRef: ngfAPI.LocalObjectReference{Name: "token"}}
+
+	mcp := &ngfAPI.MCPRoute{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "mcp"},
+		Spec: ngfAPI.MCPRouteSpec{
+			ParentRefs: []gatewayv1.ParentReference{{Name: "gateway"}},
+			Hostnames:  []gatewayv1.Hostname{"example.com"},
+			Rules: []ngfAPI.MCPRouteRule{
+				{Name: "rule", BackendRefs: []ngfAPI.MCPRouteBackendRef{backendRef}},
+			},
+		},
+	}
+
+	g := NewWithT(t)
+
+	gr := BuildGraph(
+		t.Context(),
+		ClusterState{
+			GatewayClasses: map[types.NamespacedName]*gatewayv1.GatewayClass{client.ObjectKeyFromObject(gc): gc},
+			Gateways:       map[types.NamespacedName]*gatewayv1.Gateway{client.ObjectKeyFromObject(gw): gw},
+			MCPRoutes:      map[types.NamespacedName]*ngfAPI.MCPRoute{client.ObjectKeyFromObject(mcp): mcp},
+			Services:       map[types.NamespacedName]*corev1.Service{client.ObjectKeyFromObject(svc): svc},
+			Secrets:        map[types.NamespacedName]*corev1.Secret{client.ObjectKeyFromObject(tokenSecret): tokenSecret},
+		},
+		controllerName,
+		gcName,
+		"cluster.local",
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		validation.Validators{HTTPFieldsValidator: createMCPValidator()},
+		logr.Discard(),
+		FeatureFlags{},
+		nil,
+		nil,
+	)
+
+	route, exists := gr.Routes[CreateRouteKey(mcp)]
+	g.Expect(exists).To(BeTrue())
+	g.Expect(route.Valid).To(BeTrue())
+	g.Expect(route.Conditions).To(BeEmpty())
+	g.Expect(route.RouteType).To(Equal(RouteTypeMCP))
+
+	// The route is attached to the listener of the Gateway.
+	g.Expect(route.ParentRefs).To(HaveLen(1))
+	g.Expect(route.ParentRefs[0].Attachment).ToNot(BeNil())
+	g.Expect(route.ParentRefs[0].Attachment.Attached).To(BeTrue())
+
+	listener := gr.Gateways[client.ObjectKeyFromObject(gw)].Listeners[0]
+	g.Expect(listener.Routes).To(HaveKey(CreateRouteKey(mcp)))
+
+	// The member is resolved to the Service and the credential Secret is referenced.
+	g.Expect(route.Spec.Rules).To(HaveLen(1))
+	g.Expect(route.Spec.Rules[0].BackendRefs).To(HaveLen(1))
+	g.Expect(route.Spec.Rules[0].BackendRefs[0].Valid).To(BeTrue())
+	g.Expect(route.Spec.Rules[0].BackendRefs[0].SvcNsName).To(Equal(client.ObjectKeyFromObject(svc)))
+	g.Expect(route.Spec.Rules[0].MCP.Token).To(Equal("abc"))
+	g.Expect(gr.ReferencedSecrets).To(HaveKey(client.ObjectKeyFromObject(tokenSecret)))
+	g.Expect(gr.ReferencedServices).To(HaveKey(client.ObjectKeyFromObject(svc)))
+}
+
+func TestParseBearerToken(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		data          string
+		expectedToken string
+		expectErr     bool
+	}{
+		{name: "simple token", data: "abc123", expectedToken: "abc123"},
+		{ //nolint:gosec // test data, not a credential
+			name:          "all allowed characters",
+			data:          "abc-DEF_123.~+/xyz==",
+			expectedToken: "abc-DEF_123.~+/xyz==",
+		},
+		{name: "surrounding whitespace is removed", data: "  abc123\r\n", expectedToken: "abc123"},
+		{name: "empty", data: "", expectErr: true},
+		{name: "whitespace only", data: " \n\t", expectErr: true},
+		{name: "inner whitespace", data: "two words", expectErr: true},
+		{name: "double quote", data: `abc"def`, expectErr: true},
+		{name: "semicolon", data: "abc;def", expectErr: true},
+		{name: "variable reference", data: "abc$host", expectErr: true},
+		{name: "backslash", data: `abc\def`, expectErr: true},
+		{name: "braces", data: "abc{def}", expectErr: true},
+		{name: "padding in the middle", data: "abc=def", expectErr: true},
+		{name: "newline in the middle", data: "abc\ndef", expectErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			token, err := secrets.ParseBearerToken([]byte(test.data))
+			if test.expectErr {
+				g.Expect(err).To(HaveOccurred())
+				g.Expect(token).To(BeEmpty())
+
+				return
+			}
+
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(token).To(Equal(test.expectedToken))
+		})
+	}
+}

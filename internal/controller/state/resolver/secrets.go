@@ -98,11 +98,12 @@ func (s *secretEntry) revalidate(opts *resolveOptions, obj client.Object) error 
 		err := validateOpaqueSecretKey(secret, opts.expectedSecretKey)
 		s.expectedKey = opts.expectedSecretKey
 		s.setError(err)
-		if err == nil {
-			s.CertBundle = addCertBundleToOpaqueSecret(secret, s.expectedKey)
-		} else {
-			// Clear the certificate bundle if validation failed
+		// Other keys leave the certificate bundle alone, since a frontend TLS listener may already use it.
+		if s.expectedKey == secrets.CAKey {
 			s.CertBundle = nil
+			if err == nil {
+				s.CertBundle = addCertBundleToOpaqueSecret(secret, s.expectedKey)
+			}
 		}
 		return err
 	default:

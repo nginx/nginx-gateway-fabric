@@ -1,6 +1,7 @@
 package status
 
 import (
+	"fmt"
 	"slices"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -134,159 +135,100 @@ func gwStatusEqual(prev, cur gatewayv1.GatewayStatus) bool {
 			return false
 		}
 
-		return slices.EqualFunc(s1.SupportedKinds, s2.SupportedKinds, func(k1, k2 gatewayv1.RouteGroupKind) bool {
-			if k1.Kind != k2.Kind {
-				return false
-			}
-
-			return helpers.EqualPointers(k1.Group, k2.Group)
-		})
+		return slices.EqualFunc(s1.SupportedKinds, s2.SupportedKinds, supportedKindEqual)
 	})
 }
 
-func newHTTPRouteStatusSetter(status gatewayv1.HTTPRouteStatus, gatewayCtlrName string) Setter {
+// routeStatusOf returns the RouteStatus of a Route. Every Route kind NGF writes status for must have a case here.
+func routeStatusOf(route client.Object) *gatewayv1.RouteStatus {
+	switch r := route.(type) {
+	case *gatewayv1.HTTPRoute:
+		return &r.Status.RouteStatus
+	case *gatewayv1.GRPCRoute:
+		return &r.Status.RouteStatus
+	case *gatewayv1.TLSRoute:
+		return &r.Status.RouteStatus
+	case *gatewayv1.TCPRoute:
+		return &r.Status.RouteStatus
+	case *gatewayv1.UDPRoute:
+		return &r.Status.RouteStatus
+	case *ngfAPI.MCPRoute:
+		return &r.Status.RouteStatus
+	default:
+		panic(fmt.Sprintf("unsupported route type %T", route))
+	}
+}
+
+// newRouteStatusSetter creates a Setter that sets the status of any Route kind supported by routeStatusOf.
+func newRouteStatusSetter(status gatewayv1.RouteStatus, gatewayCtlrName string) Setter {
 	return func(object client.Object) (wasSet bool) {
-		hr := helpers.MustCastObject[*gatewayv1.HTTPRoute](object)
+		liveStatus := routeStatusOf(object)
 
 		// keep all the parent statuses that belong to other controllers
-		newParents := make([]gatewayv1.RouteParentStatus, 0, len(status.Parents))
-		newParents = append(newParents, status.Parents...)
-		for _, os := range hr.Status.Parents {
-			if string(os.ControllerName) != gatewayCtlrName {
-				newParents = append(newParents, os)
-			}
-		}
-
 		fullStatus := status
-		fullStatus.Parents = newParents
+		fullStatus.Parents = append(
+			slices.Clone(status.Parents),
+			entriesNotOwnedBy(liveStatus.Parents, routeParentOwnedBy(gatewayCtlrName))...,
+		)
 
-		if routeStatusEqual(gatewayCtlrName, hr.Status.Parents, fullStatus.Parents) {
+		if routeStatusEqual(gatewayCtlrName, liveStatus.Parents, fullStatus.Parents) {
 			return false
 		}
 
-		hr.Status = fullStatus
+		*liveStatus = fullStatus
 
 		return true
 	}
 }
 
-func newTLSRouteStatusSetter(status gatewayv1.TLSRouteStatus, gatewayCtlrName string) Setter {
-	return func(object client.Object) (wasSet bool) {
-		tr := helpers.MustCastObject[*gatewayv1.TLSRoute](object)
+// entriesNotOwnedBy returns the entries for which owned returns false. These are the entries written by
+// other controllers, which must be preserved when NGF writes its own entries.
+func entriesNotOwnedBy[T any](entries []T, owned func(T) bool) []T {
+	var others []T
 
-		// keep all the parent statuses that belong to other controllers
-		newParents := make([]gatewayv1.RouteParentStatus, 0, len(status.Parents))
-		newParents = append(newParents, status.Parents...)
-		for _, os := range tr.Status.Parents {
-			if string(os.ControllerName) != gatewayCtlrName {
-				newParents = append(newParents, os)
-			}
+	for _, entry := range entries {
+		if !owned(entry) {
+			others = append(others, entry)
 		}
+	}
 
-		fullStatus := status
-		fullStatus.Parents = newParents
+	return others
+}
 
-		if routeStatusEqual(gatewayCtlrName, tr.Status.Parents, fullStatus.Parents) {
-			return false
-		}
-
-		tr.Status = fullStatus
-
-		return true
+func routeParentOwnedBy(gatewayCtlrName string) func(gatewayv1.RouteParentStatus) bool {
+	return func(p gatewayv1.RouteParentStatus) bool {
+		return p.ControllerName == gatewayv1.GatewayController(gatewayCtlrName)
 	}
 }
 
-func newGRPCRouteStatusSetter(status gatewayv1.GRPCRouteStatus, gatewayCtlrName string) Setter {
-	return func(object client.Object) (wasSet bool) {
-		gr := helpers.MustCastObject[*gatewayv1.GRPCRoute](object)
-
-		// keep all the parent statuses that belong to other controllers
-		newParents := make([]gatewayv1.RouteParentStatus, 0, len(status.Parents))
-		newParents = append(newParents, status.Parents...)
-		for _, os := range gr.Status.Parents {
-			if string(os.ControllerName) != gatewayCtlrName {
-				newParents = append(newParents, os)
-			}
-		}
-
-		fullStatus := status
-		fullStatus.Parents = newParents
-
-		if routeStatusEqual(gatewayCtlrName, gr.Status.Parents, fullStatus.Parents) {
-			return false
-		}
-
-		gr.Status = fullStatus
-
-		return true
+func policyAncestorOwnedBy(gatewayCtlrName string) func(gatewayv1.PolicyAncestorStatus) bool {
+	return func(a gatewayv1.PolicyAncestorStatus) bool {
+		return a.ControllerName == gatewayv1.GatewayController(gatewayCtlrName)
 	}
 }
 
-func newTCPRouteStatusSetter(status gatewayv1.TCPRouteStatus, gatewayCtlrName string) Setter {
-	return func(object client.Object) (wasSet bool) {
-		tr := helpers.MustCastObject[*gatewayv1.TCPRoute](object)
-
-		// keep all the parent statuses that belong to other controllers
-		newParents := make([]gatewayv1.RouteParentStatus, 0, len(status.Parents)+len(tr.Status.Parents))
-		newParents = append(newParents, status.Parents...)
-		for _, os := range tr.Status.Parents {
-			if string(os.ControllerName) != gatewayCtlrName {
-				newParents = append(newParents, os)
-			}
-		}
-
-		fullStatus := status
-		fullStatus.Parents = newParents
-
-		if routeStatusEqual(gatewayCtlrName, tr.Status.Parents, fullStatus.Parents) {
-			return false
-		}
-
-		tr.Status = fullStatus
-
-		return true
+func controllerStatusOwnedBy(gatewayCtlrName string) func(ngfAPI.ControllerStatus) bool {
+	return func(s ngfAPI.ControllerStatus) bool {
+		return s.ControllerName == gatewayv1.GatewayController(gatewayCtlrName)
 	}
 }
 
-func newUDPRouteStatusSetter(status gatewayv1.UDPRouteStatus, gatewayCtlrName string) Setter {
-	return func(object client.Object) (wasSet bool) {
-		ur := helpers.MustCastObject[*gatewayv1.UDPRoute](object)
-
-		// keep all the parent statuses that belong to other controllers
-		newParents := make([]gatewayv1.RouteParentStatus, 0, len(status.Parents)+len(ur.Status.Parents))
-		newParents = append(newParents, status.Parents...)
-		for _, os := range ur.Status.Parents {
-			if string(os.ControllerName) != gatewayCtlrName {
-				newParents = append(newParents, os)
-			}
-		}
-
-		fullStatus := status
-		fullStatus.Parents = newParents
-
-		if routeStatusEqual(gatewayCtlrName, ur.Status.Parents, fullStatus.Parents) {
-			return false
-		}
-
-		ur.Status = fullStatus
-
-		return true
-	}
-}
-
-func routeStatusEqual(gatewayCtlrName string, prevParents, curParents []gatewayv1.RouteParentStatus) bool {
-	// Since other controllers may update HTTPRoute status we can't assume anything about the order of the statuses,
-	// and we have to ignore statuses written by other controllers when checking for equality.
-	// Therefore, we can't use slices.EqualFunc here because it cares about the order.
-
-	// First, we check if the prev status has any RouteParentStatuses that are no longer present in the cur status.
-	for _, prevParent := range prevParents {
-		if prevParent.ControllerName != gatewayv1.GatewayController(gatewayCtlrName) {
+// statusEntriesEqual reports whether prev and cur contain the same entries, ignoring their order.
+// Since other controllers may update a status we can't assume anything about the order of its entries,
+// and we have to ignore entries written by other controllers when checking for equality.
+// Therefore, we can't use slices.EqualFunc here because it cares about the order.
+//
+// An entry of prev is only required to be in cur if ours returns true for it. Every entry of cur is required to be
+// in prev.
+func statusEntriesEqual[T any](prev, cur []T, ours func(T) bool, equal func(a, b T) bool) bool {
+	// First, we check if the prev status has any of our entries that are no longer present in the cur status.
+	for _, prevEntry := range prev {
+		if !ours(prevEntry) {
 			continue
 		}
 
-		exists := slices.ContainsFunc(curParents, func(curParent gatewayv1.RouteParentStatus) bool {
-			return routeParentStatusEqual(prevParent, curParent)
+		exists := slices.ContainsFunc(cur, func(curEntry T) bool {
+			return equal(prevEntry, curEntry)
 		})
 
 		if !exists {
@@ -294,10 +236,10 @@ func routeStatusEqual(gatewayCtlrName string, prevParents, curParents []gatewayv
 		}
 	}
 
-	// Then, we check if the cur status has any RouteParentStatuses that are no longer present in the prev status.
-	for _, curParent := range curParents {
-		exists := slices.ContainsFunc(prevParents, func(prevParent gatewayv1.RouteParentStatus) bool {
-			return routeParentStatusEqual(curParent, prevParent)
+	// Then, we check if the cur status has any entries that are no longer present in the prev status.
+	for _, curEntry := range cur {
+		exists := slices.ContainsFunc(prev, func(prevEntry T) bool {
+			return equal(curEntry, prevEntry)
 		})
 
 		if !exists {
@@ -306,6 +248,10 @@ func routeStatusEqual(gatewayCtlrName string, prevParents, curParents []gatewayv
 	}
 
 	return true
+}
+
+func routeStatusEqual(gatewayCtlrName string, prevParents, curParents []gatewayv1.RouteParentStatus) bool {
+	return statusEntriesEqual(prevParents, curParents, routeParentOwnedBy(gatewayCtlrName), routeParentStatusEqual)
 }
 
 func routeParentStatusEqual(p1, p2 gatewayv1.RouteParentStatus) bool {
@@ -355,105 +301,43 @@ func gcStatusEqual(prev, cur gatewayv1.GatewayClassStatus) bool {
 	})
 }
 
-func newBackendTLSPolicyStatusSetter(
-	status gatewayv1.PolicyStatus,
-	gatewayCtlrName string,
-) Setter {
+// newPolicyStatusSetter creates a Setter that sets the status of a BackendTLSPolicy or an NGF Policy.
+func newPolicyStatusSetter(status gatewayv1.PolicyStatus, gatewayCtlrName string) Setter {
 	return func(object client.Object) (wasSet bool) {
-		btp := helpers.MustCastObject[*gatewayv1.BackendTLSPolicy](object)
+		var (
+			prevStatus gatewayv1.PolicyStatus
+			setStatus  func(gatewayv1.PolicyStatus)
+		)
 
-		// maxAncestors is the max number of ancestor statuses which is the sum of all new ancestor statuses and all old
-		// ancestor statuses.
-		maxAncestors := 1 + len(btp.Status.Ancestors)
-		ancestors := make([]gatewayv1.PolicyAncestorStatus, 0, maxAncestors)
+		switch policy := object.(type) {
+		case *gatewayv1.BackendTLSPolicy:
+			prevStatus = policy.Status
+			setStatus = func(s gatewayv1.PolicyStatus) { policy.Status = s }
+		case policies.Policy:
+			prevStatus = policy.GetPolicyStatus()
+			setStatus = policy.SetPolicyStatus
+		default:
+			panic(fmt.Sprintf("unsupported policy type %T", object))
+		}
 
 		// keep all the ancestor statuses that belong to other controllers
-		for _, os := range btp.Status.Ancestors {
-			if string(os.ControllerName) != gatewayCtlrName {
-				ancestors = append(ancestors, os)
-			}
-		}
-
-		ancestors = append(ancestors, status.Ancestors...)
-
 		fullStatus := status
-		fullStatus.Ancestors = ancestors
-
-		if policyStatusEqual(gatewayCtlrName, btp.Status, fullStatus) {
-			return false
-		}
-
-		btp.Status = fullStatus
-		return true
-	}
-}
-
-func newNGFPolicyStatusSetter(
-	status gatewayv1.PolicyStatus,
-	gatewayCtlrName string,
-) Setter {
-	return func(object client.Object) (wasSet bool) {
-		policy := helpers.MustCastObject[policies.Policy](object)
-		prevStatus := policy.GetPolicyStatus()
-
-		// maxAncestors is the max number of ancestor statuses which is the sum of all new ancestor statuses and all old
-		// ancestor statuses.
-		maxAncestors := len(status.Ancestors) + len(prevStatus.Ancestors)
-		ancestors := make([]gatewayv1.PolicyAncestorStatus, 0, maxAncestors)
-
-		// keep all the ancestor statuses that belong to other controllers
-		for _, as := range prevStatus.Ancestors {
-			if string(as.ControllerName) != gatewayCtlrName {
-				ancestors = append(ancestors, as)
-			}
-		}
-
-		ancestors = append(ancestors, status.Ancestors...)
-
-		fullStatus := status
-		fullStatus.Ancestors = ancestors
+		fullStatus.Ancestors = append(
+			entriesNotOwnedBy(prevStatus.Ancestors, policyAncestorOwnedBy(gatewayCtlrName)),
+			status.Ancestors...,
+		)
 
 		if policyStatusEqual(gatewayCtlrName, prevStatus, fullStatus) {
 			return false
 		}
 
-		policy.SetPolicyStatus(fullStatus)
+		setStatus(fullStatus)
 		return true
 	}
 }
 
 func policyStatusEqual(gatewayCtlrName string, prev, cur gatewayv1.PolicyStatus) bool {
-	// Since other controllers may update Policy status we can't assume anything about the order of the
-	// statuses, and we have to ignore statuses written by other controllers when checking for equality.
-	// Therefore, we can't use slices.EqualFunc here because it cares about the order.
-
-	// First, we check if the prev status has any PolicyAncestorStatuses that are no longer present in the cur status.
-	for _, prevAncestor := range prev.Ancestors {
-		if prevAncestor.ControllerName != gatewayv1.GatewayController(gatewayCtlrName) {
-			continue
-		}
-
-		exists := slices.ContainsFunc(cur.Ancestors, func(curAncestor gatewayv1.PolicyAncestorStatus) bool {
-			return ancestorStatusEqual(prevAncestor, curAncestor)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	// Then, we check if the cur status has any PolicyAncestorStatuses that are no longer present in the prev status.
-	for _, curParent := range cur.Ancestors {
-		exists := slices.ContainsFunc(prev.Ancestors, func(prevAncestor gatewayv1.PolicyAncestorStatus) bool {
-			return ancestorStatusEqual(curParent, prevAncestor)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	return true
+	return statusEntriesEqual(prev.Ancestors, cur.Ancestors, policyAncestorOwnedBy(gatewayCtlrName), ancestorStatusEqual)
 }
 
 // groupsEqual returns whether two API group pointers refer to the same API group.
@@ -500,202 +384,47 @@ func ancestorStatusEqual(p1, p2 gatewayv1.PolicyAncestorStatus) bool {
 	return ConditionsEqual(p1.Conditions, p2.Conditions)
 }
 
-func newSnippetsFilterStatusSetter(
-	snippetsFilterStatus ngfAPI.SnippetsFilterStatus,
-	gatewayCtlrName string,
-) Setter {
+// controllerStatusesOf returns the controller statuses of a resource that reports status per controller.
+// Every such resource kind NGF writes status for must have a case here.
+func controllerStatusesOf(obj client.Object) *[]ngfAPI.ControllerStatus {
+	switch o := obj.(type) {
+	case *ngfAPI.SnippetsFilter:
+		return &o.Status.Controllers
+	case *ngfAPI.AuthenticationFilter:
+		return &o.Status.Controllers
+	case *ngfAPI.ExternalLoadBalancer:
+		return &o.Status.Controllers
+	default:
+		panic(fmt.Sprintf("unsupported resource type %T", obj))
+	}
+}
+
+// newControllerStatusSetter creates a Setter that sets the controller statuses of a SnippetsFilter,
+// an AuthenticationFilter or an ExternalLoadBalancer.
+func newControllerStatusSetter(controllers []ngfAPI.ControllerStatus, gatewayCtlrName string) Setter {
 	return func(obj client.Object) (wasSet bool) {
-		sf := helpers.MustCastObject[*ngfAPI.SnippetsFilter](obj)
+		liveControllers := controllerStatusesOf(obj)
 
-		// maxControllerStatus is the max number of controller statuses which is the sum of all new controller statuses
-		// and all old controller statuses.
-		maxControllerStatus := 1 + len(sf.Status.Controllers)
-		controllerStatuses := make([]ngfAPI.ControllerStatus, 0, maxControllerStatus)
+		// keep all the controller statuses that belong to other controllers
+		fullControllers := append(
+			entriesNotOwnedBy(*liveControllers, controllerStatusOwnedBy(gatewayCtlrName)),
+			controllers...,
+		)
 
-		for _, status := range sf.Status.Controllers {
-			if string(status.ControllerName) != gatewayCtlrName {
-				controllerStatuses = append(controllerStatuses, status)
-			}
-		}
-
-		controllerStatuses = append(controllerStatuses, snippetsFilterStatus.Controllers...)
-
-		fullStatus := snippetsFilterStatus
-		fullStatus.Controllers = controllerStatuses
-
-		if snippetsFilterStatusEqual(gatewayCtlrName, fullStatus.Controllers, sf.Status.Controllers) {
+		if controllerStatusesEqual(gatewayCtlrName, *liveControllers, fullControllers) {
 			return false
 		}
 
-		sf.Status = fullStatus
+		*liveControllers = fullControllers
 		return true
 	}
 }
 
-func snippetsFilterStatusEqual(gatewayCtlrName string, currStatus, prevStatus []ngfAPI.ControllerStatus) bool {
-	// Since other controllers may update snippetsFilter status we can't assume anything about the order of the statuses,
-	// and we have to ignore statuses written by other controllers when checking for equality.
-	// Therefore, we can't use slices.EqualFunc here because it cares about the order.
-
-	// First, we check if the prevStatus has any ControllerStatuses that are no longer present in the currStatus.
-	for _, prev := range prevStatus {
-		if prev.ControllerName != gatewayv1.GatewayController(gatewayCtlrName) {
-			continue
-		}
-
-		exists := slices.ContainsFunc(currStatus, func(currStatus ngfAPI.ControllerStatus) bool {
-			return snippetsStatusEqual(currStatus, prev)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	// Then, we check if the currStatus has any ControllerStatuses that are no longer present in the prevStatus.
-	for _, curr := range currStatus {
-		exists := slices.ContainsFunc(prevStatus, func(prevStatus ngfAPI.ControllerStatus) bool {
-			return snippetsStatusEqual(curr, prevStatus)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	return true
+func controllerStatusesEqual(gatewayCtlrName string, prevStatus, curStatus []ngfAPI.ControllerStatus) bool {
+	return statusEntriesEqual(prevStatus, curStatus, controllerStatusOwnedBy(gatewayCtlrName), controllerStatusEqual)
 }
 
-func snippetsStatusEqual(status1, status2 ngfAPI.ControllerStatus) bool {
-	if status1.ControllerName != status2.ControllerName {
-		return false
-	}
-
-	return ConditionsEqual(status1.Conditions, status2.Conditions)
-}
-
-func newAuthenticationFilterStatusSetter(afStatus ngfAPI.AuthenticationFilterStatus, gatewayCtlrName string) Setter {
-	return func(obj client.Object) (wasSet bool) {
-		af := helpers.MustCastObject[*ngfAPI.AuthenticationFilter](obj)
-
-		maxControllerStatus := 1 + len(af.Status.Controllers)
-		controllerStatuses := make([]ngfAPI.ControllerStatus, 0, maxControllerStatus)
-
-		for _, status := range af.Status.Controllers {
-			if string(status.ControllerName) != gatewayCtlrName {
-				controllerStatuses = append(controllerStatuses, status)
-			}
-		}
-
-		controllerStatuses = append(controllerStatuses, afStatus.Controllers...)
-
-		fullStatus := afStatus
-		fullStatus.Controllers = controllerStatuses
-
-		if authenticationFilterStatusEqual(gatewayCtlrName, fullStatus.Controllers, af.Status.Controllers) {
-			return false
-		}
-
-		af.Status = fullStatus
-		return true
-	}
-}
-
-func authenticationFilterStatusEqual(gatewayCtlrName string, currStatus, prevStatus []ngfAPI.ControllerStatus) bool {
-	for _, prev := range prevStatus {
-		if prev.ControllerName != gatewayv1.GatewayController(gatewayCtlrName) {
-			continue
-		}
-
-		exists := slices.ContainsFunc(currStatus, func(currStatus ngfAPI.ControllerStatus) bool {
-			return authenticationStatusEqual(currStatus, prev)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	for _, curr := range currStatus {
-		exists := slices.ContainsFunc(prevStatus, func(prevStatus ngfAPI.ControllerStatus) bool {
-			return authenticationStatusEqual(curr, prevStatus)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	return true
-}
-
-func authenticationStatusEqual(status1, status2 ngfAPI.ControllerStatus) bool {
-	if status1.ControllerName != status2.ControllerName {
-		return false
-	}
-
-	return ConditionsEqual(status1.Conditions, status2.Conditions)
-}
-
-func newExternalLoadBalancerStatusSetter(
-	elbStatus ngfAPI.ExternalLoadBalancerStatus,
-	gatewayCtlrName string,
-) Setter {
-	return func(obj client.Object) (wasSet bool) {
-		elb := helpers.MustCastObject[*ngfAPI.ExternalLoadBalancer](obj)
-
-		maxControllerStatus := 1 + len(elb.Status.Controllers)
-		controllerStatuses := make([]ngfAPI.ControllerStatus, 0, maxControllerStatus)
-
-		for _, status := range elb.Status.Controllers {
-			if string(status.ControllerName) != gatewayCtlrName {
-				controllerStatuses = append(controllerStatuses, status)
-			}
-		}
-
-		controllerStatuses = append(controllerStatuses, elbStatus.Controllers...)
-
-		fullStatus := elbStatus
-		fullStatus.Controllers = controllerStatuses
-
-		if externalLoadBalancerStatusEqual(gatewayCtlrName, fullStatus.Controllers, elb.Status.Controllers) {
-			return false
-		}
-
-		elb.Status = fullStatus
-		return true
-	}
-}
-
-func externalLoadBalancerStatusEqual(gatewayCtlrName string, currStatus, prevStatus []ngfAPI.ControllerStatus) bool {
-	for _, prev := range prevStatus {
-		if prev.ControllerName != gatewayv1.GatewayController(gatewayCtlrName) {
-			continue
-		}
-
-		exists := slices.ContainsFunc(currStatus, func(currStatus ngfAPI.ControllerStatus) bool {
-			return externalLoadBalancerControllerStatusEqual(currStatus, prev)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	for _, curr := range currStatus {
-		exists := slices.ContainsFunc(prevStatus, func(prevStatus ngfAPI.ControllerStatus) bool {
-			return externalLoadBalancerControllerStatusEqual(curr, prevStatus)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	return true
-}
-
-func externalLoadBalancerControllerStatusEqual(status1, status2 ngfAPI.ControllerStatus) bool {
+func controllerStatusEqual(status1, status2 ngfAPI.ControllerStatus) bool {
 	if status1.ControllerName != status2.ControllerName {
 		return false
 	}
@@ -757,30 +486,13 @@ func newInferencePoolStatusSetter(status inference.InferencePoolStatus) Setter {
 }
 
 func inferencePoolStatusEqual(prevParents, curParents []inference.ParentStatus) bool {
-	// Compare the previous and current parent statuses, ignoring order
-	// Check if any previous parent status is missing in the current status
-	for _, prevParent := range prevParents {
-		exists := slices.ContainsFunc(curParents, func(curParent inference.ParentStatus) bool {
-			return parentStatusEqual(prevParent, curParent)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	// Check if any current parent status is missing in the previous status
-	for _, curParent := range curParents {
-		exists := slices.ContainsFunc(prevParents, func(prevParent inference.ParentStatus) bool {
-			return parentStatusEqual(curParent, prevParent)
-		})
-
-		if !exists {
-			return false
-		}
-	}
-
-	return true
+	// NGF owns every parent status of an InferencePool, so none of them are skipped.
+	return statusEntriesEqual(
+		prevParents,
+		curParents,
+		func(inference.ParentStatus) bool { return true },
+		parentStatusEqual,
+	)
 }
 
 func parentStatusEqual(p1, p2 inference.ParentStatus) bool {

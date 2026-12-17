@@ -74,6 +74,14 @@ const (
 	// RouteReasonInvalidInferencePool is used when a InferencePool backendRef referenced by a Route is invalid.
 	RouteReasonInvalidInferencePool v1.RouteConditionReason = "InvalidInferencePool"
 
+	// RouteReasonSecretNotFound is used with the "ResolvedRefs" (false) condition when a Secret referenced by a
+	// Route does not exist.
+	RouteReasonSecretNotFound v1.RouteConditionReason = "SecretNotFound"
+
+	// RouteReasonInvalidSecret is used with the "ResolvedRefs" (false) condition when a Secret referenced by a
+	// Route exists but its contents are unusable.
+	RouteReasonInvalidSecret v1.RouteConditionReason = "InvalidSecret"
+
 	// RouteNoReadyEndpoints indicates that a Route has a backendRef to a backend Service, including an
 	// InferencePool's EndpointPicker, with no ready endpoints.
 	RouteNoReadyEndpoints v1.RouteConditionType = "gateway.nginx.org/NoReadyEndpoints"
@@ -697,6 +705,28 @@ func NewRouteResolvedRefsInvalidFilter(msg string) Condition {
 		Type:    string(v1.RouteConditionResolvedRefs),
 		Status:  metav1.ConditionFalse,
 		Reason:  string(RouteReasonInvalidFilter),
+		Message: msg,
+	}
+}
+
+// NewRouteResolvedRefsSecretNotFound returns a Condition that indicates that a Secret referenced by the Route
+// does not exist.
+func NewRouteResolvedRefsSecretNotFound(msg string) Condition {
+	return Condition{
+		Type:    string(v1.RouteConditionResolvedRefs),
+		Status:  metav1.ConditionFalse,
+		Reason:  string(RouteReasonSecretNotFound),
+		Message: msg,
+	}
+}
+
+// NewRouteResolvedRefsInvalidSecret returns a Condition that indicates that a Secret referenced by the Route
+// exists but cannot be used.
+func NewRouteResolvedRefsInvalidSecret(msg string) Condition {
+	return Condition{
+		Type:    string(v1.RouteConditionResolvedRefs),
+		Status:  metav1.ConditionFalse,
+		Reason:  string(RouteReasonInvalidSecret),
 		Message: msg,
 	}
 }

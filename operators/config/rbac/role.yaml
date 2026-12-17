@@ -195,6 +195,7 @@ rules:
   - authenticationfilters
   - snippetspolicies
   - wafpolicies
+  - mcproutes
   - externalloadbalancers
   - payloadprocessors
   verbs:
@@ -218,6 +219,7 @@ rules:
   - authenticationfilters/status
   - snippetspolicies/status
   - wafpolicies/status
+  - mcproutes/status
   - externalloadbalancers/status
   - payloadprocessors/status
   verbs:

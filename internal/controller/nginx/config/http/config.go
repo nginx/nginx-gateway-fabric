@@ -76,6 +76,8 @@ type Location struct {
 	AuthAPIKey *AuthAPIKey
 	// Guardrails holds the ai-guardrails (PayloadProcessor ExtProcess) configuration for this location.
 	Guardrails *GuardrailsConfig
+	// MCP holds the configuration for proxying MCP traffic to a member of an MCPRoute.
+	MCP *MCPConfig
 	// InferenceEPP holds the inference endpoint picker configuration for this location.
 	// When non-nil, the inference_epp Rust module directives are rendered.
 	InferenceEPP *InferenceEPPConfig
@@ -99,6 +101,10 @@ type Location struct {
 	ProxyPassRequestHeaders string
 	// HTTPMatchKey is the key for associating HTTP match rules, used for routing and NJS module logic.
 	HTTPMatchKey string
+	// MCPProtocolVersion, when non-empty, makes the location reject requests that aren't MCP transport requests:
+	// any method other than POST gets a 405, and a request without an Mcp-Method header, or with an
+	// MCP-Protocol-Version header other than this value, gets a 400.
+	MCPProtocolVersion string
 	// ProxyPass is the upstream backend (URL or name) to which requests are proxied.
 	ProxyPass string
 	// GuardrailsProxyPassVar, when non-empty, emits `set $guardrails_backend <value>;`
@@ -384,6 +390,15 @@ type InferenceEPPConfig struct {
 type AuthAPIKey struct {
 	// ResultVar is the composite map output variable name without `$`.
 	ResultVar string
+}
+
+// MCPConfig holds the values for proxying MCP traffic to a member of an MCPRoute.
+type MCPConfig struct {
+	// CredentialFile is the absolute path to a file that sets the Authorization header of the proxied request.
+	// It is included in the location. When empty, the member has no credential.
+	CredentialFile string
+	// ReadTimeout renders proxy_read_timeout, which must be long enough for streamed (SSE) responses.
+	ReadTimeout string
 }
 
 // GuardrailsConfig holds the values for the ai-guardrails module directives on a location.

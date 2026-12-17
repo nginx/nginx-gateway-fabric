@@ -262,6 +262,7 @@ Create namespaced RBAC rules.
   - accesspolicies
   - ratelimitpolicies
   - wafpolicies
+  - mcproutes
   {{- if .Values.nginxGateway.externalLoadBalancer.enable }}
   - externalloadbalancers
   {{- end }}
@@ -289,6 +290,7 @@ Create namespaced RBAC rules.
   - accesspolicies/status
   - ratelimitpolicies/status
   - wafpolicies/status
+  - mcproutes/status
   {{- if .Values.nginxGateway.externalLoadBalancer.enable }}
   - externalloadbalancers/status
   {{- end }}

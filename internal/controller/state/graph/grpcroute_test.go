@@ -446,6 +446,7 @@ func TestBuildGRPCRoutes(t *testing.T) {
 				createAllValidValidator(),
 				map[types.NamespacedName]*v1.HTTPRoute{},
 				grRoutes,
+				nil,
 				test.gateways,
 				snippetsFilters,
 				authenticationFilters,
@@ -455,6 +456,7 @@ func TestBuildGRPCRoutes(t *testing.T) {
 					Experimental: true,
 				},
 				listenerSets,
+				nil,
 			)
 			g.Expect(helpers.Diff(test.expected, routes)).To(BeEmpty())
 		})
@@ -1521,7 +1523,7 @@ func TestBuildGRPCRoute(t *testing.T) {
 				},
 				Conditions: []conditions.Condition{
 					conditions.NewRouteUnsupportedValue(
-						`spec.hostnames[0]: Invalid value: "": cannot be empty string`,
+						`Spec.hostnames[0]: Invalid value: "": cannot be empty string`,
 					),
 				},
 			},

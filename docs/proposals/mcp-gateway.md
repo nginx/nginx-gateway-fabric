@@ -403,7 +403,7 @@ the client, so it is a route hint, not a fence: what keeps tenants apart is each
 
 ### Credential injection
 
-Each member's credential is read from the `token` data key of a Secret in the route's namespace. The reference carries a name and no namespace, so another namespace's Secret cannot be named at all. The controller sets the `Authorization` header to `Bearer <token>` on proxied requests to that member. A client-supplied `Authorization` header is stripped first, the value reaches the data plane as a secret file ID rather than directive text so it never appears in `nginx.conf`, and it never reaches status, events or logs. The multi-member fan-out reuses this path unchanged.
+Each member's credential is read from the `token` data key of a Secret in the route's namespace. The reference carries a name and no namespace, so another namespace's Secret cannot be named at all. The controller sets the `Authorization` header to `Bearer <token>` on proxied requests to that member. A client-supplied `Authorization` header is stripped first, the value reaches the data plane as a secret file ID rather than directive text so it never appears in `nginx.conf`, and it never reaches status, events or logs. A member without a credential also has the client's `Authorization` header stripped, so a token sent to the gateway never leaks to a member. The multi-member fan-out reuses this path unchanged.
 
 The Secret is handled the way existing policies and authentication filters handle theirs, with no special case.
 The credential wins over every other `Authorization` header on the member's requests, including one an
@@ -802,6 +802,7 @@ where they may attach through `allowedRoutes`. This proposal describes the end s
   NGF merges an `HTTPRoute` and a `GRPCRoute` on the same host and path into one location set whose protocol is
   taken from whichever route is processed last,
   so `MCPRoute` should not join that merge without a defined rule.
+  An `MCPRoute`'s Exact path takes that URL from any `PathPrefix` or `RegularExpression` route that covers it, the same as an Exact `HTTPRoute`, so non-MCP requests to it get the MCP 400 and 405 responses rather than reaching the other route.
 
 - **Body validation as defense in depth.** Verifying the body's `method` against `Mcp-Method` would protect
   against a server that skips its own validation. The native JSON module is already built into the data-plane

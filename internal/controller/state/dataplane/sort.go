@@ -65,8 +65,18 @@ higherPriority will determine precedence by comparing len(headers), len(query pa
 and namespace name. It gives higher priority to rules with a method match. The other criteria are handled by NGINX.
 For GRPCRoute rules, match.Method and match.QueryParams are always nil/ 0 len. Our representation combines service
 and method into a path so that we perform "characters in a matching path" for GRPCRoute.
+
+MCPRoute rules come before the rules of other route kinds. On a path shared with other kinds, MCP rules only match
+requests carrying the MCP transport headers, so MCP requests reach the MCPRoute and other requests fall through.
 */
 func higherPriority(rule1, rule2 MatchRule) bool {
+	if rule1.MCP != nil && rule2.MCP == nil {
+		return true
+	}
+	if rule2.MCP != nil && rule1.MCP == nil {
+		return false
+	}
+
 	// Compare if a method exists on one of the matches but not the other.
 	// The match with the method specified wins.
 	if rule1.Match.Method != nil && rule2.Match.Method == nil {

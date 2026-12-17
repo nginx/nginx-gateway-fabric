@@ -297,10 +297,6 @@ type PathRule struct {
 	MatchRules []MatchRule
 	// Policies contains the list of policies that are applied to this PathRule.
 	Policies []policies.Policy
-	// GRPC indicates if this is a gRPC rule
-	GRPC bool
-	// HasInferenceBackends indicates whether the PathRule contains a backend for an inference workload.
-	HasInferenceBackends bool
 }
 
 // InvalidHTTPFilter is a special filter for handling the case when configured filters are invalid.
@@ -668,12 +664,26 @@ type MatchRule struct {
 	Source *metav1.ObjectMeta
 	// Guardrails holds the ai-guardrails (PayloadProcessor ExtProcess) configuration for the rule, if any.
 	Guardrails *GuardrailsConfig
+	// MCP holds the MCPRoute settings of the rule. It is nil for rules of other route types.
+	MCP *MCPSettings
 	// Filters holds the filters for the MatchRule.
 	Filters HTTPFilters
 	// Match holds the match for the rule.
 	Match Match
 	// BackendGroup is the group of Backends that the rule routes to.
 	BackendGroup BackendGroup
+	// GRPC indicates if this is a gRPC rule. Rules of different route types can share a PathRule.
+	GRPC bool
+	// Inference indicates whether the BackendGroup contains a backend for an inference workload.
+	Inference bool
+}
+
+// MCPSettings holds the MCPRoute settings of a MatchRule. The path of the member's MCP endpoint is
+// configured through the RequestURLRewrite filter of the MatchRule.
+type MCPSettings struct {
+	// CredentialFileID identifies the file (in AuthSecrets) that sets the Authorization header of requests to the
+	// member. It is empty if the member has no usable credential.
+	CredentialFileID AuthFileID
 }
 
 // GuardrailsConfig contains the ai-guardrails / ExtProcess configuration that must be emitted into the
@@ -712,6 +722,9 @@ type Match struct {
 type BackendGroup struct {
 	// Source is the NamespacedName of the HTTPRoute the group belongs to.
 	Source types.NamespacedName
+	// RouteType is the type of the route that the group belongs to. It keeps the groups of same-named routes of
+	// different types apart. The zero value is treated as an HTTPRoute.
+	RouteType graph.RouteType
 	// Backends is a list of Backends in the Group.
 	Backends []Backend
 	// RuleIdx is the index of the corresponding rule in the HTTPRoute.
@@ -729,7 +742,23 @@ type BackendGroup struct {
 // The RuleIdx may change for a given rule if an update is made to the HTTPRoute, but it will always match the index
 // of the rule in the stored HTTPRoute.
 func (bg *BackendGroup) Name() string {
-	return fmt.Sprintf("group_%s__%s_rule%d_pathRule%d", bg.Source.Namespace, bg.Source.Name, bg.RuleIdx, bg.PathRuleIdx)
+	// A Kubernetes namespace can't contain an underscore, so these prefixes can't clash with an HTTPRoute's group.
+	prefix := "group"
+	switch bg.RouteType {
+	case graph.RouteTypeGRPC:
+		prefix = "group_grpc"
+	case graph.RouteTypeMCP:
+		prefix = "group_mcp"
+	}
+
+	return fmt.Sprintf(
+		"%s_%s__%s_rule%d_pathRule%d",
+		prefix,
+		bg.Source.Namespace,
+		bg.Source.Name,
+		bg.RuleIdx,
+		bg.PathRuleIdx,
+	)
 }
 
 // Backend represents a Backend for a routing rule.

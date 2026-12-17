@@ -5,7 +5,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -66,7 +69,29 @@ const (
 
 	// GuardrailsTokenKey is the Secret key for the AI Guardrails ExtProcess bearer token.
 	GuardrailsTokenKey = "token"
+
+	// MCPTokenKey is the Secret key for the Bearer token injected into requests to an MCPRoute member.
+	MCPTokenKey = "token"
 )
+
+// bearerTokenRegex matches the RFC 6750 b64token syntax. It excludes every character that is special in an
+// NGINX configuration file, so a matching token can be written inside a quoted directive argument.
+var bearerTokenRegex = regexp.MustCompile(`^[A-Za-z0-9\-._~+/]+=*$`)
+
+// ParseBearerToken returns the Bearer token held in the Secret data value, with surrounding whitespace removed.
+// It returns an error if the token is empty or contains characters outside the RFC 6750 b64token syntax.
+func ParseBearerToken(data []byte) (string, error) {
+	token := strings.TrimSpace(string(data))
+	if token == "" {
+		return "", errors.New("the token is empty")
+	}
+
+	if !bearerTokenRegex.MatchString(token) {
+		return "", errors.New("the token must only contain letters, digits and the characters -._~+/ followed by =")
+	}
+
+	return token, nil
+}
 
 // CertificateBundle is used to submit certificate data to nginx that is kubernetes aware.
 type CertificateBundle struct {

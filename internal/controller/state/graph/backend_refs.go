@@ -135,6 +135,12 @@ func addBackendRefsToRules(
 				backendTLSPolicies,
 			)
 
+			// A member whose credential can't be resolved must not be programmed, so requests to it are rejected
+			// instead of being forwarded without the credential.
+			if rule.MCP.hasInvalidCredential() {
+				ref.Valid = false
+			}
+
 			backendRefs = append(backendRefs, ref)
 			if len(conds) > 0 {
 				route.Conditions = append(route.Conditions, conds...)
@@ -873,7 +879,7 @@ func validateRouteBackendRefAppProtocol(
 	// Currently we only support recognition of the Kubernetes Standard Application Protocols defined in KEP-3726.
 	switch appProtocol {
 	case AppProtocolTypeH2C:
-		if routeType == RouteTypeGRPC || routeType == RouteTypeHTTP {
+		if routeType == RouteTypeGRPC || routeType == RouteTypeHTTP || routeType == RouteTypeMCP {
 			return nil
 		}
 
@@ -932,6 +938,8 @@ func getRefGrantFromResourceForRoute(routeType RouteType, routeNs string) fromRe
 		return fromHTTPRoute(routeNs)
 	case RouteTypeGRPC:
 		return fromGRPCRoute(routeNs)
+	case RouteTypeMCP:
+		return fromMCPRoute(routeNs)
 	default:
 		panic(fmt.Errorf("unknown route type %s", routeType))
 	}

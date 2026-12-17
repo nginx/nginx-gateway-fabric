@@ -97,6 +97,14 @@ func fromGRPCRoute(namespace string) fromResource {
 	}
 }
 
+func fromMCPRoute(namespace string) fromResource {
+	return fromResource{
+		group:     ngfAPIGroup,
+		kind:      kinds.MCPRoute,
+		namespace: namespace,
+	}
+}
+
 func fromTLSRoute(namespace string) fromResource {
 	return fromResource{
 		group:     v1.GroupName,

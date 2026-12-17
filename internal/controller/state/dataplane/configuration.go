@@ -100,6 +100,9 @@ var (
 
 	crlBundleIDPrefix       = "crl_bundle"
 	guardrailsTokenIDPrefix = "guardrails_token_"
+	mcpCredentialIDPrefix   = "mcp_credential_" //nolint:gosec // file ID prefix, not a credential
+	mcpMethodHeader         = "Mcp-Method"
+	mcpProtocolHeader       = "MCP-Protocol-Version"
 )
 
 // BuildConfiguration builds the Configuration from the Graph.
@@ -245,6 +248,7 @@ func BuildConfiguration(
 	}
 
 	maps.Copy(config.AuthSecrets, buildGuardrailsAuthSecrets(gateway))
+	maps.Copy(config.AuthSecrets, buildMCPCredentialFiles(gateway))
 
 	return config
 }
@@ -1469,6 +1473,7 @@ func regexEscape(value string) string {
 func buildBackendGroups(servers []VirtualServer) []BackendGroup {
 	type key struct {
 		nsname      types.NamespacedName
+		routeType   graph.RouteType
 		ruleIdx     int
 		pathRuleIdx int
 	}
@@ -1484,6 +1489,7 @@ func buildBackendGroups(servers []VirtualServer) []BackendGroup {
 
 				k := key{
 					nsname:      group.Source,
+					routeType:   group.RouteType,
 					ruleIdx:     group.RuleIdx,
 					pathRuleIdx: group.PathRuleIdx,
 				}
@@ -1732,8 +1738,7 @@ func (hpr *hostPathRules) upsertRoute(
 ) {
 	routeNsName := client.ObjectKeyFromObject(route.Source)
 	hostnames := acceptedHostnamesForListener(route, listener)
-	grpc := route.RouteType == graph.RouteTypeGRPC
-	objectSrc := routeObjectMeta(route, grpc)
+	objectSrc := routeObjectMeta(route)
 
 	hpr.ensureHostEntries(hostnames, listener)
 
@@ -1759,6 +1764,16 @@ func (hpr *hostPathRules) upsertRoute(
 			}
 		}
 
+		if rule.MCP != nil {
+			// Requests are rewritten to the path of the member's MCP endpoint.
+			filters.RequestURLRewrite = &HTTPURLRewriteFilter{
+				Path: &HTTPPathModifier{
+					Type:        ReplaceFullPath,
+					Replacement: rule.MCP.Path,
+				},
+			}
+		}
+
 		pols := injectGatewayAccessPolicies(routeNsName, route.Policies, gateway)
 
 		guardrails := convertGraphGuardrails(route, client.ObjectKeyFromObject(gateway.Source), routeNsName, idx)
@@ -1767,7 +1782,7 @@ func (hpr *hostPathRules) upsertRoute(
 			hostnames,
 			rule,
 			idx,
-			grpc,
+			route.RouteType,
 			objectSrc,
 			filters,
 			guardrails,
@@ -1799,14 +1814,16 @@ func acceptedHostnamesForListener(route *graph.L7Route, listener *graph.Listener
 	return nil
 }
 
-// routeObjectMeta returns the concrete route ObjectMeta for use in emitted match rules, selecting
-// the underlying HTTPRoute or GRPCRoute object based on the route type.
-func routeObjectMeta(route *graph.L7Route, grpc bool) *metav1.ObjectMeta {
-	if grpc {
+// routeObjectMeta returns the ObjectMeta of the route's source object for use in emitted match rules.
+func routeObjectMeta(route *graph.L7Route) *metav1.ObjectMeta {
+	switch route.RouteType {
+	case graph.RouteTypeGRPC:
 		return &helpers.MustCastObject[*v1.GRPCRoute](route.Source).ObjectMeta
+	case graph.RouteTypeMCP:
+		return &helpers.MustCastObject[*ngfAPIv1alpha1.MCPRoute](route.Source).ObjectMeta
+	default:
+		return &helpers.MustCastObject[*v1.HTTPRoute](route.Source).ObjectMeta
 	}
-
-	return &helpers.MustCastObject[*v1.HTTPRoute](route.Source).ObjectMeta
 }
 
 // ensureHostEntries initializes per-host rule storage and records the most specific listener seen
@@ -1833,7 +1850,7 @@ func (hpr *hostPathRules) upsertRuleMatches(
 	hostnames []string,
 	rule graph.RouteRule,
 	ruleIdx int,
-	grpc bool,
+	routeType graph.RouteType,
 	objectSrc *metav1.ObjectMeta,
 	filters HTTPFilters,
 	guardrails *GuardrailsConfig,
@@ -1849,7 +1866,7 @@ func (hpr *hostPathRules) upsertRuleMatches(
 				match,
 				rule,
 				ruleIdx,
-				grpc,
+				routeType,
 				objectSrc,
 				filters,
 				guardrails,
@@ -1869,7 +1886,7 @@ func (hpr *hostPathRules) upsertMatchRule(
 	match v1.HTTPRouteMatch,
 	rule graph.RouteRule,
 	ruleIdx int,
-	grpc bool,
+	routeType graph.RouteType,
 	objectSrc *metav1.ObjectMeta,
 	filters HTTPFilters,
 	guardrails *GuardrailsConfig,
@@ -1891,7 +1908,6 @@ func (hpr *hostPathRules) upsertMatchRule(
 		hostRule.Policies = append(hostRule.Policies, pols...)
 	}
 
-	hostRule.GRPC = grpc
 	backendGroup, inferencePoolBackendExists := newBackendGroup(
 		rule.BackendRefs,
 		gatewayName,
@@ -1899,9 +1915,7 @@ func (hpr *hostPathRules) upsertMatchRule(
 		ruleIdx,
 		referencedServices,
 	)
-	if inferencePoolBackendExists {
-		hostRule.HasInferenceBackends = true
-	}
+	backendGroup.RouteType = routeType
 
 	hostRule.MatchRules = append(hostRule.MatchRules, MatchRule{
 		Source:       objectSrc,
@@ -1909,6 +1923,9 @@ func (hpr *hostPathRules) upsertMatchRule(
 		Filters:      filters,
 		Match:        convertMatch(match),
 		Guardrails:   guardrails,
+		MCP:          convertGraphMCP(rule.MCP),
+		GRPC:         routeType == graph.RouteTypeGRPC,
+		Inference:    inferencePoolBackendExists,
 	})
 
 	hpr.rulesPerHost[hostname][key] = hostRule
@@ -1935,6 +1952,7 @@ func (hpr *hostPathRules) buildServers() []VirtualServer {
 
 		for _, r := range rules {
 			sortMatchRules(r.MatchRules)
+			r.MatchRules = addMCPRequestMatch(r.MatchRules)
 
 			s.PathRules = append(s.PathRules, r)
 		}
@@ -2001,6 +2019,48 @@ func (hpr *hostPathRules) buildServers() []VirtualServer {
 	})
 
 	return servers
+}
+
+// addMCPRequestMatch makes the MCP match rules of a path that other route kinds share select only MCP requests,
+// which always carry Mcp-Method and MCP-Protocol-Version. MCP rules sort first, so without it they would take
+// every request on the path. Paths with only MCP rules are left alone so the 400 and 405 checks still answer
+// malformed requests.
+func addMCPRequestMatch(matchRules []MatchRule) []MatchRule {
+	hasMCP := slices.ContainsFunc(matchRules, func(mr MatchRule) bool { return mr.MCP != nil })
+	hasOther := slices.ContainsFunc(matchRules, func(mr MatchRule) bool { return mr.MCP == nil })
+	if !hasMCP || !hasOther {
+		return matchRules
+	}
+
+	// Copy so repeated builds don't add the match twice to the shared rules.
+	result := slices.Clone(matchRules)
+	for i := range result {
+		if result[i].MCP == nil {
+			continue
+		}
+
+		headers := slices.Clone(result[i].Match.Headers)
+
+		addMarker := func(name string) {
+			if slices.ContainsFunc(headers, func(h HTTPHeaderMatch) bool {
+				return strings.EqualFold(h.Name, name) && h.Type == MatchTypeRegularExpression && h.Value == ".+"
+			}) {
+				return
+			}
+
+			headers = append(headers, HTTPHeaderMatch{
+				Name:  name,
+				Value: ".+",
+				Type:  MatchTypeRegularExpression,
+			})
+		}
+
+		addMarker(mcpMethodHeader)
+		addMarker(mcpProtocolHeader)
+		result[i].Match.Headers = headers
+	}
+
+	return result
 }
 
 func buildSSL(listener *graph.Listener) *SSL {
@@ -2540,6 +2600,61 @@ func buildGuardrailsAuthSecrets(
 	return tokens
 }
 
+// GenerateMCPCredentialFileID is used to generate IDs for MCPRoute member credential files.
+func GenerateMCPCredentialFileID(namespace, name string) AuthFileID {
+	return AuthFileID(fmt.Sprintf("%s%s_%s", mcpCredentialIDPrefix, namespace, name))
+}
+
+// convertGraphMCP converts the MCP settings of a graph rule into the MCP settings of a MatchRule.
+// The credential is only referenced when it is usable, because that is the only case in which its file exists.
+func convertGraphMCP(mcp *graph.MCPRuleSettings) *MCPSettings {
+	if mcp == nil {
+		return nil
+	}
+
+	settings := &MCPSettings{}
+	if mcp.Token != "" {
+		settings.CredentialFileID = GenerateMCPCredentialFileID(mcp.CredentialSecret.Namespace, mcp.CredentialSecret.Name)
+	}
+
+	return settings
+}
+
+// buildMCPCredentialFiles collects the credential files of the MCPRoute members attached to this gateway's valid
+// listeners, keyed by their AuthFileID so they are written to the NGINX secrets directory.
+// Each file holds the directive that sets the Authorization header of the proxied request, so the token never
+// appears in nginx.conf.
+func buildMCPCredentialFiles(gateway *graph.Gateway) map[AuthFileID]AuthFileData {
+	files := make(map[AuthFileID]AuthFileData)
+	if gateway == nil {
+		return files
+	}
+
+	for _, l := range gateway.Listeners {
+		if !l.Valid {
+			continue
+		}
+
+		for _, route := range l.Routes {
+			if !route.Valid {
+				continue
+			}
+
+			for _, rule := range route.Spec.Rules {
+				if !rule.ValidMatches || rule.MCP == nil || rule.MCP.Token == "" {
+					continue
+				}
+
+				secret := rule.MCP.CredentialSecret
+				id := GenerateMCPCredentialFileID(secret.Namespace, secret.Name)
+				files[id] = AuthFileData(fmt.Sprintf("proxy_set_header Authorization \"Bearer %s\";\n", rule.MCP.Token))
+			}
+		}
+	}
+
+	return files
+}
+
 // moduleFlags holds booleans that indicate which optional NGINX modules must be loaded.
 type moduleFlags struct {
 	// GuardrailsEnabled is true when at least one location has a Guardrails config.
@@ -2555,10 +2670,10 @@ func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
 	for _, servers := range serverGroups {
 		for _, s := range servers {
 			for _, pr := range s.PathRules {
-				if pr.HasInferenceBackends {
-					flags.InferenceEnabled = true
-				}
 				for _, mr := range pr.MatchRules {
+					if mr.Inference {
+						flags.InferenceEnabled = true
+					}
 					if mr.Guardrails != nil {
 						flags.GuardrailsEnabled = true
 					}
