@@ -1136,6 +1136,7 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 		name             string
 		hasExistingError bool
 		applyFailed      bool
+		hasUpstreamError bool
 	}{
 		{
 			name:        "failed initial config schedules a retry and invalidates applied version",
@@ -1147,6 +1148,10 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 		{
 			name:             "successful initial config does not clear an existing config error",
 			hasExistingError: true,
+		},
+		{
+			name:             "successful initial config does not clear a retry while an upstream error remains",
+			hasUpstreamError: true,
 		},
 	}
 
@@ -1215,6 +1220,9 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 			if test.hasExistingError {
 				deployment.SetPodErrorStatus("other-pod", errors.New("existing config error"))
 			}
+			if test.hasUpstreamError {
+				deployment.SetLatestUpstreamError(errors.New("existing upstream error"))
+			}
 
 			conn := &agentgrpc.Connection{
 				ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
@@ -1238,6 +1246,9 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 				g.Expect(calls[0].err).To(MatchError(ContainSubstring("config validation failed")))
 				g.Expect(deployment.GetLatestConfigError()).To(MatchError(ContainSubstring("config validation failed")))
 				g.Expect(deployment.appliedConfigVersion).To(BeEmpty())
+			case test.hasUpstreamError:
+				g.Expect(calls).To(BeEmpty())
+				g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 			case test.hasExistingError:
 				g.Expect(calls).To(BeEmpty())
 				g.Expect(deployment.GetLatestConfigError()).To(MatchError("existing config error"))

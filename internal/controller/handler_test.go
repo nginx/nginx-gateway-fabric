@@ -664,6 +664,21 @@ var _ = Describe("eventHandler", func() {
 				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
 			})
 
+			It("keeps a pending retry while an upstream error remains", func() {
+				depNsName := types.NamespacedName{}
+				deployment := handler.cfg.nginxDeployments.LoadOrStore(ctx, depNsName, "gateway")
+				handler.cfg.configRetry.backoff.Duration = time.Hour
+				handler.cfg.configRetry.Reconcile(depNsName, errors.New("apply failed"))
+				deployment.SetLatestUpstreamError(errors.New("existing upstream error"))
+
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).To(HaveKey(depNsName))
+
+				deployment.SetLatestUpstreamError(nil)
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).ToNot(HaveKey(depNsName))
+			})
+
 			It("does not schedule a retry for a Deployment without a config apply error", func() {
 				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
 

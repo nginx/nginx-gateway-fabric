@@ -841,7 +841,7 @@ func (cs *commandService) setInitialConfig(
 		if cs.configRetry != nil {
 			cs.configRetry.Reconcile(conn.ParentName, applyErr)
 		}
-	} else if configErr == nil && cs.configRetry != nil {
+	} else if configErr == nil && deployment.GetLatestUpstreamError() == nil && cs.configRetry != nil {
 		cs.configRetry.Reconcile(conn.ParentName, nil)
 	}
 

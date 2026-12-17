@@ -358,7 +358,8 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 			upstreamErr := deployment.GetLatestUpstreamError()
 
 			activeDeployments[gw.DeploymentName] = struct{}{}
-			if h.cfg.configRetry != nil {
+			// Keep pending retries when only the upstream update is still in error.
+			if h.cfg.configRetry != nil && (configErr != nil || upstreamErr == nil) {
 				h.cfg.configRetry.Reconcile(gw.DeploymentName, configErr)
 			}
 
