@@ -17,6 +17,31 @@ use ngx::ffi::{
 use ngx::http::{HttpModule, HttpModuleLocationConf, HttpModuleMainConf, NgxHttpCoreModule};
 use ngx::ngx_conf_log_error;
 
+/// Build an envoy-types protobuf message with struct-literal syntax.
+///
+/// envoy-types 0.8 marks generated messages `#[non_exhaustive]`, so struct
+/// expressions (even with `..Default::default()`) don't compile outside that
+/// crate. This expands to `Default::default()` plus field assignments.
+macro_rules! pb {
+    ($t:path { $($body:tt)* }) => {{
+        let mut m = <$t>::default();
+        pb!(@fields m; $($body)*);
+        m
+    }};
+    (@fields $m:ident;) => {};
+    (@fields $m:ident; ..Default::default()) => {};
+    (@fields $m:ident; $f:ident : $v:expr, $($rest:tt)*) => {
+        $m.$f = $v;
+        pb!(@fields $m; $($rest)*);
+    };
+    (@fields $m:ident; $f:ident : $v:expr) => { $m.$f = $v; };
+    (@fields $m:ident; $f:ident, $($rest:tt)*) => {
+        $m.$f = $f;
+        pb!(@fields $m; $($rest)*);
+    };
+    (@fields $m:ident; $f:ident) => { $m.$f = $f; };
+}
+
 mod codec;
 mod config;
 mod error;
