@@ -105,7 +105,7 @@ on:
           Docker Distribution registry version for the service container.
         required: false
         type: string
-        default: '3.0.0' # renovate: datasource=docker depName=registry
+        default: '3.1.3' # renovate: datasource=docker depName=registry
       sbom_scanner_version:
         description: |
           BuildKit SBOM scanner version for SBOM attestation generation.
