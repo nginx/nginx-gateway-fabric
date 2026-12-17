@@ -382,10 +382,9 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 
 	// validator that returns the duration string unchanged (simulates valid duration).
 	durationValidator := &validationfakes.HTTPFieldsValidatorMock{
-		ValidateDurationFunc: func(duration string) (string, error) {
-			return duration, nil
-		},
-		ValidatePathFunc: func(string) error { return nil },
+		ValidateDurationFunc:   func(duration string) (string, error) { return duration, nil },
+		ValidatePathFunc:       func(string) error { return nil },
+		ValidateCookieNameFunc: func(string) error { return nil },
 	}
 
 	tests := []struct {
@@ -455,8 +454,6 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 			expectAccepted: true,
 		},
 		{
-			// Header SP is an unsupported field: Backend is not valid for routing (same
-			// treatment as spec.tls and spec.protocol) and Accepted=False is set.
 			name:             "header SP — not supported, Backend rejected with Accepted=False",
 			sp:               &gatewayv1.SessionPersistence{Type: &headerType},
 			expectedSPConfig: nil,

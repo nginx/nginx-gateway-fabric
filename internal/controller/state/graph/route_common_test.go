@@ -6224,6 +6224,7 @@ func TestProcessSessionPersistenceConfiguration(t *testing.T) {
 			}
 		}
 		v.ValidatePathFunc = func(string) error { return nil }
+		v.ValidateCookieNameFunc = func(string) error { return nil }
 		return v
 	}
 
@@ -6353,10 +6354,9 @@ func TestValidateSessionPersistence(t *testing.T) {
 
 	createDurationValidator := func() *validationfakes.HTTPFieldsValidatorMock {
 		v := &validationfakes.HTTPFieldsValidatorMock{}
-		v.ValidateDurationFunc = func(string) (string, error) {
-			return "", nil
-		}
+		v.ValidateDurationFunc = func(string) (string, error) { return "", nil }
 		v.ValidatePathFunc = func(string) error { return nil }
+		v.ValidateCookieNameFunc = func(string) error { return nil }
 		return v
 	}
 
@@ -6366,15 +6366,15 @@ func TestValidateSessionPersistence(t *testing.T) {
 			return "", errors.New("invalid duration format")
 		}
 		v.ValidatePathFunc = func(string) error { return nil }
+		v.ValidateCookieNameFunc = func(string) error { return nil }
 		return v
 	}
 
 	createInvalidPathValidator := func() *validationfakes.HTTPFieldsValidatorMock {
 		v := &validationfakes.HTTPFieldsValidatorMock{}
 		v.ValidateDurationFunc = func(string) (string, error) { return "", nil }
-		v.ValidatePathFunc = func(string) error {
-			return errors.New(`cannot contain \`)
-		}
+		v.ValidatePathFunc = func(string) error { return errors.New(`cannot contain \`) }
+		v.ValidateCookieNameFunc = func(string) error { return nil }
 		return v
 	}
 
@@ -6458,6 +6458,33 @@ func TestValidateSessionPersistence(t *testing.T) {
 				},
 			},
 			validator: createInvalidPathValidator(),
+		},
+		{
+			name: "session persistence returns error for invalid cookie name",
+			sessionPersistence: &gatewayv1.SessionPersistence{
+				Type: helpers.GetPointer(gatewayv1.CookieBasedSessionPersistence),
+				Cookie: &gatewayv1.CookieConfig{
+					Name: helpers.GetPointer[gatewayv1.CookieName]("#affinity"),
+				},
+			},
+			expectedErrors: routeRuleErrors{
+				warn: field.ErrorList{
+					field.Invalid(
+						sessionPersistencePath.Child("cookie").Child("name"),
+						gatewayv1.CookieName("#affinity"),
+						"invalid cookie name",
+					),
+				},
+			},
+			validator: func() *validationfakes.HTTPFieldsValidatorMock {
+				v := &validationfakes.HTTPFieldsValidatorMock{}
+				v.ValidateDurationFunc = func(string) (string, error) { return "", nil }
+				v.ValidatePathFunc = func(string) error { return nil }
+				v.ValidateCookieNameFunc = func(string) error {
+					return errors.New("invalid cookie name")
+				}
+				return v
+			}(),
 		},
 	}
 

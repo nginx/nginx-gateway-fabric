@@ -208,6 +208,24 @@ func validatePathInRegexMatch(path string) error {
 	return nil
 }
 
+const (
+	// cookieNameFmt is the CRD cookie-name token pattern minus '#' (NGINX comment) and '$' (NGINX variable).
+	cookieNameFmt    = `[A-Za-z0-9!%&'*+\-.^_` + "`" + `|~]+`
+	cookieNameErrMsg = "must contain only RFC 6265 token characters and must not contain '#' or '$'"
+)
+
+var (
+	cookieNameRegexp   = regexp.MustCompile("^" + cookieNameFmt + "$")
+	cookieNameExamples = []string{"session-id", "SESSIONID", "my.cookie"}
+)
+
+func validateCookieName(name string) error {
+	if !cookieNameRegexp.MatchString(name) {
+		return errors.New(k8svalidation.RegexError(cookieNameErrMsg, cookieNameFmt, cookieNameExamples...))
+	}
+	return nil
+}
+
 type HTTPDurationValidator struct{}
 
 func (d HTTPDurationValidator) ValidateDuration(duration string) (string, error) {
