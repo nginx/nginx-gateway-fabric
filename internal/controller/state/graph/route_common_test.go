@@ -6576,52 +6576,6 @@ func TestIsolateL7Listeners(t *testing.T) {
 	}
 }
 
-func TestRemoveHostnames(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name              string
-		hostnames         []string
-		removeHostnames   map[string]struct{}
-		expectedHostnames []string
-	}{
-		{
-			name:      "remove multiple hostnames",
-			hostnames: []string{"foo.example.com", "bar.example.com", "bar.com", "*.wildcard.com"},
-			removeHostnames: map[string]struct{}{
-				"foo.example.com": {},
-				"bar.example.com": {},
-			},
-			expectedHostnames: []string{"bar.com", "*.wildcard.com"},
-		},
-		{
-			name:      "remove all hostnames",
-			hostnames: []string{"foo.example.com", "bar.example.com", "bar.com", "*.wildcard.com"},
-			removeHostnames: map[string]struct{}{
-				"foo.example.com": {},
-				"bar.example.com": {},
-				"bar.com":         {},
-				"*.wildcard.com":  {},
-			},
-			expectedHostnames: []string{},
-		},
-		{
-			name:              "remove no hostnames",
-			hostnames:         []string{"foo.example.com", "bar.example.com", "bar.com", "*.wildcard.com"},
-			removeHostnames:   map[string]struct{}{},
-			expectedHostnames: []string{"foo.example.com", "bar.example.com", "bar.com", "*.wildcard.com"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-			result := removeHostnames(tt.hostnames, tt.removeHostnames)
-			g.Expect(result).To(Equal(tt.expectedHostnames))
-		})
-	}
-}
-
 func TestBindRoutesToListeners(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

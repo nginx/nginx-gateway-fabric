@@ -700,66 +700,52 @@ func isolateL4RouteListeners(routes []*L4Route, listenerHostPortMap map[string]h
 	}
 }
 
-// isolateHostnamesForParentRefs iterates through the parentRefs of a route to identify the list of accepted hostnames
-// for each listener. If any accepted hostname belongs to another listener with the same port, then
-// it removes those hostnames to ensure listener isolation.
-func isolateHostnamesForParentRefs(parentRef []ParentRef, listenerHostnameMap map[string]hostPort) {
-	for _, ref := range parentRef {
-		// when sectionName is nil we allow all listeners to attach to the route
-		if ref.SectionName == nil {
+// isolateHostnamesForParentRefs enforces listener isolation: when listeners on a Gateway share a port,
+// a hostname belongs to the most specific listener that matches it. Any accepted hostname that belongs to
+// another listener is removed from the listener the route is attached to.
+// For example, with listeners "*.example.com" and "foo.example.com" on the same port, a route attached to
+// "*.example.com" loses "foo.example.com".
+func isolateHostnamesForParentRefs(parentRefs []ParentRef, listeners map[string]hostPort) {
+	for _, ref := range parentRefs {
+		// A nil sectionName here means a port-only parentRef, which is not isolated.
+		if ref.SectionName == nil || ref.Attachment == nil {
 			continue
 		}
 
-		if ref.Attachment == nil {
-			continue
-		}
-
-		hostnamesToRemoves := make(map[string]struct{})
 		for i := range ref.Attachment.Listeners {
-			listenerAttachment := &ref.Attachment.Listeners[i]
-			currentHostname, ok := listenerHostnameMap[listenerAttachment.Key]
-			if !ok || len(listenerAttachment.AcceptedHostnames) == 0 {
+			attachment := &ref.Attachment.Listeners[i]
+			current, ok := listeners[attachment.Key]
+			if !ok || len(attachment.AcceptedHostnames) == 0 {
 				continue
 			}
 
-			for _, h := range listenerAttachment.AcceptedHostnames {
-				if hostnameShadowedByAnotherListener(ref, listenerAttachment, currentHostname.hostname, h, listenerHostnameMap) {
-					hostnamesToRemoves[h] = struct{}{}
+			kept := make([]string, 0, len(attachment.AcceptedHostnames))
+			for _, h := range attachment.AcceptedHostnames {
+				if !belongsToMoreSpecificListener(ref, attachment.Key, current, h, listeners) {
+					kept = append(kept, h)
 				}
 			}
-
-			isolatedHostnames := removeHostnames(listenerAttachment.AcceptedHostnames, hostnamesToRemoves)
-			listenerAttachment.AcceptedHostnames = isolatedHostnames
+			attachment.AcceptedHostnames = kept
 		}
 	}
 }
 
-// removeHostnames removes the hostnames that are part of toRemove slice.
-func removeHostnames(hostnames []string, toRemove map[string]struct{}) []string {
-	result := make([]string, 0, len(hostnames))
-	for _, hostname := range hostnames {
-		if _, exists := toRemove[hostname]; !exists {
-			result = append(result, hostname)
-		}
-	}
-	return result
-}
-
-// hostnameShadowedByAnotherListener reports whether an accepted hostname is shadowed by another listener.
-func hostnameShadowedByAnotherListener(
+// belongsToMoreSpecificListener reports whether another listener on the same Gateway and port has a more
+// specific hostname that also covers hostname. If so, that listener owns the hostname, not the current one.
+func belongsToMoreSpecificListener(
 	ref ParentRef,
-	attachment *ListenerAttachmentStatus,
-	currentHostname, hostname string,
-	listenerHostnameMap map[string]hostPort,
+	currentKey string,
+	current hostPort,
+	hostname string,
+	listeners map[string]hostPort,
 ) bool {
-	key := attachment.Key
-
-	for lName, lHostPort := range listenerHostnameMap {
-		if lName == key || !listenerCanShadowCurrentListener(ref, currentHostname, attachment.Port, lHostPort) {
+	for otherKey, other := range listeners {
+		if otherKey == currentKey || other.port != current.port || !listenersInSameGateway(ref, other) {
 			continue
 		}
 
-		if hostnameIsShadowed(currentHostname, hostname, lHostPort.hostname) {
+		if isMoreSpecificListenerHostname(other.hostname, current.hostname) &&
+			hostnameCoveredBy(hostname, other.hostname) {
 			return true
 		}
 	}
@@ -767,29 +753,13 @@ func hostnameShadowedByAnotherListener(
 	return false
 }
 
-// listenerCanShadowCurrentListener reports whether the other listener can make the current listener hostname-less.
-func listenerCanShadowCurrentListener(
-	ref ParentRef,
-	currentHostname string,
-	port v1.PortNumber,
-	other hostPort,
-) bool {
-	if !listenersInSameGateway(ref, other) {
+// isMoreSpecificListenerHostname reports whether the candidate listener hostname is narrower than the
+// current one. An empty hostname matches everything, so any hostname is more specific than it.
+func isMoreSpecificListenerHostname(candidate, current string) bool {
+	if candidate == "" || candidate == current || !match(current, candidate) {
 		return false
 	}
-
-	// skip comparison if it is a catch all listener block
-	if other.hostname == "" {
-		return false
-	}
-
-	// Two listeners with the same hostname are peers, not shadowers.
-	if currentHostname != "" && other.hostname == currentHostname {
-		return false
-	}
-
-	// A listener on another port is a separate listener, so a shared hostname needs no isolation.
-	return other.port == port
+	return GetMoreSpecificHostname(candidate, current) == candidate
 }
 
 // listenersInSameGateway reports whether a parentRef and listener belong to the same Gateway.
@@ -801,36 +771,12 @@ func listenersInSameGateway(ref ParentRef, hp hostPort) bool {
 	return ref.NamespacedName == hp.parentRefNsName
 }
 
-// hostnameIsShadowed reports whether an accepted hostname is fully covered by a more specific listener hostname.
-func hostnameIsShadowed(currentHostname, hostname, otherHostname string) bool {
-	if otherHostname == "" || otherHostname == currentHostname {
-		return false
-	}
-	if !listenerHostnameIsMoreSpecific(otherHostname, currentHostname) {
-		return false
-	}
-	return hostnameCoveredBy(hostname, otherHostname)
-}
-
-// listenerHostnameIsMoreSpecific reports whether the candidate listener hostname is more specific than current.
-func listenerHostnameIsMoreSpecific(candidate, current string) bool {
-	if candidate == "" || candidate == current {
-		return false
-	}
-	if current == "" {
-		return true
-	}
-	if !match(candidate, current) {
-		return false
-	}
-	return GetMoreSpecificHostname(candidate, current) == candidate
-}
-
 // hostnameCoveredBy reports whether an accepted hostname is fully covered by the candidate listener hostname.
 func hostnameCoveredBy(hostname, candidate string) bool {
 	if hostname == candidate {
 		return true
 	}
+	// A wildcard hostname also matches hosts the candidate does not (e.g. "*.example.com" vs "foo.example.com").
 	if strings.HasPrefix(hostname, "*.") {
 		return false
 	}
