@@ -1444,7 +1444,7 @@ func (rm *ResourceManager) Delete(
 	options := TestOptions(opts...)
 	if err := rm.K8sClient.Delete(ctx, obj, deleteOpts...); err != nil {
 		if options.logEnabled {
-			GinkgoWriter.Printf("Could not delete k8s resource %q: %w\n", obj.GetName(), err)
+			GinkgoWriter.Printf("Could not delete k8s resource %q: %v\n", obj.GetName(), err)
 		}
 
 		return err
