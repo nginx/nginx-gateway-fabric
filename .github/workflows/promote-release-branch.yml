@@ -47,6 +47,12 @@ run-name: >-
   ${{ inputs.mode == 'check' && '[CHECK] ' || (inputs.mode == 'promote-and-verify' && '[VERIFY] ' || '') }}Promote ${{ inputs.release_version }}
   by @${{ github.actor }}
 
+# Serialises promotions so two dispatches cannot race on the push or
+# double-dispatch publish.
+concurrency:
+  group: promote-release-branch
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: bash
@@ -60,6 +66,7 @@ jobs:
   runner:
     name: Check the internal runner
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     if: github.repository == vars.INTERNAL_REPOSITORY
     steps:
       - name: Assert the internal runner is configured
@@ -76,6 +83,7 @@ jobs:
     # The internal runner, like prep and publish: this is the step that moves
     # the release onto the public branch.
     runs-on: ${{ vars.INTERNAL_RUNNER }}
+    timeout-minutes: 15
     if: github.repository == vars.INTERNAL_REPOSITORY
     permissions:
       contents: read
