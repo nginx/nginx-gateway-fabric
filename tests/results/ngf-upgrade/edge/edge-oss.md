@@ -6,54 +6,46 @@ NGINX Plus: false
 
 NGINX Gateway Fabric:
 
-- Commit: ea67c576e39284e758352dda72242024cc98fa7f
-- Date: 2026-10-01T15:28:08Z
+- Commit: c39dcdc656fb227705c0c0e884e5323627bc818b
+- Date: 2026-12-15T09:25:15Z
 - Dirty: false
 
 GKE Cluster:
 
 - Node count: 12
-- k8s version: v1.35.8-gke.1225000
+- k8s version: v1.36.6-gke.1146000
 - vCPUs per node: 16
-- RAM per node: 65848288Ki
+- RAM per node: 65848228Ki
 - Max pods per node: 110
 - Zone: us-west1-b
 - Instance Type: n2d-standard-16
 
-## Test: Send https /tea traffic
-
-```text
-Requests      [total, rate, throughput]         6000, 100.01, 99.76
-Duration      [total, attack, wait]             59.995s, 59.992s, 2.837ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  553.907µs, 195.649ms, 1.239ms, 12.892ms, 1.904s, 4.063s, 4.603s
-Bytes In      [total, mean]                     921690, 153.62
-Bytes Out     [total, mean]                     0, 0.00
-Success       [ratio]                           99.75%
-Status Codes  [code:count]                      0:15  200:5985  
-Error Set:
-Get "https://cafe.example.com/tea": read tcp 10.138.0.90:50973->10.138.0.39:443: read: connection reset by peer
-Get "https://cafe.example.com/tea": read tcp 10.138.0.90:60533->10.138.0.39:443: read: connection reset by peer
-Get "https://cafe.example.com/tea": read tcp 10.138.0.90:38049->10.138.0.39:443: read: connection reset by peer
-Get "https://cafe.example.com/tea": dial tcp 0.0.0.0:0->10.138.0.39:443: connect: connection refused
-```
-
-![https-oss.png](https-oss.png)
-
 ## Test: Send http /coffee traffic
 
 ```text
-Requests      [total, rate, throughput]         6000, 100.01, 99.75
-Duration      [total, attack, wait]             59.999s, 59.994s, 5.136ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  445.683µs, 195.13ms, 1.23ms, 9.284ms, 1.906s, 4.051s, 4.585s
-Bytes In      [total, mean]                     957600, 159.60
+Requests      [total, rate, throughput]         6000, 100.02, 100.02
+Duration      [total, attack, wait]             59.991s, 59.99s, 1.082ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  718.958µs, 1.073ms, 1.04ms, 1.241ms, 1.315ms, 1.611ms, 10.522ms
+Bytes In      [total, mean]                     956010, 159.34
 Bytes Out     [total, mean]                     0, 0.00
-Success       [ratio]                           99.75%
-Status Codes  [code:count]                      0:15  200:5985  
+Success       [ratio]                           100.00%
+Status Codes  [code:count]                      200:6000  
 Error Set:
-Get "http://cafe.example.com/coffee": read tcp 10.138.0.90:41309->10.138.0.39:80: read: connection reset by peer
-Get "http://cafe.example.com/coffee": read tcp 10.138.0.90:41279->10.138.0.39:80: read: connection reset by peer
-Get "http://cafe.example.com/coffee": read tcp 10.138.0.90:46555->10.138.0.39:80: read: connection reset by peer
-Get "http://cafe.example.com/coffee": dial tcp 0.0.0.0:0->10.138.0.39:80: connect: connection refused
 ```
 
 ![http-oss.png](http-oss.png)
+
+## Test: Send https /tea traffic
+
+```text
+Requests      [total, rate, throughput]         6000, 100.02, 100.02
+Duration      [total, attack, wait]             59.991s, 59.99s, 1.221ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  706.625µs, 1.131ms, 1.113ms, 1.315ms, 1.393ms, 1.678ms, 17.071ms
+Bytes In      [total, mean]                     919958, 153.33
+Bytes Out     [total, mean]                     0, 0.00
+Success       [ratio]                           100.00%
+Status Codes  [code:count]                      200:6000  
+Error Set:
+```
+
+![https-oss.png](https-oss.png)
