@@ -1546,6 +1546,26 @@ func validateSessionPersistenceConfig(
 		}
 	}
 
+	if sp.Cookie != nil && sp.Cookie.Name != nil {
+		if err := validator.ValidateCookieName(string(*sp.Cookie.Name)); err != nil {
+			errors.warn = append(errors.warn, field.Invalid(
+				path.Child("cookie").Child("name"),
+				*sp.Cookie.Name,
+				err.Error(),
+			))
+		}
+	}
+
+	if sp.Cookie != nil && sp.Cookie.Path != nil {
+		if err := validator.ValidatePath(*sp.Cookie.Path); err != nil {
+			errors.warn = append(errors.warn, field.Invalid(
+				path.Child("cookie").Child("path"),
+				*sp.Cookie.Path,
+				err.Error(),
+			))
+		}
+	}
+
 	return timeout, errors
 }
 
