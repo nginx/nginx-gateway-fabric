@@ -417,20 +417,27 @@ func (p *poller) pushBundleToDeployments(bundleKey graph.WAFBundleKey, data []by
 		deployment.FileLock.Lock()
 		msg := deployment.UpdateWAFBundle(bundlePath, data)
 		if msg != nil {
-			applied := deployment.GetBroadcaster().Send(*msg)
+			applied := deployment.SendConfig(*msg)
+
+			var applyErr error
 			if applied {
 				p.logger.Info(
 					"Pushed updated WAF bundle to deployment",
 					"deployment", depName,
 				)
+				applyErr = deployment.RecordConfigApplyResult(msg.ConfigVersion)
 			} else {
-				p.logger.V(1).Info(
-					"No subscribers for deployment, bundle stored but not pushed",
-					"deployment", depName,
-				)
+				applyErr = deployment.GetConfigurationStatus()
+				if applyErr == nil {
+					p.logger.V(1).Info(
+						"No subscribers for deployment, bundle stored but not pushed",
+						"deployment", depName,
+					)
+				}
 			}
+			deployment.SetLatestConfigError(applyErr)
 
-			if applyErr := deployment.RecordConfigApplyResult(msg.ConfigVersion); applyErr != nil {
+			if applyErr != nil {
 				allApplied = false
 				p.logger.Error(
 					applyErr,

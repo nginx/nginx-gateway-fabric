@@ -2,6 +2,7 @@ package broadcast_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,4 +254,152 @@ func TestCancelSubscription_UnblocksPublisherListenerDidNotReceiveMessage(t *tes
 
 	// Returns false because listener context was canceled before message was received
 	g.Eventually(sendDone).Should(Receive(BeFalse()))
+}
+
+func TestSend_TimesOutStalledListenerOnResponse(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(100*time.Millisecond))
+
+	stalled := broadcaster.Subscribe()
+	healthy := broadcaster.Subscribe()
+	time.Sleep(30 * time.Millisecond)
+
+	// Healthy listener acknowledges every message; stalled listener reads ListenCh but never responds.
+	go func() {
+		for {
+			select {
+			case <-t.Context().Done():
+				return
+			case <-healthy.ListenCh:
+				healthy.ResponseCh <- struct{}{}
+			}
+		}
+	}()
+	go func() {
+		select {
+		case <-t.Context().Done():
+		case <-stalled.ListenCh:
+		}
+	}()
+
+	msg := broadcast.NginxAgentMessage{
+		ConfigVersion: "v1",
+		Type:          broadcast.ConfigApplyRequest,
+	}
+
+	sendDone := make(chan bool, 1)
+	go func() {
+		sendDone <- broadcaster.Send(msg)
+	}()
+
+	// Healthy listener acks while stalled listener times out and is evicted.
+	g.Eventually(sendDone, time.Second).Should(Receive(BeTrue()))
+	g.Expect(stalled.TimedOut).To(BeClosed())
+	g.Expect(stalled.Done).To(BeClosed())
+
+	// Subsequent Send should complete immediately because the stalled listener was removed.
+	secondDone := make(chan bool, 1)
+	go func() {
+		secondDone <- broadcaster.Send(broadcast.NginxAgentMessage{
+			ConfigVersion: "v2",
+			Type:          broadcast.ConfigApplyRequest,
+		})
+	}()
+	g.Eventually(secondDone, time.Second).Should(Receive(BeTrue()))
+}
+
+func TestSend_TimesOutSoleStalledListenerReturnsFalse(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(100*time.Millisecond))
+
+	// Subscriber never reads ListenCh.
+	stalled := broadcaster.Subscribe()
+	time.Sleep(30 * time.Millisecond)
+
+	sendDone := make(chan bool, 1)
+	go func() {
+		sendDone <- broadcaster.Send(broadcast.NginxAgentMessage{
+			ConfigVersion: "v1",
+			Type:          broadcast.ConfigApplyRequest,
+		})
+	}()
+
+	g.Eventually(sendDone, time.Second).Should(Receive(BeFalse()))
+	g.Expect(stalled.TimedOut).To(BeClosed())
+	g.Expect(stalled.Done).To(BeClosed())
+}
+
+func TestSend_OnTimeoutSynchronousAndNotCalledOnUnsubscribe(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	var timeoutCalls atomic.Int32
+	broadcaster := broadcast.NewDeploymentBroadcaster(
+		t.Context(),
+		broadcast.WithAckTimeout(80*time.Millisecond),
+		broadcast.WithOnTimeout(func(string) {
+			timeoutCalls.Add(1)
+		}),
+	)
+
+	// Subscribed listener that never reads ListenCh should be evicted synchronously before Send returns.
+	stalled := broadcaster.Subscribe()
+	// Subscribed listener that unsubscribes before Send must not trigger onTimeout.
+	unsubbed := broadcaster.Subscribe()
+	time.Sleep(25 * time.Millisecond)
+	broadcaster.CancelSubscription(unsubbed.ID)
+	g.Eventually(unsubbed.Done, time.Second).Should(BeClosed())
+
+	applied := broadcaster.Send(broadcast.NginxAgentMessage{
+		ConfigVersion: "v1",
+		Type:          broadcast.ConfigApplyRequest,
+	})
+	g.Expect(applied).To(BeFalse())
+	// onTimeout must already have run synchronously before Send returned.
+	g.Expect(timeoutCalls.Load()).To(Equal(int32(1)))
+	g.Expect(stalled.TimedOut).To(BeClosed())
+	g.Expect(stalled.Done).To(BeClosed())
+	g.Expect(unsubbed.TimedOut).ToNot(BeClosed())
+}
+
+func TestSend_OnTimeoutRunsBeforeSubscriberNotified(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	var recorded atomic.Bool
+	broadcaster := broadcast.NewDeploymentBroadcaster(
+		t.Context(),
+		broadcast.WithAckTimeout(60*time.Millisecond),
+		broadcast.WithOnTimeout(func(string) {
+			// Delay slightly so any buggy notify-before-record ordering fails deterministically.
+			time.Sleep(25 * time.Millisecond)
+			recorded.Store(true)
+		}),
+	)
+
+	stalled := broadcaster.Subscribe()
+	time.Sleep(25 * time.Millisecond)
+
+	seenRecorded := make(chan bool, 1)
+	go func() {
+		select {
+		case <-stalled.TimedOut:
+			seenRecorded <- recorded.Load()
+		case <-stalled.Done:
+			seenRecorded <- recorded.Load()
+		}
+	}()
+
+	applied := broadcaster.Send(broadcast.NginxAgentMessage{
+		ConfigVersion: "v1",
+		Type:          broadcast.ConfigApplyRequest,
+	})
+	g.Expect(applied).To(BeFalse())
+	g.Eventually(seenRecorded, time.Second).Should(Receive(BeTrue()))
+	g.Expect(stalled.TimedOut).To(BeClosed())
+	g.Expect(stalled.Done).To(BeClosed())
 }

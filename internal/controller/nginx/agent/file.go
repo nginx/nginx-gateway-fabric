@@ -250,9 +250,7 @@ func (fs *fileService) UpdateOverview(
 		fileNames = append(fileNames, f.GetFileMeta().GetName())
 	}
 
-	deployment.FileLock.Lock()
-	deployment.latestFileNames = fileNames
-	deployment.FileLock.Unlock()
+	deployment.SetLatestFileNames(fileNames)
 
 	return &pb.UpdateOverviewResponse{}, nil
 }
