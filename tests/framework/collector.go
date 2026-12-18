@@ -16,8 +16,16 @@ const (
 	collectorChartVersion = "0.184.3"
 )
 
-// InstallCollector installs the otel-collector.
-func InstallCollector() ([]byte, error) {
+// DefaultCollectorValuesFile is the Helm values file used by InstallCollector when no file is given.
+const DefaultCollectorValuesFile = "manifests/telemetry/collector-values.yaml"
+
+// InstallCollector installs the otel-collector. An optional Helm values file replaces the default one.
+func InstallCollector(valuesFile ...string) ([]byte, error) {
+	values := DefaultCollectorValuesFile
+	if len(valuesFile) > 0 && valuesFile[0] != "" {
+		values = valuesFile[0]
+	}
+
 	ctx := context.Background()
 	repoAddArgs := []string{
 		"repo",
@@ -46,7 +54,7 @@ func InstallCollector() ([]byte, error) {
 		"--create-namespace",
 		"--namespace", CollectorNamespace,
 		"--version", collectorChartVersion,
-		"-f", "manifests/telemetry/collector-values.yaml",
+		"-f", values,
 		"--wait",
 	}
 
