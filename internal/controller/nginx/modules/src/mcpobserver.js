@@ -5,6 +5,8 @@
 const MAX_BYTES = 65536;
 const RPC_STATUS_CODE_VAR = 'ngf_mcp_rpc_status_code';
 const SERVER_NAME_VAR = 'ngf_mcp_server_name';
+const RESPONSE_ERROR_VAR = 'ngf_mcp_response_error';
+const OTHER_ERROR = '_OTHER';
 const SAMPLED_VAR = 'ngf_mcp_sampled';
 
 // Returns true if the request is traced. The variable holds the location's otel_trace value:
@@ -29,7 +31,7 @@ function observable(r) {
 
 // Returns the values for the response-side attributes from a parsed JSON-RPC response.
 function extract(message) {
-	const values = { rpcStatusCode: '', serverName: '' };
+	const values = { rpcStatusCode: '', serverName: '', errorType: '' };
 	if (!message || typeof message !== 'object' || Array.isArray(message)) {
 		return values;
 	}
@@ -40,13 +42,19 @@ function extract(message) {
 	const error = message.error;
 	if (error && typeof error === 'object' && Number.isInteger(error.code)) {
 		values.rpcStatusCode = String(error.code);
+		values.errorType = values.rpcStatusCode;
 	}
 
 	const result = message.result;
-	if (result && typeof result === 'object' && result.serverInfo) {
-		const name = result.serverInfo.name;
-		if (typeof name === 'string') {
-			values.serverName = name;
+	if (result && typeof result === 'object') {
+		if (result.isError === true && values.errorType === '') {
+			values.errorType = OTHER_ERROR;
+		}
+		if (result.serverInfo) {
+			const name = result.serverInfo.name;
+			if (typeof name === 'string') {
+				values.serverName = name;
+			}
 		}
 	}
 
@@ -102,6 +110,7 @@ function observe(r, data, flags) {
 	const values = extract(message);
 	r.variables[RPC_STATUS_CODE_VAR] = values.rpcStatusCode;
 	r.variables[SERVER_NAME_VAR] = values.serverName;
+	r.variables[RESPONSE_ERROR_VAR] = values.errorType;
 }
 
 export default {
@@ -112,5 +121,6 @@ export default {
 	MAX_BYTES,
 	RPC_STATUS_CODE_VAR,
 	SERVER_NAME_VAR,
+	RESPONSE_ERROR_VAR,
 	SAMPLED_VAR,
 };

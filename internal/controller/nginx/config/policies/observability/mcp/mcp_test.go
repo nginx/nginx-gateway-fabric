@@ -57,6 +57,7 @@ func TestReservedKeys(t *testing.T) {
 	g.Expect(mcp.Variable("team")).To(BeEmpty())
 	g.Expect(mcp.IsResponseSide(mcp.KeyRPCStatusCode)).To(BeTrue())
 	g.Expect(mcp.IsResponseSide(mcp.KeyServerName)).To(BeTrue())
+	g.Expect(mcp.IsResponseSide(mcp.KeyErrorType)).To(BeTrue())
 	g.Expect(mcp.IsResponseSide(mcp.KeyMethodName)).To(BeFalse())
 }
 
@@ -75,13 +76,17 @@ func TestHTTPConfig(t *testing.T) {
 		"js_import ngf_mcp from modules/njs/mcpobserver.js;",
 		"js_var $ngf_mcp_rpc_status_code;",
 		"js_var $ngf_mcp_server_name;",
+		"js_var $ngf_mcp_response_error;",
 		"json_set $ngf_mcp_body_method $request_body method;",
 		"default \"_OTHER\";",
 		"map $ngf_mcp_method $ngf_mcp_tool_name {",
 		"map $ngf_mcp_method $ngf_mcp_operation_name {",
 		"\"tools/call\" \"execute_tool\";",
 		"map \"$ngf_mcp_method|$ngf_mcp_tool_name\" $ngf_mcp_span_name {",
-		"map $status $ngf_mcp_error_type {\n    volatile;\n    \"~^[45]\\d\\d$\" $status;",
+		"map \"$ngf_mcp_response_error|$status\" $ngf_mcp_error_type {\n    volatile;\n" +
+			"    \"~^_OTHER\\|(?<ngf_mcp_error_other_status>[45]\\d\\d)$\" $ngf_mcp_error_other_status;\n" +
+			"    \"~^(?<ngf_mcp_error_response>[^|]+)\\|\" $ngf_mcp_error_response;\n" +
+			"    \"~^\\|(?<ngf_mcp_error_status>[45]\\d\\d)$\" $ngf_mcp_error_status;\n    default \"\";\n}",
 		"map $ngf_mcp_method $ngf_mcp_request_id {",
 		"map $ngf_mcp_method $ngf_mcp_protocol_version {",
 		"map $ngf_mcp_method $ngf_mcp_client_name {",
@@ -89,6 +94,9 @@ func TestHTTPConfig(t *testing.T) {
 		"map $ngf_mcp_body_tool $ngf_mcp_tool_value {\n    \"~(?s)^(\\{.*\\}|\\[.*\\])$\" \"\";\n" +
 			"    \"~(?s)^(?<ngf_mcp_tool_prefix>.{0,256})(?![\\x80-\\xbf])\" $ngf_mcp_tool_prefix;\n}",
 		"map $ngf_mcp_body_id $ngf_mcp_id_value {",
+		"map \"$ngf_mcp_body_jsonrpc|$ngf_mcp_id_value\" $ngf_mcp_request_id_value {\n" +
+			"    \"~^2\\.0\\|null$\" \"\";\n" +
+			"    \"~(?s)^2\\.0\\|(?<ngf_mcp_request_id>.*)$\" $ngf_mcp_request_id;\n    default \"\";\n}",
 		"map $ngf_mcp_body_client $ngf_mcp_client_value {",
 		"map $ngf_mcp_any_version $ngf_mcp_version_value {",
 		"\"tools/call\" $ngf_mcp_tool_value;",

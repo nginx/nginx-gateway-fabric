@@ -24,6 +24,7 @@ function createRequest(
 function expectVariablesUnset(r) {
 	expect(r.variables[mcp.RPC_STATUS_CODE_VAR]).to.equal(undefined);
 	expect(r.variables[mcp.SERVER_NAME_VAR]).to.equal(undefined);
+	expect(r.variables[mcp.RESPONSE_ERROR_VAR]).to.equal(undefined);
 }
 
 function send(r, chunks) {
@@ -37,42 +38,67 @@ describe('extract', () => {
 		{
 			name: 'returns the JSON-RPC error code',
 			msg: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'bad' } },
-			expected: { rpcStatusCode: '-32602', serverName: '' },
+			expected: { rpcStatusCode: '-32602', serverName: '', errorType: '-32602' },
 		},
 		{
 			name: 'returns the server name from an initialize result',
 			msg: { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 'weather' } } },
-			expected: { rpcStatusCode: '', serverName: 'weather' },
+			expected: { rpcStatusCode: '', serverName: 'weather', errorType: '' },
 		},
 		{
 			name: 'returns empty values for a successful result',
 			msg: { jsonrpc: '2.0', id: 1, result: { content: [] } },
-			expected: { rpcStatusCode: '', serverName: '' },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
 		},
 		{
 			name: 'returns empty values when jsonrpc is not 2.0',
 			msg: { id: 1, error: { code: -32602 } },
-			expected: { rpcStatusCode: '', serverName: '' },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
 		},
 		{
 			name: 'returns empty values for a non-integer error code',
 			msg: { jsonrpc: '2.0', id: 1, error: { code: 'x' } },
-			expected: { rpcStatusCode: '', serverName: '' },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
 		},
 		{
 			name: 'returns empty values for a non-string server name',
 			msg: { jsonrpc: '2.0', id: 1, result: { serverInfo: { name: 5 } } },
-			expected: { rpcStatusCode: '', serverName: '' },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
 		},
 		{
 			name: 'returns empty values for an array',
 			msg: [{ jsonrpc: '2.0', id: 1, error: { code: -32602 } }],
-			expected: { rpcStatusCode: '', serverName: '' },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
+		},
+		{
+			name: 'returns _OTHER for a tool result with isError true',
+			msg: { jsonrpc: '2.0', id: 1, result: { content: [], isError: true } },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '_OTHER' },
+		},
+		{
+			name: 'returns an empty error type for a tool result with isError false',
+			msg: { jsonrpc: '2.0', id: 1, result: { content: [], isError: false } },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
+		},
+		{
+			name: 'returns an empty error type when isError is not a boolean',
+			msg: { jsonrpc: '2.0', id: 1, result: { content: [], isError: 'true' } },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
+		},
+		{
+			name: 'returns an empty error type for isError when jsonrpc is not 2.0',
+			msg: { id: 1, result: { isError: true } },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
+		},
+		{
+			name: 'returns empty values for an error without a code',
+			msg: { jsonrpc: '2.0', id: 1, error: { message: 'bad' } },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
 		},
 		{
 			name: 'returns empty values for null',
 			msg: null,
-			expected: { rpcStatusCode: '', serverName: '' },
+			expected: { rpcStatusCode: '', serverName: '', errorType: '' },
 		},
 	];
 
@@ -145,11 +171,20 @@ describe('observe', () => {
 		send(r, ['{"jsonrpc":"2.0","id":1,', '"error":{"code":-32601,"message":"x"}}']);
 
 		expect(r.variables[mcp.RPC_STATUS_CODE_VAR]).to.equal('-32601');
+		expect(r.variables[mcp.RESPONSE_ERROR_VAR]).to.equal('-32601');
 		expect(r.variables[mcp.SERVER_NAME_VAR]).to.equal('');
 		expect(r.sent.length).to.equal(2);
 		expect(r.sent[0].flags).to.deep.equal({ last: false, flush: true });
 		expect(r.sent[1].flags).to.deep.equal({ last: true, flush: true });
 		expect(r.doneCalled).to.equal(true);
+	});
+
+	it('sets the error type to _OTHER for a tool result with isError true', () => {
+		const r = createRequest();
+		send(r, ['{"jsonrpc":"2.0","id":1,"result":{"content":[],"isError":true}}']);
+
+		expect(r.variables[mcp.RESPONSE_ERROR_VAR]).to.equal('_OTHER');
+		expect(r.variables[mcp.RPC_STATUS_CODE_VAR]).to.equal('');
 	});
 
 	it('passes the response through unchanged', () => {

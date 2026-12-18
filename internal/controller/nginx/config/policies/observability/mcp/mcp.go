@@ -36,6 +36,10 @@ const (
 	VarProtocolVersion = "$ngf_mcp_protocol_version"
 	VarClientName      = "$ngf_mcp_client_name"
 	VarServerName      = "$ngf_mcp_server_name"
+	// VarResponseError holds the error type read from the response body: the JSON-RPC error code, or _OTHER
+	// for a result with isError set to true. VarErrorType uses a JSON-RPC error code over the HTTP status,
+	// and the HTTP status over _OTHER.
+	VarResponseError = "$ngf_mcp_response_error"
 	// VarSpanName holds "{method} {tool}" for tools/call, "{method}" for other MCP requests,
 	// and the request path for requests that are not MCP.
 	VarSpanName = "$ngf_mcp_span_name"
@@ -61,6 +65,9 @@ const MaxValueLength = 256
 // OtherMethod replaces any method name outside of Methods, to bound attribute and span name cardinality.
 const OtherMethod = "_OTHER"
 
+// OtherError is the error.type value for a result with isError set to true.
+const OtherError = "_OTHER"
+
 type keyInfo struct {
 	variable     string
 	responseSide bool
@@ -70,7 +77,7 @@ var reservedKeys = map[string]keyInfo{
 	KeyMethodName:      {variable: VarMethodName},
 	KeyToolName:        {variable: VarToolName},
 	KeyOperationName:   {variable: VarOperationName},
-	KeyErrorType:       {variable: VarErrorType},
+	KeyErrorType:       {variable: VarErrorType, responseSide: true},
 	KeyRPCStatusCode:   {variable: VarRPCStatusCode, responseSide: true},
 	KeyRequestID:       {variable: VarRequestID},
 	KeyProtocolVersion: {variable: VarProtocolVersion},
@@ -191,6 +198,7 @@ const httpConfigHeader = `
 js_import ngf_mcp from modules/njs/mcpobserver.js;
 js_var ` + VarRPCStatusCode + `;
 js_var ` + VarServerName + `;
+js_var ` + VarResponseError + `;
 
 json_set $ngf_mcp_body_jsonrpc $request_body jsonrpc;
 json_set $ngf_mcp_body_method $request_body method;
@@ -220,8 +228,11 @@ map "` + VarMethodName + `|` + VarToolName + `" ` + VarSpanName + ` {
     "~(?s)^(?<ngf_mcp_span_method>[^|]+)\|(?<ngf_mcp_span_tool>.+)$" "$ngf_mcp_span_method $ngf_mcp_span_tool";
 }
 
-map $ngf_mcp_body_jsonrpc $ngf_mcp_request_id_value {
-    "2.0" $ngf_mcp_id_value;
+# The OpenTelemetry MCP semantic conventions say not to record jsonrpc.request.id when the id is null or omitted.
+# json_set returns "null" for both a null id and the string "null", so the string "null" is left out too.
+map "$ngf_mcp_body_jsonrpc|$ngf_mcp_id_value" $ngf_mcp_request_id_value {
+    "~^2\.0\|null$" "";
+    "~(?s)^2\.0\|(?<ngf_mcp_request_id>.*)$" $ngf_mcp_request_id;
     default "";
 }
 
@@ -255,9 +266,13 @@ map ` + VarMethodName + ` ` + VarClientName + ` {
     default $ngf_mcp_client_value;
 }
 
-map $status ` + VarErrorType + ` {
+# error.type follows the OpenTelemetry MCP semantic conventions: the JSON-RPC error code, otherwise the
+# HTTP status when it is 4xx or 5xx, otherwise _OTHER for a result with isError set to true.
+map "` + VarResponseError + `|$status" ` + VarErrorType + ` {
     volatile;
-    "~^[45]\d\d$" $status;
+    "~^` + OtherError + `\|(?<ngf_mcp_error_other_status>[45]\d\d)$" $ngf_mcp_error_other_status;
+    "~^(?<ngf_mcp_error_response>[^|]+)\|" $ngf_mcp_error_response;
+    "~^\|(?<ngf_mcp_error_status>[45]\d\d)$" $ngf_mcp_error_status;
     default "";
 }
 `
