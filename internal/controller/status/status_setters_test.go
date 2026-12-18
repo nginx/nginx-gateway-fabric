@@ -1,15 +1,17 @@
 package status
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	inference "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
-	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/policiesfakes"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
@@ -220,569 +222,174 @@ func TestNewGatewayStatusSetter(t *testing.T) {
 	}
 }
 
-func TestNewHTTPRouteStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "different"
-	)
+// testOwnedEntriesSetter runs the cases that a Setter, which writes only the status entries of its own controller,
+// must pass for every kind of object it supports. Each of newObjects returns a new object and its status entries.
+func testOwnedEntriesSetter[T any](
+	t *testing.T,
+	newSetter func(entries []T) Setter,
+	entry func(controllerName, message string) T,
+	newObjects ...func() (client.Object, *[]T),
+) {
+	t.Helper()
+
+	ours := func(message string) T { return entry(gatewayCtlrName, message) }
+	other := entry("other-controller", "other condition")
 
 	tests := []struct {
-		name                         string
-		status, newStatus, expStatus gatewayv1.HTTPRouteStatus
-		expStatusSet                 bool
+		name             string
+		live, newEntries []T
+		expEntries       []T
+		expStatusSet     bool
 	}{
 		{
-			name: "HTTPRoute has no status",
-			newStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
+			name:         "no status",
+			newEntries:   []T{ours("new")},
+			expEntries:   []T{ours("new")},
 			expStatusSet: true,
 		},
 		{
-			name: "HTTPRoute has old status",
-			newStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
+			name:         "old status",
+			live:         []T{ours("old")},
+			newEntries:   []T{ours("new")},
+			expEntries:   []T{ours("new")},
 			expStatusSet: true,
 		},
 		{
-			name: "HTTPRoute has old status, keep other controller statuses",
-			newStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "some condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "some condition"}},
-						},
-					},
-				},
-			},
+			name:         "old status and other controller status",
+			live:         []T{other, ours("old")},
+			newEntries:   []T{ours("new")},
+			expEntries:   []T{ours("new"), other},
 			expStatusSet: true,
 		},
 		{
-			name: "HTTPRoute has same status",
-			newStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: false,
+			name:       "same status",
+			live:       []T{ours("same")},
+			newEntries: []T{ours("same")},
+			expEntries: []T{ours("same")},
+		},
+		{
+			name:         "cleanup keeps other controller status",
+			live:         []T{other, ours("old")},
+			expEntries:   []T{other},
+			expStatusSet: true,
 		},
 	}
 
 	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
+		for _, newObject := range newObjects {
+			obj, entries := newObject()
 
-			setter := newHTTPRouteStatusSetter(test.newStatus, controllerName)
-			obj := &gatewayv1.HTTPRoute{Status: test.status}
+			t.Run(fmt.Sprintf("%s %T", test.name, obj), func(t *testing.T) {
+				t.Parallel()
+				g := NewWithT(t)
 
-			statusSet := setter(obj)
+				*entries = slices.Clone(test.live)
+				setter := newSetter(test.newEntries)
 
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(obj.Status).To(Equal(test.expStatus))
-		})
-	}
+				g.Expect(setter(obj)).To(Equal(test.expStatusSet))
+				g.Expect(*entries).To(ConsistOf(test.expEntries))
 
-	t.Run("cleanup preserves other controller statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		setter := newHTTPRouteStatusSetter(gatewayv1.HTTPRouteStatus{}, controllerName)
-		obj := &gatewayv1.HTTPRoute{
-			Status: gatewayv1.HTTPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{Parents: []gatewayv1.RouteParentStatus{
-					{
-						ParentRef:      gatewayv1.ParentReference{Name: "other-parent"},
-						ControllerName: gatewayv1.GatewayController(otherControllerName),
-						Conditions:     []metav1.Condition{{Message: "other condition"}},
-					},
-					{
-						ParentRef:      gatewayv1.ParentReference{Name: "ngf-parent"},
-						ControllerName: gatewayv1.GatewayController(controllerName),
-						Conditions:     []metav1.Condition{{Message: "ngf condition"}},
-					},
-				}},
-			},
+				// A retry after a conflict runs the same Setter again, which must not duplicate any entry.
+				g.Expect(setter(obj)).To(BeFalse())
+				g.Expect(*entries).To(ConsistOf(test.expEntries))
+			})
 		}
-
-		statusSet := setter(obj)
-
-		g.Expect(statusSet).To(BeTrue())
-		g.Expect(obj.Status.Parents).To(Equal([]gatewayv1.RouteParentStatus{
-			{
-				ParentRef:      gatewayv1.ParentReference{Name: "other-parent"},
-				ControllerName: gatewayv1.GatewayController(otherControllerName),
-				Conditions:     []metav1.Condition{{Message: "other condition"}},
-			},
-		}))
-	})
-}
-
-func TestNewGRPCRouteStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "different"
-	)
-
-	tests := []struct {
-		name                         string
-		status, newStatus, expStatus gatewayv1.GRPCRouteStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "GRPCRoute has no status",
-			newStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "GRPCRoute has old status",
-			newStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "GRPCRoute has old status, keep other controller statuses",
-			newStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "some condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "some condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "GRPCRoute has same status",
-			newStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.GRPCRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: false,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newGRPCRouteStatusSetter(test.newStatus, controllerName)
-			obj := &gatewayv1.GRPCRoute{Status: test.status}
-
-			statusSet := setter(obj)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(obj.Status).To(Equal(test.expStatus))
-		})
 	}
 }
 
-func TestNewTLSRouteStatusSetter(t *testing.T) {
+func TestNewRouteStatusSetter(t *testing.T) {
 	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "different"
+
+	testOwnedEntriesSetter(
+		t,
+		func(parents []gatewayv1.RouteParentStatus) Setter {
+			return newRouteStatusSetter(gatewayv1.RouteStatus{Parents: parents}, gatewayCtlrName)
+		},
+		func(controllerName, message string) gatewayv1.RouteParentStatus {
+			return gatewayv1.RouteParentStatus{
+				ControllerName: gatewayv1.GatewayController(controllerName),
+				Conditions:     []metav1.Condition{{Message: message}},
+			}
+		},
+		func() (client.Object, *[]gatewayv1.RouteParentStatus) {
+			r := &gatewayv1.HTTPRoute{}
+			return r, &r.Status.Parents
+		},
+		func() (client.Object, *[]gatewayv1.RouteParentStatus) {
+			r := &gatewayv1.GRPCRoute{}
+			return r, &r.Status.Parents
+		},
+		func() (client.Object, *[]gatewayv1.RouteParentStatus) {
+			r := &gatewayv1.TLSRoute{}
+			return r, &r.Status.Parents
+		},
+		func() (client.Object, *[]gatewayv1.RouteParentStatus) {
+			r := &gatewayv1.TCPRoute{}
+			return r, &r.Status.Parents
+		},
+		func() (client.Object, *[]gatewayv1.RouteParentStatus) {
+			r := &gatewayv1.UDPRoute{}
+			return r, &r.Status.Parents
+		},
+		func() (client.Object, *[]gatewayv1.RouteParentStatus) {
+			r := &ngfAPI.MCPRoute{}
+			return r, &r.Status.Parents
+		},
 	)
+}
 
-	tests := []struct {
-		name                         string
-		status, newStatus, expStatus gatewayv1.TLSRouteStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "TLSRoute has no status",
-			newStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
+func TestNewPolicyStatusSetter(t *testing.T) {
+	t.Parallel()
+
+	testOwnedEntriesSetter(
+		t,
+		func(ancestors []gatewayv1.PolicyAncestorStatus) Setter {
+			return newPolicyStatusSetter(gatewayv1.PolicyStatus{Ancestors: ancestors}, gatewayCtlrName)
 		},
-		{
-			name: "TLSRoute has old status",
-			newStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
+		func(controllerName, message string) gatewayv1.PolicyAncestorStatus {
+			return gatewayv1.PolicyAncestorStatus{
+				ControllerName: gatewayv1.GatewayController(controllerName),
+				Conditions:     []metav1.Condition{{Message: message}},
+			}
 		},
-		{
-			name: "TLSRoute has old status, keep other controller statuses",
-			newStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "some condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "some condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
+		func() (client.Object, *[]gatewayv1.PolicyAncestorStatus) {
+			p := &gatewayv1.BackendTLSPolicy{}
+			return p, &p.Status.Ancestors
 		},
-		{
-			name: "TLSRoute has same status",
-			newStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TLSRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: false,
+		func() (client.Object, *[]gatewayv1.PolicyAncestorStatus) {
+			p := &ngfAPI.ClientSettingsPolicy{}
+			return p, &p.Status.Ancestors
 		},
-	}
+	)
+}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
+func TestNewControllerStatusSetter(t *testing.T) {
+	t.Parallel()
 
-			setter := newTLSRouteStatusSetter(test.newStatus, controllerName)
-			obj := &gatewayv1.TLSRoute{Status: test.status}
-
-			statusSet := setter(obj)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(obj.Status).To(Equal(test.expStatus))
-		})
-	}
+	testOwnedEntriesSetter(
+		t,
+		func(controllers []ngfAPI.ControllerStatus) Setter {
+			return newControllerStatusSetter(controllers, gatewayCtlrName)
+		},
+		func(controllerName, message string) ngfAPI.ControllerStatus {
+			return ngfAPI.ControllerStatus{
+				ControllerName: gatewayv1.GatewayController(controllerName),
+				Conditions:     []metav1.Condition{{Message: message}},
+			}
+		},
+		func() (client.Object, *[]ngfAPI.ControllerStatus) {
+			f := &ngfAPI.SnippetsFilter{}
+			return f, &f.Status.Controllers
+		},
+		func() (client.Object, *[]ngfAPI.ControllerStatus) {
+			f := &ngfAPI.AuthenticationFilter{}
+			return f, &f.Status.Controllers
+		},
+		func() (client.Object, *[]ngfAPI.ControllerStatus) {
+			lb := &ngfAPI.ExternalLoadBalancer{}
+			return lb, &lb.Status.Controllers
+		},
+	)
 }
 
 func TestNewGatewayClassStatusSetter(t *testing.T) {
@@ -859,390 +466,6 @@ func TestNewGatewayClassStatusSetter(t *testing.T) {
 			g.Expect(obj.Status).To(Equal(test.newStatus))
 		})
 	}
-}
-
-func TestNewBackendTLSPolicyStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "other-controller"
-	)
-
-	tests := []struct {
-		name                         string
-		status, newStatus, expStatus gatewayv1.PolicyStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "BackendTLSPolicy has no status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "BackendTLSPolicy has old status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			status: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "BackendTLSPolicy has old status and other controller status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			status: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-					},
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "BackendTLSPolicy has same status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-					},
-				},
-			},
-			status: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-					},
-				},
-			},
-			expStatusSet: false,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newBackendTLSPolicyStatusSetter(test.newStatus, controllerName)
-			obj := &gatewayv1.BackendTLSPolicy{Status: test.status}
-
-			statusSet := setter(obj)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(obj.Status).To(Equal(test.expStatus))
-		})
-	}
-
-	t.Run("retry does not duplicate other controller ancestor statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		newStatus := gatewayv1.PolicyStatus{
-			Ancestors: []gatewayv1.PolicyAncestorStatus{
-				{
-					ControllerName: controllerName,
-					Conditions:     []metav1.Condition{{Message: "new condition"}},
-				},
-			},
-		}
-
-		setter := newBackendTLSPolicyStatusSetter(newStatus, controllerName)
-		obj := &gatewayv1.BackendTLSPolicy{
-			Status: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-				},
-			},
-		}
-
-		// Simulate NewRetryUpdateFunc invoking the same Setter closure again after a conflict.
-		res := setter(obj)
-		g.Expect(res).To(BeTrue())
-		res = setter(obj)
-		g.Expect(res).To(BeFalse())
-
-		otherCount := 0
-		for _, a := range obj.Status.Ancestors {
-			if a.ControllerName == otherControllerName {
-				otherCount++
-			}
-		}
-
-		g.Expect(otherCount).To(Equal(1))
-		g.Expect(obj.Status.Ancestors).To(HaveLen(2))
-	})
-}
-
-func TestNewNGFPolicyStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "other-controller"
-	)
-
-	tests := []struct {
-		name                         string
-		status, newStatus, expStatus gatewayv1.PolicyStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "Policy has no status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "Policy has old status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			status: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "Policy has old status and other controller status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			status: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-					},
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "Policy has same status",
-			newStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-					},
-				},
-			},
-			status: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-					},
-				},
-			},
-			expStatus: gatewayv1.PolicyStatus{
-				Ancestors: []gatewayv1.PolicyAncestorStatus{
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-					},
-				},
-			},
-			expStatusSet: false,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newNGFPolicyStatusSetter(test.newStatus, controllerName)
-			obj := &policiesfakes.PolicyMock{
-				GetPolicyStatusFunc: func() gatewayv1.PolicyStatus {
-					return test.status
-				},
-				SetPolicyStatusFunc: func(gatewayv1.PolicyStatus) {},
-			}
-
-			statusSet := setter(obj)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-
-			if statusSet {
-				g.Expect(obj.SetPolicyStatusCalls()[0].Status).To(Equal(test.expStatus))
-			}
-		})
-	}
-
-	t.Run("retry does not duplicate other controller ancestor statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		newStatus := gatewayv1.PolicyStatus{
-			Ancestors: []gatewayv1.PolicyAncestorStatus{
-				{
-					ControllerName: controllerName,
-					Conditions:     []metav1.Condition{{Message: "new condition"}},
-				},
-			},
-		}
-
-		setter := newNGFPolicyStatusSetter(newStatus, controllerName)
-
-		// currentStatus simulates the object's status as it evolves across retries -
-		// the setter reads the latest status via GetPolicyStatusStub each call.
-		currentStatus := gatewayv1.PolicyStatus{
-			Ancestors: []gatewayv1.PolicyAncestorStatus{
-				{
-					ControllerName: otherControllerName,
-					Conditions:     []metav1.Condition{{Message: "some condition"}},
-				},
-			},
-		}
-
-		obj := &policiesfakes.PolicyMock{
-			GetPolicyStatusFunc: func() gatewayv1.PolicyStatus {
-				return currentStatus
-			},
-			SetPolicyStatusFunc: func(status gatewayv1.PolicyStatus) {
-				currentStatus = status
-			},
-		}
-
-		// Simulate NewRetryUpdateFunc invoking the same Setter closure again after a conflict.
-		_ = setter(obj)
-		_ = setter(obj)
-
-		otherCount := 0
-		for _, a := range currentStatus.Ancestors {
-			if a.ControllerName == otherControllerName {
-				otherCount++
-			}
-		}
-
-		g.Expect(otherCount).To(Equal(1))
-		g.Expect(currentStatus.Ancestors).To(HaveLen(2))
-	})
 }
 
 func TestGWStatusEqual(t *testing.T) {
@@ -1941,549 +1164,6 @@ func TestPolicyStatusEqual(t *testing.T) {
 	}
 }
 
-func TestNewSnippetsFilterStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "other-controller"
-	)
-	tests := []struct {
-		name                         string
-		status, expStatus, newStatus ngfAPI.SnippetsFilterStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "SnippetsFilter has no status",
-			newStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: true,
-			expStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-		{
-			name: "SnippetsFilter has old status",
-			status: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			newStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: true,
-			expStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-		{
-			name: "SnippetsFilter has old status and other controller status",
-			newStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			status: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-					},
-				},
-			},
-			expStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "SnippetsFilter has same status",
-			status: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			newStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: false,
-			expStatus: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newSnippetsFilterStatusSetter(test.newStatus, controllerName)
-			sf := &ngfAPI.SnippetsFilter{Status: test.status}
-
-			statusSet := setter(sf)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(sf.Status).To(Equal(test.expStatus))
-		})
-	}
-
-	t.Run("retry does not duplicate other controller statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		newStatus := ngfAPI.SnippetsFilterStatus{
-			Controllers: []ngfAPI.ControllerStatus{
-				{
-					Conditions:     []metav1.Condition{{Message: "new condition"}},
-					ControllerName: controllerName,
-				},
-			},
-		}
-
-		setter := newSnippetsFilterStatusSetter(newStatus, controllerName)
-		sf := &ngfAPI.SnippetsFilter{
-			Status: ngfAPI.SnippetsFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-				},
-			},
-		}
-
-		// Simulate NewRetryUpdateFunc invoking the same Setter closure again after a conflict.
-		_ = setter(sf)
-		_ = setter(sf)
-
-		otherCount := 0
-		for _, c := range sf.Status.Controllers {
-			if c.ControllerName == otherControllerName {
-				otherCount++
-			}
-		}
-
-		g.Expect(otherCount).To(Equal(1))
-		g.Expect(sf.Status.Controllers).To(HaveLen(2))
-	})
-}
-
-func TestNewExternalLoadBalancerStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "other-controller"
-	)
-	tests := []struct {
-		name                         string
-		status, expStatus, newStatus ngfAPI.ExternalLoadBalancerStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "ExternalLoadBalancer has no status",
-			newStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: true,
-			expStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-		{
-			name: "ExternalLoadBalancer has old status",
-			status: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			newStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: true,
-			expStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-		{
-			name: "ExternalLoadBalancer has old status and other controller status",
-			newStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			status: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-					},
-				},
-			},
-			expStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "ExternalLoadBalancer has same status",
-			status: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			newStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: false,
-			expStatus: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newExternalLoadBalancerStatusSetter(test.newStatus, controllerName)
-			elb := &ngfAPI.ExternalLoadBalancer{Status: test.status}
-
-			statusSet := setter(elb)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(elb.Status).To(Equal(test.expStatus))
-		})
-	}
-
-	t.Run("retry does not duplicate other controller statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		newStatus := ngfAPI.ExternalLoadBalancerStatus{
-			Controllers: []ngfAPI.ControllerStatus{
-				{
-					Conditions:     []metav1.Condition{{Message: "new condition"}},
-					ControllerName: controllerName,
-				},
-			},
-		}
-
-		setter := newExternalLoadBalancerStatusSetter(newStatus, controllerName)
-		elb := &ngfAPI.ExternalLoadBalancer{
-			Status: ngfAPI.ExternalLoadBalancerStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-				},
-			},
-		}
-
-		// Simulate NewRetryUpdateFunc invoking the same Setter closure again after a conflict.
-		_ = setter(elb)
-		_ = setter(elb)
-
-		otherCount := 0
-		for _, c := range elb.Status.Controllers {
-			if c.ControllerName == otherControllerName {
-				otherCount++
-			}
-		}
-
-		g.Expect(otherCount).To(Equal(1))
-		g.Expect(elb.Status.Controllers).To(HaveLen(2))
-	})
-}
-
-func TestNewAuthenticationFilterStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "other-controller"
-	)
-	tests := []struct {
-		name                         string
-		status, expStatus, newStatus ngfAPI.AuthenticationFilterStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "AuthenticationFilter has no status",
-			newStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: true,
-			expStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-		{
-			name: "AuthenticationFilter has old status",
-			status: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			newStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: true,
-			expStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-		{
-			name: "AuthenticationFilter has old status and other controller status",
-			newStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			status: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "old condition"}},
-					},
-				},
-			},
-			expStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-					{
-						ControllerName: controllerName,
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "AuthenticationFilter has same status",
-			status: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			newStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-			expStatusSet: false,
-			expStatus: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						Conditions:     []metav1.Condition{{Message: "same condition"}},
-						ControllerName: controllerName,
-					},
-				},
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newAuthenticationFilterStatusSetter(test.newStatus, controllerName)
-			af := &ngfAPI.AuthenticationFilter{Status: test.status}
-
-			statusSet := setter(af)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(af.Status).To(Equal(test.expStatus))
-		})
-	}
-
-	t.Run("retry does not duplicate other controller statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		newStatus := ngfAPI.AuthenticationFilterStatus{
-			Controllers: []ngfAPI.ControllerStatus{
-				{
-					Conditions:     []metav1.Condition{{Message: "new condition"}},
-					ControllerName: controllerName,
-				},
-			},
-		}
-
-		setter := newAuthenticationFilterStatusSetter(newStatus, controllerName)
-		af := &ngfAPI.AuthenticationFilter{
-			Status: ngfAPI.AuthenticationFilterStatus{
-				Controllers: []ngfAPI.ControllerStatus{
-					{
-						ControllerName: otherControllerName,
-						Conditions:     []metav1.Condition{{Message: "some condition"}},
-					},
-				},
-			},
-		}
-
-		// Simulate NewRetryUpdateFunc invoking the same Setter closure again after a conflict.
-		_ = setter(af)
-		_ = setter(af)
-
-		otherCount := 0
-		for _, c := range af.Status.Controllers {
-			if c.ControllerName == otherControllerName {
-				otherCount++
-			}
-		}
-
-		g.Expect(otherCount).To(Equal(1))
-		g.Expect(af.Status.Controllers).To(HaveLen(2))
-	})
-}
-
 func TestInferencePoolStatusSetter(t *testing.T) {
 	t.Parallel()
 
@@ -2831,7 +1511,7 @@ func TestInferencePoolStatusSetter(t *testing.T) {
 			otherControllerName = "other-controller"
 		)
 
-		setter := newNGFPolicyStatusSetter(gatewayv1.PolicyStatus{}, controllerName)
+		setter := newPolicyStatusSetter(gatewayv1.PolicyStatus{}, controllerName)
 		obj := &ngfAPI.ClientSettingsPolicy{Status: gatewayv1.PolicyStatus{Ancestors: []gatewayv1.PolicyAncestorStatus{
 			{
 				ControllerName: otherControllerName,
@@ -2855,452 +1535,6 @@ func TestInferencePoolStatusSetter(t *testing.T) {
 				Conditions:     []metav1.Condition{{Message: "other condition"}},
 			},
 		}))
-	})
-}
-
-func TestNewTCPRouteStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "different"
-	)
-
-	tests := []struct {
-		name                         string
-		status, newStatus, expStatus gatewayv1.TCPRouteStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "TCPRoute has no status",
-			newStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "TCPRoute has old status",
-			newStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "TCPRoute has old status, keep other controller statuses",
-			newStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{Name: "other"},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "other controller condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{Name: "other"},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "other controller condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "TCPRoute has same status",
-			newStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: false,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newTCPRouteStatusSetter(test.newStatus, controllerName)
-			obj := &gatewayv1.TCPRoute{Status: test.status}
-
-			statusSet := setter(obj)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(obj.Status).To(Equal(test.expStatus))
-		})
-	}
-
-	t.Run("retry does not duplicate other controller statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		newStatus := gatewayv1.TCPRouteStatus{
-			RouteStatus: gatewayv1.RouteStatus{
-				Parents: []gatewayv1.RouteParentStatus{
-					{
-						ParentRef:      gatewayv1.ParentReference{},
-						ControllerName: gatewayv1.GatewayController(controllerName),
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-		}
-
-		setter := newTCPRouteStatusSetter(newStatus, controllerName)
-		obj := &gatewayv1.TCPRoute{
-			Status: gatewayv1.TCPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{Name: "other"},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "other controller condition"}},
-						},
-					},
-				},
-			},
-		}
-
-		// Simulate NewRetryUpdateFunc invoking the same Setter closure again after a conflict.
-		_ = setter(obj)
-		_ = setter(obj)
-
-		otherCount := 0
-		for _, p := range obj.Status.Parents {
-			if p.ControllerName == gatewayv1.GatewayController(otherControllerName) {
-				otherCount++
-			}
-		}
-
-		g.Expect(otherCount).To(Equal(1))
-		g.Expect(obj.Status.Parents).To(HaveLen(2))
-	})
-}
-
-func TestNewUDPRouteStatusSetter(t *testing.T) {
-	t.Parallel()
-	const (
-		controllerName      = "controller"
-		otherControllerName = "different"
-	)
-
-	tests := []struct {
-		name                         string
-		status, newStatus, expStatus gatewayv1.UDPRouteStatus
-		expStatusSet                 bool
-	}{
-		{
-			name: "UDPRoute has no status",
-			newStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "UDPRoute has old status",
-			newStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "UDPRoute has old status, keep other controller statuses",
-			newStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "old condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{Name: "other"},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "other controller condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "new condition"}},
-						},
-						{
-							ParentRef:      gatewayv1.ParentReference{Name: "other"},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "other controller condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: true,
-		},
-		{
-			name: "UDPRoute has same status",
-			newStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			status: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatus: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{},
-							ControllerName: gatewayv1.GatewayController(controllerName),
-							Conditions:     []metav1.Condition{{Message: "same condition"}},
-						},
-					},
-				},
-			},
-			expStatusSet: false,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			g := NewWithT(t)
-
-			setter := newUDPRouteStatusSetter(test.newStatus, controllerName)
-			obj := &gatewayv1.UDPRoute{Status: test.status}
-
-			statusSet := setter(obj)
-
-			g.Expect(statusSet).To(Equal(test.expStatusSet))
-			g.Expect(obj.Status).To(Equal(test.expStatus))
-		})
-	}
-
-	t.Run("retry does not duplicate other controller statuses", func(t *testing.T) {
-		t.Parallel()
-		g := NewWithT(t)
-
-		newStatus := gatewayv1.UDPRouteStatus{
-			RouteStatus: gatewayv1.RouteStatus{
-				Parents: []gatewayv1.RouteParentStatus{
-					{
-						ParentRef:      gatewayv1.ParentReference{},
-						ControllerName: gatewayv1.GatewayController(controllerName),
-						Conditions:     []metav1.Condition{{Message: "new condition"}},
-					},
-				},
-			},
-		}
-
-		setter := newUDPRouteStatusSetter(newStatus, controllerName)
-		obj := &gatewayv1.UDPRoute{
-			Status: gatewayv1.UDPRouteStatus{
-				RouteStatus: gatewayv1.RouteStatus{
-					Parents: []gatewayv1.RouteParentStatus{
-						{
-							ParentRef:      gatewayv1.ParentReference{Name: "other"},
-							ControllerName: gatewayv1.GatewayController(otherControllerName),
-							Conditions:     []metav1.Condition{{Message: "other controller condition"}},
-						},
-					},
-				},
-			},
-		}
-
-		// Simulate NewRetryUpdateFunc invoking the same Setter closure again after a conflict.
-		_ = setter(obj)
-		_ = setter(obj)
-
-		otherCount := 0
-		for _, p := range obj.Status.Parents {
-			if p.ControllerName == gatewayv1.GatewayController(otherControllerName) {
-				otherCount++
-			}
-		}
-
-		g.Expect(otherCount).To(Equal(1))
-		g.Expect(obj.Status.Parents).To(HaveLen(2))
 	})
 }
 

@@ -403,9 +403,10 @@ func createExpBackendGroupsForRoute(route *graph.L7Route) []BackendGroup {
 		}
 
 		groups = append(groups, BackendGroup{
-			Backends: backends,
-			Source:   client.ObjectKeyFromObject(route.Source),
-			RuleIdx:  idx,
+			Backends:  backends,
+			Source:    client.ObjectKeyFromObject(route.Source),
+			RuleIdx:   idx,
+			RouteType: route.RouteType,
 		})
 	}
 
@@ -448,6 +449,7 @@ func TestBuildConfiguration(t *testing.T) {
 			RuleIdx:     bg.RuleIdx,
 			PathRuleIdx: pathRuleIdx,
 			Backends:    bg.Backends,
+			RouteType:   bg.RouteType,
 		}
 	}
 
@@ -1289,11 +1291,11 @@ func TestBuildConfiguration(t *testing.T) {
 							{
 								Path:     "/",
 								PathType: PathTypePrefix,
-								GRPC:     true,
 								MatchRules: []MatchRule{
 									{
 										BackendGroup: expGRGroups[0],
 										Source:       &gr.ObjectMeta,
+										GRPC:         true,
 									},
 								},
 							},
@@ -3324,94 +3326,25 @@ func TestBuildConfiguration_Plus(t *testing.T) {
 	}
 }
 
-func TestUpsertRoute_PathRuleHasInferenceBackend(t *testing.T) {
+func TestUpsertRoute_InferenceBackendIsPerMatchRule(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	// Setup minimal route with one BackendRef marked as IsInferencePool
-	backendRef := graph.BackendRef{
-		SvcNsName:       types.NamespacedName{Name: "svc", Namespace: "test"},
-		ServicePort:     apiv1.ServicePort{Port: 80},
-		Valid:           true,
-		IsInferencePool: true,
+	inferenceRef := validBackendRef
+	inferenceRef.IsInferencePool = true
+
+	hpr := upsertTestRoutes(
+		nil,
+		newTestRoute(graph.RouteTypeHTTP, "inference", "foo.example.com", inferenceRef),
+		newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef),
+	)
+
+	pathRules := pathRulesForHost(hpr, "foo.example.com")
+	g.Expect(pathRules).To(HaveLen(1))
+	g.Expect(pathRules[0].MatchRules).To(HaveLen(2))
+	for _, mr := range pathRules[0].MatchRules {
+		g.Expect(mr.Inference).To(Equal(mr.MCP == nil))
 	}
-
-	listenerName := "listener-80"
-	gwName := types.NamespacedName{Namespace: "test", Name: "gw"}
-
-	route := &graph.L7Route{
-		RouteType: graph.RouteTypeHTTP,
-		Source: &v1.HTTPRoute{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "hr",
-				Namespace: "test",
-			},
-		},
-		Spec: graph.L7RouteSpec{
-			Rules: []graph.RouteRule{
-				{
-					ValidMatches: true,
-					Filters:      graph.RouteRuleFilters{Valid: true},
-					BackendRefs:  []graph.BackendRef{backendRef},
-					Matches: []v1.HTTPRouteMatch{
-						{
-							Path: &v1.HTTPPathMatch{
-								Type:  helpers.GetPointer(v1.PathMatchPathPrefix),
-								Value: helpers.GetPointer("/infer"),
-							},
-						},
-					},
-				},
-			},
-		},
-		ParentRefs: []graph.ParentRef{
-			{
-				Attachment: &graph.ParentRefAttachmentStatus{
-					Attached: true,
-					Listeners: []graph.ListenerAttachmentStatus{{
-						Key:               graph.CreateParentRefListenerKey(gwName, listenerName),
-						AcceptedHostnames: []string{"*"},
-						Port:              0,
-					}},
-				},
-			},
-		},
-		Valid: true,
-	}
-
-	listener := &graph.Listener{
-		Name:        listenerName,
-		GatewayName: gwName,
-		Valid:       true,
-		Routes: map[graph.RouteKey]*graph.L7Route{
-			graph.CreateRouteKey(route.Source): route,
-		},
-	}
-
-	gateway := &graph.Gateway{
-		Source: &v1.Gateway{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "gw",
-				Namespace: "test",
-			},
-		},
-		Listeners: []*graph.Listener{listener},
-	}
-
-	hpr := newHostPathRules()
-	hpr.upsertRoute(route, listener, gateway, nil, nil, nil)
-
-	// Find the PathRule for "/infer"
-	found := false
-	for _, rules := range hpr.rulesPerHost {
-		for _, pr := range rules {
-			if pr.Path == "/infer" {
-				found = true
-				g.Expect(pr.HasInferenceBackends).To(BeTrue())
-			}
-		}
-	}
-	g.Expect(found).To(BeTrue(), "PathRule for '/infer' not found")
 }
 
 func TestBuildServers_WildcardListenerWithWildcardRoute(t *testing.T) {
@@ -14826,7 +14759,7 @@ func TestDetectModuleFlags(t *testing.T) {
 	withInference := []VirtualServer{
 		{
 			PathRules: []PathRule{
-				{HasInferenceBackends: true},
+				{MatchRules: []MatchRule{{Inference: true}}},
 			},
 		},
 	}
@@ -14855,4 +14788,377 @@ func TestDetectModuleFlags(t *testing.T) {
 	flags = detectModuleFlags(withGuardrails, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
+}
+
+func TestBuildConfiguration_MCPRoute(t *testing.T) {
+	t.Parallel()
+
+	fakeResolver := &resolverfakes.ServiceResolverMock{}
+	fakeResolver.ResolveFunc = func(
+		context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+		[]resolver.Endpoint, error,
+	) {
+		return fooEndpoints, nil
+	}
+
+	secretNsName := types.NamespacedName{Namespace: "test", Name: "mcp-token"}
+	const credentialFileID AuthFileID = "mcp_credential_test_mcp-token" //nolint:gosec // file ID, not a credential
+
+	tests := []struct {
+		settings      *graph.MCPRuleSettings
+		expMCP        *MCPSettings
+		name          string
+		expCredential string
+	}{
+		{
+			name:     "member without a credential rewrites the path only",
+			settings: &graph.MCPRuleSettings{Path: "/member"},
+			expMCP:   &MCPSettings{},
+		},
+		{
+			name:          "member with a credential writes the credential file",
+			settings:      &graph.MCPRuleSettings{Path: "/", CredentialSecret: &secretNsName, Token: "test-token"},
+			expMCP:        &MCPSettings{CredentialFileID: credentialFileID},
+			expCredential: "proxy_set_header Authorization \"Bearer test-token\";\n",
+		},
+		{
+			name:     "invalid credential is not programmed",
+			settings: &graph.MCPRuleSettings{Path: "/", CredentialSecret: &secretNsName},
+			expMCP:   &MCPSettings{},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			route := newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef)
+			route.Spec.Rules[0].MCP = test.settings
+			gr := getModifiedGraph(func(g *graph.Graph) *graph.Graph {
+				gw := g.Gateways[gatewayNsName]
+				gw.Listeners = append(gw.Listeners, &graph.Listener{
+					Name:        "listener-80-1",
+					GatewayName: gatewayNsName,
+					Source:      listener80,
+					Valid:       true,
+					Routes:      map[graph.RouteKey]*graph.L7Route{graph.CreateRouteKey(route.Source): route},
+				})
+				g.Routes = map[graph.RouteKey]*graph.L7Route{graph.CreateRouteKey(route.Source): route}
+
+				return g
+			})
+
+			result := BuildConfiguration(
+				t.Context(),
+				logr.Discard(),
+				gr,
+				gr.Gateways[gatewayNsName],
+				fakeResolver,
+				false,
+				ngfAPIv1alpha2.Dual,
+			)
+
+			var mr *MatchRule
+			for _, s := range result.HTTPServers {
+				for _, pr := range s.PathRules {
+					if pr.Path == "/mcp" && len(pr.MatchRules) == 1 {
+						mr = &pr.MatchRules[0]
+					}
+				}
+			}
+			g.Expect(mr).ToNot(BeNil())
+			g.Expect(mr.MCP).To(Equal(test.expMCP))
+			g.Expect(mr.Filters.RequestURLRewrite).To(Equal(&HTTPURLRewriteFilter{
+				Path: &HTTPPathModifier{Type: ReplaceFullPath, Replacement: test.settings.Path},
+			}))
+
+			if test.expCredential == "" {
+				g.Expect(result.AuthSecrets).ToNot(HaveKey(credentialFileID))
+			} else {
+				g.Expect(result.AuthSecrets).To(HaveKeyWithValue(credentialFileID, AuthFileData(test.expCredential)))
+			}
+		})
+	}
+}
+
+// upsertTestRoutes upserts the routes, in order, into the rules of a single HTTP listener.
+func upsertTestRoutes(
+	referencedServices map[types.NamespacedName]*graph.ReferencedService,
+	routes ...*graph.L7Route,
+) *hostPathRules {
+	listener := &graph.Listener{
+		Name:        "listener-80-1",
+		GatewayName: gatewayNsName,
+		Source:      listener80,
+		Valid:       true,
+	}
+	gateway := &graph.Gateway{
+		Source:    &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: gatewayNsName.Namespace, Name: gatewayNsName.Name}},
+		Listeners: []*graph.Listener{listener},
+	}
+
+	hpr := newHostPathRules()
+	for _, route := range routes {
+		hpr.upsertRoute(route, listener, gateway, referencedServices, nil, nil)
+	}
+
+	return hpr
+}
+
+// pathRulesForHost builds the servers and returns the path rules of the server for hostname.
+func pathRulesForHost(hpr *hostPathRules, hostname string) []PathRule {
+	for _, s := range hpr.buildServers() {
+		if s.Hostname == hostname {
+			return s.PathRules
+		}
+	}
+
+	return nil
+}
+
+// newTestRoute creates a route of the given type with one rule for the Exact path /mcp.
+func newTestRoute(routeType graph.RouteType, name, hostname string, refs ...graph.BackendRef) *graph.L7Route {
+	meta := metav1.ObjectMeta{Namespace: "test", Name: name}
+	var source client.Object
+	switch routeType {
+	case graph.RouteTypeGRPC:
+		source = &v1.GRPCRoute{ObjectMeta: meta}
+	case graph.RouteTypeMCP:
+		source = &ngfAPIv1alpha1.MCPRoute{ObjectMeta: meta}
+	default:
+		source = &v1.HTTPRoute{ObjectMeta: meta}
+	}
+
+	route := createInternalRoute(
+		source,
+		routeType,
+		[]string{hostname},
+		"listener-80-1",
+		[]pathAndType{{path: "/mcp", pathType: v1.PathMatchExact}},
+	)
+	route.Spec.Rules[0].BackendRefs = refs
+
+	if routeType == graph.RouteTypeMCP {
+		route.Spec.Rules[0].MCP = &graph.MCPRuleSettings{Path: "/"}
+	}
+
+	return route
+}
+
+func TestUpsertRoute_MCPRouteBackends(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	svcNsName := types.NamespacedName{Namespace: "backend-ns", Name: "mcp-external"}
+	ref := graph.BackendRef{
+		SvcNsName:   svcNsName,
+		ServicePort: apiv1.ServicePort{Port: 80},
+		Valid:       true,
+		Weight:      1,
+		BackendTLSPolicy: &graph.BackendTLSPolicy{
+			Source: &v1.BackendTLSPolicy{
+				Spec: v1.BackendTLSPolicySpec{
+					Validation: v1.BackendTLSPolicyValidation{Hostname: "mcp.example.com"},
+				},
+			},
+			Gateways: []types.NamespacedName{gatewayNsName},
+			Valid:    true,
+		},
+	}
+	referencedServices := map[types.NamespacedName]*graph.ReferencedService{
+		svcNsName: {IsExternalName: true, ExternalName: "external.example.com"},
+	}
+
+	hpr := upsertTestRoutes(referencedServices, newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", ref))
+	groups := buildBackendGroups(hpr.buildServers())
+
+	// A BackendTLSPolicy, an ExternalName Service and a Service in another namespace work as for an HTTPRoute.
+	g.Expect(groups).To(HaveLen(1))
+	g.Expect(groups[0].RouteType).To(Equal(graph.RouteTypeMCP))
+	g.Expect(groups[0].Backends).To(Equal([]Backend{{
+		UpstreamName:     "backend-ns_mcp-external_80",
+		Weight:           1,
+		Valid:            true,
+		VerifyTLS:        &VerifyTLS{RootCAPath: AlpineSSLRootCAPath, Hostname: "mcp.example.com"},
+		ExternalHostname: "external.example.com",
+	}}))
+}
+
+func TestBuildBackendGroups_SameNamedRoutesOfDifferentKinds(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		first        graph.RouteType
+		second       graph.RouteType
+		expectedName []string
+	}{
+		{
+			name:         "HTTPRoute and GRPCRoute",
+			first:        graph.RouteTypeHTTP,
+			second:       graph.RouteTypeGRPC,
+			expectedName: []string{"group_test__same_rule0_pathRule0", "group_grpc_test__same_rule0_pathRule0"},
+		},
+		{
+			name:         "HTTPRoute and MCPRoute",
+			first:        graph.RouteTypeHTTP,
+			second:       graph.RouteTypeMCP,
+			expectedName: []string{"group_test__same_rule0_pathRule0", "group_mcp_test__same_rule0_pathRule0"},
+		},
+		{
+			name:         "GRPCRoute and MCPRoute",
+			first:        graph.RouteTypeGRPC,
+			second:       graph.RouteTypeMCP,
+			expectedName: []string{"group_grpc_test__same_rule0_pathRule0", "group_mcp_test__same_rule0_pathRule0"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			hpr := upsertTestRoutes(
+				nil,
+				newTestRoute(test.first, "same", "first.example.com", validBackendRef),
+				newTestRoute(test.second, "same", "second.example.com", validBackendRef),
+			)
+			groups := buildBackendGroups(hpr.buildServers())
+
+			// The groups have the same source and indexes, so they must stay apart and get different names.
+			g.Expect(groups).To(HaveLen(2))
+			g.Expect([]string{groups[0].Name(), groups[1].Name()}).To(ConsistOf(test.expectedName))
+		})
+	}
+}
+
+// On a path shared with other route kinds, the MCP rule comes first and only takes requests with the MCP headers.
+func TestBuildServers_MCPRouteOnSharedPath(t *testing.T) {
+	t.Parallel()
+
+	mcpHeaders := []HTTPHeaderMatch{
+		{Name: "Mcp-Method", Value: ".+", Type: MatchTypeRegularExpression},
+		{Name: "MCP-Protocol-Version", Value: ".+", Type: MatchTypeRegularExpression},
+	}
+	mcp := func() *graph.L7Route {
+		return newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef)
+	}
+	other := func(routeType graph.RouteType) *graph.L7Route {
+		return newTestRoute(routeType, "other", "foo.example.com", validBackendRef)
+	}
+
+	mcpWithHeaders := mcp()
+	mcpWithHeaders.Spec.Rules[0].Matches[0].Headers = []v1.HTTPHeaderMatch{
+		{Name: "Mcp-Method", Value: ".+", Type: helpers.GetPointer(v1.HeaderMatchRegularExpression)},
+		{Name: "MCP-Protocol-Version", Value: ".+", Type: helpers.GetPointer(v1.HeaderMatchRegularExpression)},
+	}
+
+	httpWithMatches := other(graph.RouteTypeHTTP)
+	httpWithMatches.Spec.Rules[0].Matches[0].Method = helpers.GetPointer(v1.HTTPMethodPost)
+	httpWithMatches.Spec.Rules[0].Matches[0].Headers = []v1.HTTPHeaderMatch{
+		{Name: "X-Env", Value: "dev", Type: helpers.GetPointer(v1.HeaderMatchExact)},
+		{Name: "X-Role", Value: "admin", Type: helpers.GetPointer(v1.HeaderMatchExact)},
+	}
+
+	tests := []struct {
+		name            string
+		routes          []*graph.L7Route
+		expMCPHeaders   []HTTPHeaderMatch
+		expOtherHeaders int
+	}{
+		{
+			name:          "HTTPRoute upserted first",
+			routes:        []*graph.L7Route{other(graph.RouteTypeHTTP), mcp()},
+			expMCPHeaders: mcpHeaders,
+		},
+		{
+			name:          "GRPCRoute upserted first",
+			routes:        []*graph.L7Route{other(graph.RouteTypeGRPC), mcp()},
+			expMCPHeaders: mcpHeaders,
+		},
+		{
+			name:          "GRPCRoute upserted last",
+			routes:        []*graph.L7Route{mcp(), other(graph.RouteTypeGRPC)},
+			expMCPHeaders: mcpHeaders,
+		},
+		{
+			name:            "HTTPRoute with a method and more header matches",
+			routes:          []*graph.L7Route{mcp(), httpWithMatches},
+			expMCPHeaders:   mcpHeaders,
+			expOtherHeaders: 2,
+		},
+		{
+			name:          "MCPRoute that already matches the MCP headers",
+			routes:        []*graph.L7Route{mcpWithHeaders, other(graph.RouteTypeHTTP)},
+			expMCPHeaders: mcpHeaders,
+		},
+		{
+			name:   "MCPRoute alone keeps the path-only match so malformed requests reach the 400 and 405 checks",
+			routes: []*graph.L7Route{mcp()},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			hpr := upsertTestRoutes(nil, test.routes...)
+
+			// Building twice must not add the match twice.
+			for range 2 {
+				pathRules := pathRulesForHost(hpr, "foo.example.com")
+				g.Expect(pathRules).To(HaveLen(1))
+
+				matchRules := pathRules[0].MatchRules
+				g.Expect(matchRules).To(HaveLen(len(test.routes)))
+				g.Expect(matchRules[0].MCP).ToNot(BeNil())
+				g.Expect(matchRules[0].GRPC).To(BeFalse())
+				g.Expect(matchRules[0].Match.Headers).To(Equal(test.expMCPHeaders))
+
+				for _, mr := range matchRules[1:] {
+					g.Expect(mr.MCP).To(BeNil())
+					g.Expect(mr.GRPC).To(Equal(mr.BackendGroup.RouteType == graph.RouteTypeGRPC))
+					g.Expect(mr.Match.Headers).To(HaveLen(test.expOtherHeaders))
+				}
+			}
+		})
+	}
+}
+
+// An MCPRoute's Exact path takes that URL from the Prefix and regex routes that cover it, as an Exact HTTPRoute does.
+func TestBuildServers_MCPExactPathWithCoveringRoutes(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	coveringRoute := func(name string, pathType v1.PathMatchType, path string) *graph.L7Route {
+		route := newTestRoute(graph.RouteTypeHTTP, name, "foo.example.com", validBackendRef)
+		route.Spec.Rules[0].Matches[0].Path = &v1.HTTPPathMatch{
+			Type:  helpers.GetPointer(pathType),
+			Value: helpers.GetPointer(path),
+		}
+
+		return route
+	}
+
+	pathRules := pathRulesForHost(upsertTestRoutes(
+		nil,
+		coveringRoute("root", v1.PathMatchPathPrefix, "/"),
+		coveringRoute("same", v1.PathMatchPathPrefix, "/mcp"),
+		coveringRoute("regex", v1.PathMatchRegularExpression, "/mcp$"),
+		newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef),
+	), "foo.example.com")
+
+	g.Expect(pathRules).To(HaveLen(4))
+	for _, pr := range pathRules {
+		g.Expect(pr.MatchRules).To(HaveLen(1))
+		if pr.PathType == PathTypeExact {
+			// No other route's rules join it, so every request still gets the MCP 400 and 405 checks.
+			g.Expect(pr.MatchRules[0].MCP).ToNot(BeNil())
+			g.Expect(pr.MatchRules[0].Match.Headers).To(BeEmpty())
+		} else {
+			g.Expect(pr.MatchRules[0].MCP).To(BeNil())
+		}
+	}
 }

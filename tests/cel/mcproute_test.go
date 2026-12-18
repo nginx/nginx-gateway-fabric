@@ -338,6 +338,19 @@ func TestMCPRouteBackendRefs(t *testing.T) {
 			},
 			wantErrors: []string{"spec.rules[0].backendRefs[0]", mcpPortError},
 		},
+		{
+			name: "member path with reserved characters is accepted",
+			mutate: func(s *ngfAPIv1alpha1.MCPRouteSpec) {
+				s.Rules[0].BackendRefs[0].Path = helpers.GetPointer("/servers/a:b@c,d=e/mcp")
+			},
+		},
+		{
+			name: "member path with a percent-encoded character is rejected",
+			mutate: func(s *ngfAPIv1alpha1.MCPRouteSpec) {
+				s.Rules[0].BackendRefs[0].Path = helpers.GetPointer("/servers/my%20tool/mcp")
+			},
+			wantErrors: []string{"spec.rules[0].backendRefs[0].path", "should match"},
+		},
 	})
 }
 

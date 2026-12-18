@@ -193,6 +193,18 @@ server {
         }
         {{- end }}
 
+        {{- if $l.MCPProtocolVersion }}
+        if ($request_method != POST) {
+            return 405;
+        }
+        if ($http_mcp_method = "") {
+            return 400;
+        }
+        if ($http_mcp_protocol_version != "{{ $l.MCPProtocolVersion }}") {
+            return 400;
+        }
+        {{- end }}
+
         {{- range $i := $l.Includes }}
         include {{ $i.Name }};
         {{- end }}
@@ -356,6 +368,15 @@ server {
             {{- end }}
             {{ range $h := $l.ProxySetHeaders }}
         {{ $proxyOrGRPC }}_set_header {{ $h.Name }} "{{ $h.Value }}";
+            {{- end }}
+            {{- if $l.MCP }}
+                {{- if $l.MCP.CredentialFile }}
+        include {{ $l.MCP.CredentialFile }};
+                {{- else }}
+        proxy_set_header Authorization "";
+                {{- end }}
+        proxy_buffering off;
+        proxy_read_timeout {{ $l.MCP.ReadTimeout }};
             {{- end }}
         {{ $proxyOrGRPC }}_pass {{ $l.ProxyPass }};
             {{- if $l.ProxyPassRequestBody }}

@@ -36,36 +36,10 @@ func buildHTTPRoute(
 	featureFlags FeatureFlags,
 	listenerSets map[types.NamespacedName]*ListenerSet,
 ) *L7Route {
-	r := &L7Route{
-		Source:    ghr,
-		RouteType: RouteTypeHTTP,
-	}
-
-	sectionNameRefs, err := buildSectionNameRefs(ghr.Spec.ParentRefs, ghr.Namespace, gws, listenerSets)
-	if err != nil {
-		r.Valid = false
-
+	r := newL7Route(ghr, RouteTypeHTTP, ghr.Spec.ParentRefs, ghr.Spec.Hostnames, gws, listenerSets)
+	if r == nil || !r.Attachable {
 		return r
 	}
-	// route doesn't belong to any of the Gateways or ListenerSets
-	if len(sectionNameRefs) == 0 {
-		return nil
-	}
-	r.ParentRefs = sectionNameRefs
-
-	if err := validateHostnames(
-		ghr.Spec.Hostnames,
-		field.NewPath("spec").Child("hostnames"),
-	); err != nil {
-		r.Valid = false
-		condMsg := helpers.CapitalizeString(err.Error())
-		r.Conditions = append(r.Conditions, conditions.NewRouteUnsupportedValue(condMsg))
-
-		return r
-	}
-
-	r.Spec.Hostnames = ghr.Spec.Hostnames
-	r.Attachable = true
 
 	extRefFilterResolvers := buildExtRefFilterResolvers(
 		r.Source.GetNamespace(),
@@ -379,26 +353,7 @@ func processHTTPRouteRules(
 		rules[ruleIdx] = rr
 	}
 
-	conds = make([]conditions.Condition, 0, 2)
-
-	valid = true
-
-	// add warning condition for unsupported fields if any
-	if len(allRulesErrors.warn) > 0 {
-		conds = append(conds, conditions.NewRouteAcceptedUnsupportedField(allRulesErrors.warn.ToAggregate().Error()))
-	}
-
-	if len(allRulesErrors.invalid) > 0 {
-		msg := allRulesErrors.invalid.ToAggregate().Error()
-
-		if atLeastOneValid {
-			conds = append(conds, conditions.NewRoutePartiallyInvalid(msg))
-		} else {
-			msg = "All rules are invalid: " + msg
-			conds = append(conds, conditions.NewRouteUnsupportedValue(msg))
-			valid = false
-		}
-	}
+	conds, valid = routeConditionsForRuleErrors(allRulesErrors, atLeastOneValid)
 
 	// resolve errors do not invalidate routes
 	if len(allRulesErrors.resolve) > 0 {

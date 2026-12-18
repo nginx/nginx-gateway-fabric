@@ -245,6 +245,7 @@ rules:
   - accesspolicies
   - ratelimitpolicies
   - wafpolicies
+  - mcproutes
   - payloadprocessors
   verbs:
   - list
@@ -261,6 +262,7 @@ rules:
   - accesspolicies/status
   - ratelimitpolicies/status
   - wafpolicies/status
+  - mcproutes/status
   - payloadprocessors/status
   verbs:
   - update

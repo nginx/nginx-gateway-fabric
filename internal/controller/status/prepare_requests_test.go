@@ -50,6 +50,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 
 	httpRouteNsName := types.NamespacedName{Namespace: "test", Name: "http-route"}
 	grpcRouteNsName := types.NamespacedName{Namespace: "test", Name: "grpc-route"}
+	mcpRouteNsName := types.NamespacedName{Namespace: "test", Name: "mcp-route"}
 	tcpRouteNsName := types.NamespacedName{Namespace: "test", Name: "tcp-route"}
 	btPolicyNsName := types.NamespacedName{Namespace: "test", Name: "backend-tls"}
 	ngfPolicyKey := graph.PolicyKey{
@@ -80,6 +81,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			previous: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -95,6 +97,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			expectedDropped: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -111,6 +114,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			previous: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -124,6 +128,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			gr: &graph.Graph{
 				Routes: map[graph.RouteKey]*graph.L7Route{
 					{NamespacedName: httpRouteNsName, RouteType: graph.RouteTypeHTTP}: {},
+					{NamespacedName: mcpRouteNsName, RouteType: graph.RouteTypeMCP}:   {},
 				},
 				L4Routes: map[graph.L4RouteKey]*graph.L4Route{},
 				BackendTLSPolicies: map[types.NamespacedName]*graph.BackendTLSPolicy{
@@ -144,6 +149,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			expectedHandled: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{httpRouteNsName: {}},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{},
+				MCPRoutes:             map[types.NamespacedName]struct{}{mcpRouteNsName: {}},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -157,6 +163,7 @@ func TestHandledStatusResourcesFromGraph(t *testing.T) {
 			expectedDropped: HandledStatusResources{
 				HTTPRoutes:            map[types.NamespacedName]struct{}{},
 				GRPCRoutes:            map[types.NamespacedName]struct{}{grpcRouteNsName: {}},
+				MCPRoutes:             map[types.NamespacedName]struct{}{},
 				TLSRoutes:             map[types.NamespacedName]struct{}{},
 				TCPRoutes:             map[types.NamespacedName]struct{}{tcpRouteNsName: {}},
 				UDPRoutes:             map[types.NamespacedName]struct{}{},
@@ -673,89 +680,102 @@ var (
 	}
 )
 
-func TestBuildHTTPRouteStatuses(t *testing.T) {
+func TestBuildL7RouteStatuses(t *testing.T) {
 	t.Parallel()
-	hrValid := &v1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:  "test",
-			Name:       "hr-valid",
-			Generation: 3,
-		},
-		Spec: v1.HTTPRouteSpec{
-			CommonRouteSpec: commonRouteSpecValid,
-		},
-	}
 
-	hrInvalid := &v1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:  "test",
-			Name:       "hr-invalid",
-			Generation: 3,
+	tests := []struct {
+		newRoute  func(spec v1.CommonRouteSpec) (client.Object, *[]v1.RouteParentStatus)
+		name      string
+		routeType graph.RouteType
+	}{
+		{
+			name:      "HTTPRoute",
+			routeType: graph.RouteTypeHTTP,
+			newRoute: func(spec v1.CommonRouteSpec) (client.Object, *[]v1.RouteParentStatus) {
+				r := &v1.HTTPRoute{Spec: v1.HTTPRouteSpec{CommonRouteSpec: spec}}
+				return r, &r.Status.Parents
+			},
 		},
-		Spec: v1.HTTPRouteSpec{
-			CommonRouteSpec: commonRouteSpecInvalid,
+		{
+			name:      "GRPCRoute",
+			routeType: graph.RouteTypeGRPC,
+			newRoute: func(spec v1.CommonRouteSpec) (client.Object, *[]v1.RouteParentStatus) {
+				r := &v1.GRPCRoute{Spec: v1.GRPCRouteSpec{CommonRouteSpec: spec}}
+				return r, &r.Status.Parents
+			},
 		},
-	}
-	routes := map[graph.RouteKey]*graph.L7Route{
-		graph.CreateRouteKey(hrValid): {
-			Valid:      true,
-			Source:     hrValid,
-			ParentRefs: parentRefsValid,
-			RouteType:  graph.RouteTypeHTTP,
-		},
-		graph.CreateRouteKey(hrInvalid): {
-			Valid:      false,
-			Conditions: []conditions.Condition{invalidRouteCondition},
-			Source:     hrInvalid,
-			ParentRefs: parentRefsInvalid,
-			RouteType:  graph.RouteTypeHTTP,
+		{
+			name:      "MCPRoute",
+			routeType: graph.RouteTypeMCP,
+			newRoute: func(spec v1.CommonRouteSpec) (client.Object, *[]v1.RouteParentStatus) {
+				r := &ngfAPI.MCPRoute{Spec: ngfAPI.MCPRouteSpec{ParentRefs: spec.ParentRefs}}
+				return r, &r.Status.Parents
+			},
 		},
 	}
 
-	expectedStatuses := map[types.NamespacedName]v1.HTTPRouteStatus{
-		{Namespace: "test", Name: "hr-valid"}: {
-			RouteStatus: routeStatusValid,
-		},
-		{Namespace: "test", Name: "hr-invalid"}: {
-			RouteStatus: routeStatusInvalid,
-		},
-	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
 
-	g := NewWithT(t)
-
-	k8sClient := createK8sClientFor(&v1.HTTPRoute{})
-
-	for _, r := range routes {
-		err := k8sClient.Create(t.Context(), r.Source)
-		g.Expect(err).ToNot(HaveOccurred())
-	}
-
-	updater := NewUpdater(t.Context(), k8sClient)
-
-	reqs := PrepareActiveRouteRequests(
-		map[graph.L4RouteKey]*graph.L4Route{},
-		routes,
-		transitionTime,
-		gatewayCtlrName,
-		nil,
-	)
-
-	updater.Enqueue(t.Context(), logr.Discard(), reqs...)
-
-	g.Expect(reqs).To(HaveLen(len(expectedStatuses)))
-
-	for nsname, expected := range expectedStatuses {
-		var hr v1.HTTPRoute
-
-		g.Eventually(func() error {
-			return k8sClient.Get(t.Context(), nsname, &hr)
-		}).Should(Succeed())
-		g.Eventually(func() []v1.RouteParentStatus {
-			if err := k8sClient.Get(t.Context(), nsname, &hr); err != nil {
-				return nil
+			newSource := func(name string, spec v1.CommonRouteSpec) client.Object {
+				obj, _ := test.newRoute(spec)
+				obj.SetNamespace("test")
+				obj.SetName(name)
+				obj.SetGeneration(3)
+				return obj
 			}
-			return hr.Status.Parents
-		}).Should(ConsistOf(expected.Parents))
+			valid := newSource("valid", commonRouteSpecValid)
+			invalid := newSource("invalid", commonRouteSpecInvalid)
+
+			routes := map[graph.RouteKey]*graph.L7Route{
+				graph.CreateRouteKey(valid): {
+					Valid:      true,
+					Source:     valid,
+					ParentRefs: parentRefsValid,
+					RouteType:  test.routeType,
+				},
+				graph.CreateRouteKey(invalid): {
+					Valid:      false,
+					Conditions: []conditions.Condition{invalidRouteCondition},
+					Source:     invalid,
+					ParentRefs: parentRefsInvalid,
+					RouteType:  test.routeType,
+				},
+			}
+
+			resourceType, _ := test.newRoute(v1.CommonRouteSpec{})
+			k8sClient := createK8sClientFor(resourceType)
+			for _, r := range routes {
+				g.Expect(k8sClient.Create(t.Context(), r.Source)).To(Succeed())
+			}
+
+			reqs := PrepareActiveRouteRequests(
+				map[graph.L4RouteKey]*graph.L4Route{},
+				routes,
+				transitionTime,
+				gatewayCtlrName,
+				nil,
+			)
+			g.Expect(reqs).To(HaveLen(len(routes)))
+
+			NewUpdater(t.Context(), k8sClient).Enqueue(t.Context(), logr.Discard(), reqs...)
+
+			expectedStatuses := map[client.Object]v1.RouteStatus{
+				valid:   routeStatusValid,
+				invalid: routeStatusInvalid,
+			}
+			for source, expected := range expectedStatuses {
+				got, parents := test.newRoute(v1.CommonRouteSpec{})
+				g.Eventually(func() []v1.RouteParentStatus {
+					if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(source), got); err != nil {
+						return nil
+					}
+					return *parents
+				}).Should(ConsistOf(expected.Parents))
+			}
+		})
 	}
 }
 
@@ -1280,91 +1300,6 @@ func TestPrepareActiveRouteRequestsNoReadyEndpoints(t *testing.T) {
 		g.Expect(resolvedRefs.Reason).To(Equal(string(v1.RouteReasonResolvedRefs)))
 
 		g.Expect(findCond(parent.Conditions, string(conditions.RouteNoReadyEndpoints))).To(BeNil())
-	}
-}
-
-func TestBuildGRPCRouteStatuses(t *testing.T) {
-	t.Parallel()
-	grValid := &v1.GRPCRoute{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:  "test",
-			Name:       "gr-valid",
-			Generation: 3,
-		},
-		Spec: v1.GRPCRouteSpec{
-			CommonRouteSpec: commonRouteSpecValid,
-		},
-	}
-	grInvalid := &v1.GRPCRoute{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:  "test",
-			Name:       "gr-invalid",
-			Generation: 3,
-		},
-		Spec: v1.GRPCRouteSpec{
-			CommonRouteSpec: commonRouteSpecInvalid,
-		},
-	}
-	routes := map[graph.RouteKey]*graph.L7Route{
-		graph.CreateRouteKey(grValid): {
-			Valid:      true,
-			Source:     grValid,
-			ParentRefs: parentRefsValid,
-			RouteType:  graph.RouteTypeGRPC,
-		},
-		graph.CreateRouteKey(grInvalid): {
-			Valid:      false,
-			Conditions: []conditions.Condition{invalidRouteCondition},
-			Source:     grInvalid,
-			ParentRefs: parentRefsInvalid,
-			RouteType:  graph.RouteTypeGRPC,
-		},
-	}
-
-	expectedStatuses := map[types.NamespacedName]v1.GRPCRouteStatus{
-		{Namespace: "test", Name: "gr-valid"}: {
-			RouteStatus: routeStatusValid,
-		},
-		{Namespace: "test", Name: "gr-invalid"}: {
-			RouteStatus: routeStatusInvalid,
-		},
-	}
-
-	g := NewWithT(t)
-
-	k8sClient := createK8sClientFor(&v1.GRPCRoute{})
-
-	for _, r := range routes {
-		err := k8sClient.Create(t.Context(), r.Source)
-		g.Expect(err).ToNot(HaveOccurred())
-	}
-
-	updater := NewUpdater(t.Context(), k8sClient)
-
-	reqs := PrepareActiveRouteRequests(
-		map[graph.L4RouteKey]*graph.L4Route{},
-		routes,
-		transitionTime,
-		gatewayCtlrName,
-		nil,
-	)
-
-	updater.Enqueue(t.Context(), logr.Discard(), reqs...)
-
-	g.Expect(reqs).To(HaveLen(len(expectedStatuses)))
-
-	for nsname, expected := range expectedStatuses {
-		var hr v1.GRPCRoute
-
-		g.Eventually(func() error {
-			return k8sClient.Get(t.Context(), nsname, &hr)
-		}).Should(Succeed())
-		g.Eventually(func() []v1.RouteParentStatus {
-			if err := k8sClient.Get(t.Context(), nsname, &hr); err != nil {
-				return nil
-			}
-			return hr.Status.Parents
-		}).Should(ConsistOf(expected.Parents))
 	}
 }
 
@@ -2972,7 +2907,7 @@ func TestPrepareBackendTLSPolicyRequestsClearsStatusesForUnhandledPolicies(t *te
 	updater.Enqueue(t.Context(), logr.Discard(), UpdateRequest{
 		NsName:       nsname,
 		ResourceType: &v1.BackendTLSPolicy{},
-		Setter: newBackendTLSPolicyStatusSetter(v1.PolicyStatus{Ancestors: []v1.PolicyAncestorStatus{{
+		Setter: newPolicyStatusSetter(v1.PolicyStatus{Ancestors: []v1.PolicyAncestorStatus{{
 			ControllerName: v1.GatewayController(gatewayCtlrName),
 			AncestorRef: v1.ParentReference{
 				Namespace: helpers.GetPointer(v1.Namespace("test")),
@@ -3025,7 +2960,7 @@ func TestUpdaterAppliesLatestStatusForSuccessiveRequests(t *testing.T) {
 		return UpdateRequest{
 			NsName:       nsname,
 			ResourceType: &v1.BackendTLSPolicy{},
-			Setter: newBackendTLSPolicyStatusSetter(v1.PolicyStatus{Ancestors: []v1.PolicyAncestorStatus{{
+			Setter: newPolicyStatusSetter(v1.PolicyStatus{Ancestors: []v1.PolicyAncestorStatus{{
 				ControllerName: v1.GatewayController(gatewayCtlrName),
 				AncestorRef:    v1.ParentReference{Name: "gateway"},
 				Conditions:     []metav1.Condition{{Type: "Accepted", Message: message}},
@@ -4019,10 +3954,10 @@ func TestPrepareSnippetsFilterRequestsClearsStatusesForUnhandledFilters(t *testi
 	updater.Enqueue(t.Context(), logr.Discard(), UpdateRequest{
 		NsName:       nsname,
 		ResourceType: &ngfAPI.SnippetsFilter{},
-		Setter: newSnippetsFilterStatusSetter(ngfAPI.SnippetsFilterStatus{Controllers: []ngfAPI.ControllerStatus{{
+		Setter: newControllerStatusSetter([]ngfAPI.ControllerStatus{{
 			ControllerName: gatewayCtlrName,
 			Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-		}}}, gatewayCtlrName),
+		}}, gatewayCtlrName),
 	})
 
 	reqs := PrepareDroppedRequests(
@@ -4211,10 +4146,10 @@ func TestPrepareExternalLoadBalancerRequestsClearsStatusesForUnhandledResources(
 	updater.Enqueue(t.Context(), logr.Discard(), UpdateRequest{
 		NsName:       nsname,
 		ResourceType: &ngfAPI.ExternalLoadBalancer{},
-		Setter: newExternalLoadBalancerStatusSetter(ngfAPI.ExternalLoadBalancerStatus{Controllers: []ngfAPI.ControllerStatus{{
+		Setter: newControllerStatusSetter([]ngfAPI.ControllerStatus{{
 			ControllerName: gatewayCtlrName,
 			Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-		}}}, gatewayCtlrName),
+		}}, gatewayCtlrName),
 	})
 
 	reqs := PrepareDroppedRequests(
@@ -4391,10 +4326,10 @@ func TestPrepareAuthenticationFilterRequestsClearsStatusesForUnhandledFilters(t 
 	updater.Enqueue(t.Context(), logr.Discard(), UpdateRequest{
 		NsName:       nsname,
 		ResourceType: &ngfAPI.AuthenticationFilter{},
-		Setter: newAuthenticationFilterStatusSetter(ngfAPI.AuthenticationFilterStatus{Controllers: []ngfAPI.ControllerStatus{{
+		Setter: newControllerStatusSetter([]ngfAPI.ControllerStatus{{
 			ControllerName: gatewayCtlrName,
 			Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-		}}}, gatewayCtlrName),
+		}}, gatewayCtlrName),
 	})
 
 	reqs := PrepareDroppedRequests(
@@ -5001,209 +4936,61 @@ func TestBuildUDPRouteStatuses(t *testing.T) {
 func TestPrepareRouteRequestsClearsStatusesForUnhandledRoutes(t *testing.T) {
 	t.Parallel()
 
+	nsname := types.NamespacedName{Namespace: "test", Name: "orphaned-route"}
+	dropped := map[types.NamespacedName]struct{}{nsname: {}}
+
 	tests := []struct {
-		resourceType ngftypes.ObjectType
-		newObject    func(types.NamespacedName) client.Object
-		seedStatus   func(types.NamespacedName) UpdateRequest
-		dropped      func(types.NamespacedName) HandledStatusResources
-		assertSeeded func(*WithT, client.Client, types.NamespacedName)
-		assertEmpty  func(*WithT, client.Client, types.NamespacedName)
-		name         string
+		newObject func() (client.Object, *[]v1.RouteParentStatus)
+		dropped   HandledStatusResources
+		name      string
 	}{
 		{
-			name:         "HTTPRoute",
-			resourceType: &v1.HTTPRoute{},
-			newObject: func(nsname types.NamespacedName) client.Object {
-				return &v1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: nsname.Namespace, Name: nsname.Name, Generation: 1}}
+			name: "HTTPRoute",
+			newObject: func() (client.Object, *[]v1.RouteParentStatus) {
+				r := &v1.HTTPRoute{}
+				return r, &r.Status.Parents
 			},
-			seedStatus: func(nsname types.NamespacedName) UpdateRequest {
-				return UpdateRequest{
-					NsName:       nsname,
-					ResourceType: &v1.HTTPRoute{},
-					Setter: newHTTPRouteStatusSetter(v1.HTTPRouteStatus{RouteStatus: v1.RouteStatus{Parents: []v1.RouteParentStatus{{
-						ControllerName: v1.GatewayController(gatewayCtlrName),
-						ParentRef:      v1.ParentReference{Name: "gateway", Namespace: helpers.GetPointer(v1.Namespace("test"))},
-						Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-					}}}}, gatewayCtlrName),
-				}
-			},
-			dropped: func(nsname types.NamespacedName) HandledStatusResources {
-				return HandledStatusResources{HTTPRoutes: map[types.NamespacedName]struct{}{nsname: {}}}
-			},
-			assertSeeded: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.HTTPRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return 0
-					}
-					return len(updated.Status.Parents)
-				}).Should(Equal(1))
-			},
-			assertEmpty: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.HTTPRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return -1
-					}
-					return len(updated.Status.Parents)
-				}).Should(BeZero())
-			},
+			dropped: HandledStatusResources{HTTPRoutes: dropped},
 		},
 		{
-			name:         "GRPCRoute",
-			resourceType: &v1.GRPCRoute{},
-			newObject: func(nsname types.NamespacedName) client.Object {
-				return &v1.GRPCRoute{ObjectMeta: metav1.ObjectMeta{Namespace: nsname.Namespace, Name: nsname.Name, Generation: 1}}
+			name: "GRPCRoute",
+			newObject: func() (client.Object, *[]v1.RouteParentStatus) {
+				r := &v1.GRPCRoute{}
+				return r, &r.Status.Parents
 			},
-			seedStatus: func(nsname types.NamespacedName) UpdateRequest {
-				return UpdateRequest{
-					NsName:       nsname,
-					ResourceType: &v1.GRPCRoute{},
-					Setter: newGRPCRouteStatusSetter(v1.GRPCRouteStatus{RouteStatus: v1.RouteStatus{Parents: []v1.RouteParentStatus{{
-						ControllerName: v1.GatewayController(gatewayCtlrName),
-						ParentRef:      v1.ParentReference{Name: "gateway", Namespace: helpers.GetPointer(v1.Namespace("test"))},
-						Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-					}}}}, gatewayCtlrName),
-				}
-			},
-			dropped: func(nsname types.NamespacedName) HandledStatusResources {
-				return HandledStatusResources{GRPCRoutes: map[types.NamespacedName]struct{}{nsname: {}}}
-			},
-			assertSeeded: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.GRPCRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return 0
-					}
-					return len(updated.Status.Parents)
-				}).Should(Equal(1))
-			},
-			assertEmpty: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.GRPCRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return -1
-					}
-					return len(updated.Status.Parents)
-				}).Should(BeZero())
-			},
+			dropped: HandledStatusResources{GRPCRoutes: dropped},
 		},
 		{
-			name:         "TLSRoute",
-			resourceType: &v1.TLSRoute{},
-			newObject: func(nsname types.NamespacedName) client.Object {
-				return &v1.TLSRoute{ObjectMeta: metav1.ObjectMeta{Namespace: nsname.Namespace, Name: nsname.Name, Generation: 1}}
+			name: "TLSRoute",
+			newObject: func() (client.Object, *[]v1.RouteParentStatus) {
+				r := &v1.TLSRoute{}
+				return r, &r.Status.Parents
 			},
-			seedStatus: func(nsname types.NamespacedName) UpdateRequest {
-				return UpdateRequest{
-					NsName:       nsname,
-					ResourceType: &v1.TLSRoute{},
-					Setter: newTLSRouteStatusSetter(v1.TLSRouteStatus{RouteStatus: v1.RouteStatus{Parents: []v1.RouteParentStatus{{
-						ControllerName: v1.GatewayController(gatewayCtlrName),
-						ParentRef:      v1.ParentReference{Name: "gateway", Namespace: helpers.GetPointer(v1.Namespace("test"))},
-						Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-					}}}}, gatewayCtlrName),
-				}
-			},
-			dropped: func(nsname types.NamespacedName) HandledStatusResources {
-				return HandledStatusResources{TLSRoutes: map[types.NamespacedName]struct{}{nsname: {}}}
-			},
-			assertSeeded: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.TLSRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return 0
-					}
-					return len(updated.Status.Parents)
-				}).Should(Equal(1))
-			},
-			assertEmpty: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.TLSRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return -1
-					}
-					return len(updated.Status.Parents)
-				}).Should(BeZero())
-			},
+			dropped: HandledStatusResources{TLSRoutes: dropped},
 		},
 		{
-			name:         "TCPRoute",
-			resourceType: &v1.TCPRoute{},
-			newObject: func(nsname types.NamespacedName) client.Object {
-				return &v1.TCPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: nsname.Namespace, Name: nsname.Name, Generation: 1}}
+			name: "TCPRoute",
+			newObject: func() (client.Object, *[]v1.RouteParentStatus) {
+				r := &v1.TCPRoute{}
+				return r, &r.Status.Parents
 			},
-			seedStatus: func(nsname types.NamespacedName) UpdateRequest {
-				return UpdateRequest{
-					NsName:       nsname,
-					ResourceType: &v1.TCPRoute{},
-					Setter: newTCPRouteStatusSetter(v1.TCPRouteStatus{RouteStatus: v1.RouteStatus{Parents: []v1.RouteParentStatus{{
-						ControllerName: v1.GatewayController(gatewayCtlrName),
-						ParentRef:      v1.ParentReference{Name: "gateway", Namespace: helpers.GetPointer(v1.Namespace("test"))},
-						Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-					}}}}, gatewayCtlrName),
-				}
-			},
-			dropped: func(nsname types.NamespacedName) HandledStatusResources {
-				return HandledStatusResources{TCPRoutes: map[types.NamespacedName]struct{}{nsname: {}}}
-			},
-			assertSeeded: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.TCPRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return 0
-					}
-					return len(updated.Status.Parents)
-				}).Should(Equal(1))
-			},
-			assertEmpty: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.TCPRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return -1
-					}
-					return len(updated.Status.Parents)
-				}).Should(BeZero())
-			},
+			dropped: HandledStatusResources{TCPRoutes: dropped},
 		},
 		{
-			name:         "UDPRoute",
-			resourceType: &v1.UDPRoute{},
-			newObject: func(nsname types.NamespacedName) client.Object {
-				return &v1.UDPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: nsname.Namespace, Name: nsname.Name, Generation: 1}}
+			name: "UDPRoute",
+			newObject: func() (client.Object, *[]v1.RouteParentStatus) {
+				r := &v1.UDPRoute{}
+				return r, &r.Status.Parents
 			},
-			seedStatus: func(nsname types.NamespacedName) UpdateRequest {
-				return UpdateRequest{
-					NsName:       nsname,
-					ResourceType: &v1.UDPRoute{},
-					Setter: newUDPRouteStatusSetter(v1.UDPRouteStatus{RouteStatus: v1.RouteStatus{Parents: []v1.RouteParentStatus{{
-						ControllerName: v1.GatewayController(gatewayCtlrName),
-						ParentRef:      v1.ParentReference{Name: "gateway", Namespace: helpers.GetPointer(v1.Namespace("test"))},
-						Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
-					}}}}, gatewayCtlrName),
-				}
+			dropped: HandledStatusResources{UDPRoutes: dropped},
+		},
+		{
+			name: "MCPRoute",
+			newObject: func() (client.Object, *[]v1.RouteParentStatus) {
+				r := &ngfAPI.MCPRoute{}
+				return r, &r.Status.Parents
 			},
-			dropped: func(nsname types.NamespacedName) HandledStatusResources {
-				return HandledStatusResources{UDPRoutes: map[types.NamespacedName]struct{}{nsname: {}}}
-			},
-			assertSeeded: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.UDPRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return 0
-					}
-					return len(updated.Status.Parents)
-				}).Should(Equal(1))
-			},
-			assertEmpty: func(g *WithT, k8sClient client.Client, nsname types.NamespacedName) {
-				var updated v1.UDPRoute
-				g.Eventually(func() int {
-					if err := k8sClient.Get(t.Context(), nsname, &updated); err != nil {
-						return -1
-					}
-					return len(updated.Status.Parents)
-				}).Should(BeZero())
-			},
+			dropped: HandledStatusResources{MCPRoutes: dropped},
 		},
 	}
 
@@ -5211,20 +4998,40 @@ func TestPrepareRouteRequestsClearsStatusesForUnhandledRoutes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
-			nsname := types.NamespacedName{Namespace: "test", Name: "orphaned-route"}
 
-			k8sClient := createK8sClientFor(test.resourceType)
-			g.Expect(k8sClient.Create(t.Context(), test.newObject(nsname))).To(Succeed())
+			resourceType, _ := test.newObject()
+			obj, parents := test.newObject()
+			obj.SetNamespace(nsname.Namespace)
+			obj.SetName(nsname.Name)
+			obj.SetGeneration(1)
+
+			k8sClient := createK8sClientFor(resourceType)
+			g.Expect(k8sClient.Create(t.Context(), obj)).To(Succeed())
+
+			parentCount := func() int {
+				if err := k8sClient.Get(t.Context(), nsname, obj); err != nil {
+					return -1
+				}
+				return len(*parents)
+			}
 
 			updater := NewUpdater(t.Context(), k8sClient)
-			updater.Enqueue(t.Context(), logr.Discard(), test.seedStatus(nsname))
-			test.assertSeeded(g, k8sClient, nsname)
+			updater.Enqueue(t.Context(), logr.Discard(), UpdateRequest{
+				NsName:       nsname,
+				ResourceType: resourceType,
+				Setter: newRouteStatusSetter(v1.RouteStatus{Parents: []v1.RouteParentStatus{{
+					ControllerName: v1.GatewayController(gatewayCtlrName),
+					ParentRef:      v1.ParentReference{Name: "gateway", Namespace: helpers.GetPointer(v1.Namespace("test"))},
+					Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},
+				}}}, gatewayCtlrName),
+			})
+			g.Eventually(parentCount).Should(Equal(1))
 
-			reqs := PrepareDroppedRequests(test.dropped(nsname), gatewayCtlrName)
+			reqs := PrepareDroppedRequests(test.dropped, gatewayCtlrName)
 			g.Expect(reqs).To(HaveLen(1))
 			updater.Enqueue(t.Context(), logr.Discard(), reqs...)
 
-			test.assertEmpty(g, k8sClient, nsname)
+			g.Eventually(parentCount).Should(BeZero())
 		})
 	}
 }
@@ -5252,7 +5059,7 @@ func TestPrepareNGFPolicyRequestsClearsStatusesForUnhandledPolicies(t *testing.T
 	updater.Enqueue(t.Context(), logr.Discard(), UpdateRequest{
 		NsName:       key.NsName,
 		ResourceType: policy,
-		Setter: newNGFPolicyStatusSetter(v1.PolicyStatus{Ancestors: []v1.PolicyAncestorStatus{{
+		Setter: newPolicyStatusSetter(v1.PolicyStatus{Ancestors: []v1.PolicyAncestorStatus{{
 			ControllerName: v1.GatewayController(gatewayCtlrName),
 			AncestorRef:    v1.ParentReference{Name: "ancestor"},
 			Conditions:     []metav1.Condition{{Type: "Accepted", Message: "stale"}},

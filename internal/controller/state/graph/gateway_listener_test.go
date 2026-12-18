@@ -243,6 +243,10 @@ func TestGetAndValidateListenerSupportedKinds(t *testing.T) {
 		Kind:  kinds.GRPCRoute,
 		Group: helpers.GetPointer[v1.Group](v1.GroupName),
 	}
+	MCPRouteGroupKind := v1.RouteGroupKind{
+		Kind:  kinds.MCPRoute,
+		Group: helpers.GetPointer[v1.Group](ngfAPIGroup),
+	}
 	TCPRouteGroupKind := []v1.RouteGroupKind{
 		{
 			Kind:  "TCPRoute",
@@ -328,8 +332,35 @@ func TestGetAndValidateListenerSupportedKinds(t *testing.T) {
 			expectErr: false,
 			name:      "valid HTTPS no kind specified",
 			expected: []v1.RouteGroupKind{
-				HTTPRouteGroupKind, GRPCRouteGroupKind,
+				HTTPRouteGroupKind, GRPCRouteGroupKind, MCPRouteGroupKind,
 			},
+		},
+		{
+			protocol:  v1.HTTPProtocolType,
+			kind:      []v1.RouteGroupKind{MCPRouteGroupKind},
+			expectErr: false,
+			name:      "valid HTTP with MCPRoute",
+			expected:  []v1.RouteGroupKind{MCPRouteGroupKind},
+		},
+		{
+			protocol: v1.HTTPProtocolType,
+			kind: []v1.RouteGroupKind{
+				{
+					Kind:  kinds.MCPRoute,
+					Group: helpers.GetPointer[v1.Group](v1.GroupName),
+				},
+			},
+			expectErr: true,
+			name:      "MCPRoute with the wrong group",
+			expected:  []v1.RouteGroupKind{},
+		},
+		{
+			protocol:  v1.TLSProtocolType,
+			kind:      []v1.RouteGroupKind{MCPRouteGroupKind},
+			tls:       &v1.ListenerTLSConfig{Mode: helpers.GetPointer(v1.TLSModePassthrough)},
+			expectErr: true,
+			name:      "MCPRoute is not supported for TLS protocol",
+			expected:  []v1.RouteGroupKind{},
 		},
 
 		{

@@ -1109,6 +1109,12 @@ func registerControllers(
 			},
 		},
 		{
+			objectType: &ngfAPIv1alpha1.MCPRoute{},
+			options: []controller.Option{
+				controller.WithK8sPredicate(k8spredicate.GenerationChangedPredicate{}),
+			},
+		},
+		{
 			objectType: &ngfAPIv1alpha1.AccessPolicy{},
 			options: []controller.Option{
 				controller.WithK8sPredicate(k8spredicate.GenerationChangedPredicate{}),
@@ -1518,6 +1524,7 @@ func prepareFirstEventBatchPreparerArgs(
 		&ngfAPIv1alpha1.ProxySettingsPolicyList{},
 		&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
 		&ngfAPIv1alpha1.AuthenticationFilterList{},
+		&ngfAPIv1alpha1.MCPRouteList{},
 		&ngfAPIv1alpha1.AccessPolicyList{},
 		&ngfAPIv1alpha1.RateLimitPolicyList{},
 		&ngfAPIv1alpha1.WAFPolicyList{},

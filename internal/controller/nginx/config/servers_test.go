@@ -1316,9 +1316,9 @@ func TestCreateServers(t *testing.T) {
 						},
 					},
 					BackendGroup: fooGroup,
+					GRPC:         true,
 				},
 			},
-			GRPC: true,
 		},
 		{
 			Path:     http.InternalMirrorRoutePathPrefix + "-my-grpc-backend-test/route1-0",
@@ -1327,9 +1327,9 @@ func TestCreateServers(t *testing.T) {
 				{
 					Match:        dataplane.Match{},
 					BackendGroup: fooGroup,
+					GRPC:         true,
 				},
 			},
-			GRPC: true,
 		},
 		{
 			Path:     "/invalid-filter",
@@ -1422,9 +1422,9 @@ func TestCreateServers(t *testing.T) {
 				{
 					Match:        dataplane.Match{},
 					BackendGroup: fooGroup,
+					GRPC:         true,
 				},
 			},
-			GRPC: true,
 		},
 		{
 			Path:     "/grpc-with-backend-tls-policy/method",
@@ -1433,9 +1433,9 @@ func TestCreateServers(t *testing.T) {
 				{
 					Match:        dataplane.Match{},
 					BackendGroup: btpGroup,
+					GRPC:         true,
 				},
 			},
-			GRPC: true,
 		},
 		{
 			Path:     "/include-path-only-match",
@@ -2927,11 +2927,13 @@ func TestCreateLocations_InferenceBackends(t *testing.T) {
 
 	// Helper function to create path rules
 	createPathRule := func(path string, matchRules []dataplane.MatchRule) dataplane.PathRule {
+		for i := range matchRules {
+			matchRules[i].Inference = true
+		}
 		return dataplane.PathRule{
-			Path:                 path,
-			PathType:             dataplane.PathTypeExact,
-			HasInferenceBackends: true,
-			MatchRules:           matchRules,
+			Path:       path,
+			PathType:   dataplane.PathTypeExact,
+			MatchRules: matchRules,
 		}
 	}
 
@@ -3299,9 +3301,8 @@ func TestCreateLocations_InferenceRoutesSharingPath(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 			rule := dataplane.PathRule{
-				Path:                 "/inference",
-				PathType:             dataplane.PathTypeExact,
-				HasInferenceBackends: true,
+				Path:     "/inference",
+				PathType: dataplane.PathTypeExact,
 			}
 			var groups []dataplane.BackendGroup
 			ipCounter := 0
@@ -3330,6 +3331,7 @@ func TestCreateLocations_InferenceRoutesSharingPath(t *testing.T) {
 				groups = append(groups, group)
 				rule.MatchRules = append(rule.MatchRules, dataplane.MatchRule{
 					BackendGroup: group,
+					Inference:    true,
 					Match: dataplane.Match{Headers: []dataplane.HTTPHeaderMatch{
 						{Name: "X-Route", Value: routeName, Type: dataplane.MatchTypeExact},
 					}},
@@ -3415,13 +3417,13 @@ func TestCreateLocations_InferenceMatchesSharingBackendGroup(t *testing.T) {
 			}
 			// One route rule with two matches: both share the same backend group.
 			rule := dataplane.PathRule{
-				Path:                 "/inference",
-				PathType:             dataplane.PathTypeExact,
-				HasInferenceBackends: true,
+				Path:     "/inference",
+				PathType: dataplane.PathTypeExact,
 			}
 			for _, method := range []string{"GET", "POST"} {
 				rule.MatchRules = append(rule.MatchRules, dataplane.MatchRule{
 					BackendGroup: group,
+					Inference:    true,
 					Match:        dataplane.Match{Method: helpers.GetPointer(method)},
 				})
 			}
@@ -3534,11 +3536,11 @@ func TestCreateLocationsRootPath(t *testing.T) {
 			rules = append(rules, dataplane.PathRule{
 				Path:     "/grpc",
 				PathType: dataplane.PathTypeExact,
-				GRPC:     true,
 				MatchRules: []dataplane.MatchRule{
 					{
 						Match:        dataplane.Match{},
 						BackendGroup: fooGroup,
+						GRPC:         true,
 					},
 				},
 			})
@@ -7877,13 +7879,13 @@ func TestOIDCCallbackLocation(t *testing.T) {
 
 	oidcPathRule := func(bg dataplane.BackendGroup, hasInference bool) dataplane.PathRule {
 		return dataplane.PathRule{
-			Path:                 "/coffee",
-			PathType:             dataplane.PathTypePrefix,
-			HasInferenceBackends: hasInference,
+			Path:     "/coffee",
+			PathType: dataplane.PathTypePrefix,
 			MatchRules: []dataplane.MatchRule{
 				{
 					Match:        dataplane.Match{},
 					BackendGroup: bg,
+					Inference:    hasInference,
 					Filters:      dataplane.HTTPFilters{AuthenticationFilter: oidcFilter},
 				},
 			},
@@ -9231,12 +9233,12 @@ func TestExecuteServers_Guardrails(t *testing.T) {
 						Port:     8080,
 						PathRules: []dataplane.PathRule{
 							{
-								Path:                 "/inference",
-								PathType:             dataplane.PathTypePrefix,
-								HasInferenceBackends: true,
+								Path:     "/inference",
+								PathType: dataplane.PathTypePrefix,
 								MatchRules: []dataplane.MatchRule{
 									{
-										Match: dataplane.Match{},
+										Match:     dataplane.Match{},
+										Inference: true,
 										BackendGroup: dataplane.BackendGroup{
 											Source:  types.NamespacedName{Namespace: "test", Name: "route1"},
 											RuleIdx: 0,
@@ -9288,12 +9290,12 @@ func TestExecuteServers_Guardrails(t *testing.T) {
 						Port:     8080,
 						PathRules: []dataplane.PathRule{
 							{
-								Path:                 "/inference",
-								PathType:             dataplane.PathTypePrefix,
-								HasInferenceBackends: true,
+								Path:     "/inference",
+								PathType: dataplane.PathTypePrefix,
 								MatchRules: []dataplane.MatchRule{
 									{
-										Match: dataplane.Match{},
+										Match:     dataplane.Match{},
+										Inference: true,
 										BackendGroup: dataplane.BackendGroup{
 											Source:  types.NamespacedName{Namespace: "test", Name: "route1"},
 											RuleIdx: 0,
@@ -10344,4 +10346,213 @@ func locationBlock(rendered, path string) string {
 		return rest[:next]
 	}
 	return rest
+}
+
+// renderServers returns the rendered HTTP servers and the match variables of the configuration.
+func renderServers(conf dataplane.Configuration) (rendered, matches string) {
+	gen := GeneratorImpl{}
+	for _, res := range gen.executeServers(conf, newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, nil) {
+		switch res.dest {
+		case httpConfigFile:
+			rendered = string(res.data)
+		case httpMatchVarsFile:
+			matches = string(res.data)
+		}
+	}
+
+	return rendered, matches
+}
+
+func TestExecuteServers_MCP(t *testing.T) {
+	t.Parallel()
+
+	credentialFile := generateAuthFileName(dataplane.GenerateMCPCredentialFileID("test", "token"))
+	transportChecks := []string{
+		"if ($request_method != POST) {\n            return 405;",
+		`if ($http_mcp_method = "") {` + "\n            return 400;",
+		`if ($http_mcp_protocol_version != "` + mcpProtocolVersion + `") {` + "\n            return 400;",
+		"proxy_buffering off;",
+		"proxy_read_timeout " + mcpReadTimeout + ";",
+	}
+
+	tests := []struct {
+		mcp        *dataplane.MCPSettings
+		name       string
+		expPresent []string
+		expAbsent  []string
+	}{
+		{
+			name: "MCP route with a credential",
+			mcp:  &dataplane.MCPSettings{CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token")},
+			expPresent: append([]string{
+				"include " + credentialFile + ";",
+				"rewrite ^ /member break;",
+				"proxy_pass http://test_backend_80;",
+			}, transportChecks...),
+			// The token is delivered through the credential file, so nothing in nginx.conf can carry it.
+			expAbsent: []string{"Bearer", "Authorization"},
+		},
+		{
+			name:       "MCP route without a credential",
+			mcp:        &dataplane.MCPSettings{},
+			expPresent: append([]string{`proxy_set_header Authorization "";`}, transportChecks...),
+			expAbsent:  []string{"include " + credentialFile},
+		},
+		{
+			name: "route that is not an MCP route",
+			expAbsent: []string{
+				"return 405;", "$http_mcp_method", "proxy_buffering off;", "proxy_read_timeout", "Authorization",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			rendered, _ := renderServers(dataplane.Configuration{
+				HTTPServers: []dataplane.VirtualServer{{
+					Hostname: "mcp.example.com",
+					Port:     8080,
+					PathRules: []dataplane.PathRule{{
+						Path:     "/mcp",
+						PathType: dataplane.PathTypeExact,
+						MatchRules: []dataplane.MatchRule{{
+							MCP: test.mcp,
+							BackendGroup: dataplane.BackendGroup{
+								Source:   types.NamespacedName{Namespace: "test", Name: "mcp"},
+								Backends: []dataplane.Backend{{UpstreamName: "test_backend_80", Valid: true, Weight: 1}},
+							},
+							Filters: dataplane.HTTPFilters{
+								RequestURLRewrite: &dataplane.HTTPURLRewriteFilter{
+									Path: &dataplane.HTTPPathModifier{Type: dataplane.ReplaceFullPath, Replacement: "/member"},
+								},
+							},
+						}},
+					}},
+				}},
+			})
+
+			for _, s := range test.expPresent {
+				g.Expect(rendered).To(ContainSubstring(s))
+			}
+			for _, s := range test.expAbsent {
+				g.Expect(rendered).ToNot(ContainSubstring(s))
+			}
+		})
+	}
+}
+
+// Route types that share a path keep their own protocol and, for MCP, their own transport checks.
+func TestExecuteServers_RouteTypesOnSamePath(t *testing.T) {
+	t.Parallel()
+
+	group := func(name string) dataplane.BackendGroup {
+		return dataplane.BackendGroup{
+			Source: types.NamespacedName{Namespace: "test", Name: name},
+			Backends: []dataplane.Backend{
+				{UpstreamName: "test_" + name + "_80", Valid: true, Weight: 1},
+			},
+		}
+	}
+	inferenceGroup := group("pool")
+	inferenceGroup.Backends[0].EndpointPickerConfig = &dataplane.EndpointPickerConfig{
+		NsName:            "test",
+		ClusterIP:         "10.96.0.10",
+		EndpointPickerRef: &inference.EndpointPickerRef{Name: "epp", Port: &inference.Port{Number: 9002}},
+	}
+
+	tests := []struct {
+		name         string
+		otherLocPath string
+		expOther     []string
+		other        dataplane.MatchRule
+	}{
+		{
+			name:         "MCPRoute and HTTPRoute",
+			other:        dataplane.MatchRule{BackendGroup: group("http")},
+			otherLocPath: "/_ngf-internal-rule0-route1",
+			expOther:     []string{"proxy_pass http://test_http_80$request_uri;"},
+		},
+		{
+			name:         "MCPRoute and GRPCRoute",
+			other:        dataplane.MatchRule{GRPC: true, BackendGroup: group("grpc")},
+			otherLocPath: "/_ngf-internal-rule0-route1",
+			expOther:     []string{"grpc_pass grpc://test_grpc_80;"},
+		},
+		{
+			name:         "MCPRoute and HTTPRoute with an InferencePool",
+			other:        dataplane.MatchRule{Inference: true, BackendGroup: inferenceGroup},
+			otherLocPath: fmt.Sprintf("/_ngf-internal-inference-%x-backend0", inferenceGroup.Name()),
+			expOther:     []string{"inference_epp on;", "proxy_pass http://$inference_endpoint$request_uri;"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			mcpRule := dataplane.MatchRule{
+				// The match the dataplane adds to MCP rules on a shared path.
+				Match: dataplane.Match{Headers: []dataplane.HTTPHeaderMatch{
+					{Name: "Mcp-Method", Value: ".+", Type: dataplane.MatchTypeRegularExpression},
+					{Name: "MCP-Protocol-Version", Value: ".+", Type: dataplane.MatchTypeRegularExpression},
+				}},
+				MCP:          &dataplane.MCPSettings{},
+				BackendGroup: group("mcp"),
+			}
+			rendered, matches := renderServers(dataplane.Configuration{
+				HTTPServers: []dataplane.VirtualServer{{
+					Hostname: "cross.example.com",
+					Port:     8080,
+					PathRules: []dataplane.PathRule{{
+						Path:       "/mcp",
+						PathType:   dataplane.PathTypeExact,
+						MatchRules: []dataplane.MatchRule{mcpRule, test.other},
+					}},
+				}},
+			})
+
+			// The matcher tries the MCP request match first, then falls back to the rule with no conditions.
+			mcpIdx := strings.Index(
+				matches,
+				`"headers":["Mcp-Method:RegularExpression:.+","MCP-Protocol-Version:RegularExpression:.+"]`,
+			)
+			anyIdx := strings.Index(matches, `"any":true`)
+			g.Expect(mcpIdx).To(BeNumerically(">=", 0))
+			g.Expect(anyIdx).To(BeNumerically(">", mcpIdx))
+
+			// The shared external location only redirects, so it carries no transport checks.
+			g.Expect(locationBlock(rendered, "= /mcp")).ToNot(ContainSubstring("return 405;"))
+
+			// Each location has its own protocol and the checks only exist for the MCP rule.
+			mcpLoc := locationBlock(rendered, "/_ngf-internal-rule0-route0")
+			g.Expect(mcpLoc).To(ContainSubstring("proxy_pass http://test_mcp_80$request_uri;"))
+			g.Expect(mcpLoc).To(ContainSubstring("return 405;"))
+			g.Expect(mcpLoc).ToNot(ContainSubstring("grpc_pass"))
+			g.Expect(mcpLoc).ToNot(ContainSubstring("inference_"))
+
+			otherLoc := locationBlock(rendered, test.otherLocPath)
+			g.Expect(otherLoc).ToNot(ContainSubstring("return 405;"))
+			g.Expect(otherLoc).ToNot(ContainSubstring("$http_mcp_method"))
+			for _, s := range test.expOther {
+				g.Expect(otherLoc).To(ContainSubstring(s))
+			}
+		})
+	}
+}
+
+func TestRuleHasGRPC(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	g.Expect(ruleHasGRPC(dataplane.PathRule{})).To(BeFalse())
+	g.Expect(ruleHasGRPC(dataplane.PathRule{
+		MatchRules: []dataplane.MatchRule{{Match: dataplane.Match{}}},
+	})).To(BeFalse())
+	g.Expect(ruleHasGRPC(dataplane.PathRule{
+		MatchRules: []dataplane.MatchRule{{Match: dataplane.Match{}}, {GRPC: true}},
+	})).To(BeTrue())
 }

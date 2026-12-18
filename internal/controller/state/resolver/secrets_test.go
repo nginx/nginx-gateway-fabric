@@ -357,6 +357,19 @@ func TestSecretResolver(t *testing.T) {
 			Type: v1.SecretTypeOpaque,
 		}
 
+		// opaqueCAAndTokenSecret is used for both frontend TLS (ca.crt) and an MCP credential (token).
+		opaqueCAAndTokenSecret = &v1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "test",
+				Name:      "opaque-ca-and-token",
+			},
+			Data: map[string][]byte{
+				secrets.CAKey:       []byte(caBlock),
+				secrets.MCPTokenKey: []byte("test-token"),
+			},
+			Type: v1.SecretTypeOpaque,
+		}
+
 		// tlsNoCa is a TLS secret without a CA certificate.
 		// used to verify that the presence of a CA certificate is required for FrontendTLS Secrets.
 		tlsNoCa = &v1.Secret{
@@ -442,6 +455,10 @@ func TestSecretResolver(t *testing.T) {
 				NamespacedName: client.ObjectKeyFromObject(opaqueCAKeyOnly),
 				ResourceType:   resolver.ResourceTypeSecret,
 			}: opaqueCAKeyOnly,
+			{
+				NamespacedName: client.ObjectKeyFromObject(opaqueCAAndTokenSecret),
+				ResourceType:   resolver.ResourceTypeSecret,
+			}: opaqueCAAndTokenSecret,
 			{
 				NamespacedName: client.ObjectKeyFromObject(tlsNoCa),
 				ResourceType:   resolver.ResourceTypeSecret,
@@ -579,6 +596,17 @@ func TestSecretResolver(t *testing.T) {
 			resolveOpts: []resolver.ResolveOption{resolver.WithExpectedSecretKey(secrets.CAKey)},
 		},
 		{
+			name:        "opaque secret with ca.crt and token is valid when first resolved with ca.crt key",
+			nsname:      client.ObjectKeyFromObject(opaqueCAAndTokenSecret),
+			resolveOpts: []resolver.ResolveOption{resolver.WithExpectedSecretKey(secrets.CAKey)},
+		},
+		{
+			name: "opaque secret with ca.crt and token keeps its certificate bundle " +
+				"when resolved again with token key",
+			nsname:      client.ObjectKeyFromObject(opaqueCAAndTokenSecret),
+			resolveOpts: []resolver.ResolveOption{resolver.WithExpectedSecretKey(secrets.MCPTokenKey)},
+		},
+		{
 			name:   "tls secret with ca certificate is valid when first resolved without expected key",
 			nsname: client.ObjectKeyFromObject(validSecret3),
 		},
@@ -712,6 +740,15 @@ func TestSecretResolver(t *testing.T) {
 			Source: opaqueCAKeyOnly,
 			CertBundle: secrets.NewCertificateBundle(
 				client.ObjectKeyFromObject(opaqueCAKeyOnly),
+				"Secret",
+				&secrets.Certificate{
+					CACert: []byte(caBlock),
+				}),
+		},
+		client.ObjectKeyFromObject(opaqueCAAndTokenSecret): {
+			Source: opaqueCAAndTokenSecret,
+			CertBundle: secrets.NewCertificateBundle(
+				client.ObjectKeyFromObject(opaqueCAAndTokenSecret),
 				"Secret",
 				&secrets.Certificate{
 					CACert: []byte(caBlock),

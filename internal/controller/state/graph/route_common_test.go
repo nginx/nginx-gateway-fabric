@@ -584,6 +584,7 @@ func TestBindRouteToListeners(t *testing.T) {
 			SupportedKinds: []gatewayv1.RouteGroupKind{
 				{Kind: gatewayv1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
 				{Kind: gatewayv1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
+				{Kind: gatewayv1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[gatewayv1.Group](ngfAPIGroup)},
 			},
 		}
 	}

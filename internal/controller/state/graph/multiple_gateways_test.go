@@ -51,6 +51,7 @@ var (
 	supportedHTTPGRPC = []gatewayv1.RouteGroupKind{
 		{Kind: gatewayv1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
 		{Kind: gatewayv1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
+		{Kind: gatewayv1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[gatewayv1.Group](ngfAPIGroup)},
 	}
 	supportedTLS = []gatewayv1.RouteGroupKind{
 		{Kind: gatewayv1.Kind(kinds.TLSRoute), Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
@@ -60,6 +61,7 @@ var (
 		Kinds: []gatewayv1.RouteGroupKind{
 			{Kind: kinds.HTTPRoute, Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
 			{Kind: kinds.GRPCRoute, Group: helpers.GetPointer[gatewayv1.Group](gatewayv1.GroupName)},
+			{Kind: kinds.MCPRoute, Group: helpers.GetPointer[gatewayv1.Group](ngfAPIGroup)},
 		},
 	}
 	allowedRoutesTLS = &gatewayv1.AllowedRoutes{

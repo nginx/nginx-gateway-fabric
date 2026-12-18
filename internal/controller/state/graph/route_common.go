@@ -13,9 +13,12 @@ import (
 	inference "sigs.k8s.io/gateway-api-inference-extension/api/v1"
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	ngfAPI "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/ngfsort"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
 
@@ -95,6 +98,8 @@ const (
 	RouteTypeHTTP RouteType = "http"
 	// RouteTypeGRPC indicates that the RouteType of the L7Route is gRPC.
 	RouteTypeGRPC RouteType = "grpc"
+	// RouteTypeMCP indicates that the RouteType of the L7Route is MCP.
+	RouteTypeMCP RouteType = "mcp"
 	// RouteTypeTLS indicates that the RouteType of the L4Route is TLS.
 	RouteTypeTLS RouteType = "tls"
 	// RouteTypeTCP indicates that the RouteType of the L4Route is TCP.
@@ -144,14 +149,14 @@ type L4RouteSpec struct {
 	Hostnames []v1.Hostname
 }
 
-// L7Route is the generic type for the layer 7 routes, HTTPRoute and GRPCRoute.
+// L7Route is the generic type for the layer 7 routes, HTTPRoute, GRPCRoute and MCPRoute.
 type L7Route struct {
 	// Source is the source Gateway API object of the Route.
 	Source client.Object
 	// EffectivePayloadProcessors maps a parent Gateway's NamespacedName to the PayloadProcessor policy
 	// that applies to this Route when it is built for that Gateway.
 	EffectivePayloadProcessors map[types.NamespacedName]*Policy
-	// RouteType is the type (http or grpc) of the Route.
+	// RouteType is the type (http, grpc or mcp) of the Route.
 	RouteType RouteType
 	// Spec is the L7RouteSpec of the Route
 	Spec L7RouteSpec
@@ -175,6 +180,8 @@ type L7RouteSpec struct {
 }
 
 type RouteRule struct {
+	// MCP holds the settings of an MCPRoute rule. It is nil for rules of other route types.
+	MCP *MCPRuleSettings
 	// Matches define the predicate used to match requests to a given action.
 	Matches []v1.HTTPRouteMatch
 	// RouteBackendRefs are a wrapper for v1.BackendRef and any BackendRef filters from the HTTPRoute or GRPCRoute.
@@ -239,6 +246,8 @@ func CreateRouteKey(obj client.Object) RouteKey {
 		routeType = RouteTypeHTTP
 	case *v1.GRPCRoute:
 		routeType = RouteTypeGRPC
+	case *ngfAPI.MCPRoute:
+		routeType = RouteTypeMCP
 	default:
 		panic(fmt.Sprintf("Unknown type: %T", obj))
 	}
@@ -300,6 +309,73 @@ func (e routeRuleErrors) append(newErrors routeRuleErrors) routeRuleErrors {
 	}
 }
 
+// routeConditionsForRuleErrors converts the warnings and invalid errors collected from the rules of a Route into
+// Route conditions. The returned valid is false when no rule is valid, which makes the whole Route invalid.
+// Resolve errors are not handled here because their condition depends on the Route type.
+func routeConditionsForRuleErrors(
+	errs routeRuleErrors,
+	atLeastOneValid bool,
+) (conds []conditions.Condition, valid bool) {
+	conds = make([]conditions.Condition, 0, 2)
+	valid = true
+
+	// add warning condition for unsupported fields if any
+	if len(errs.warn) > 0 {
+		conds = append(conds, conditions.NewRouteAcceptedUnsupportedField(errs.warn.ToAggregate().Error()))
+	}
+
+	if len(errs.invalid) > 0 {
+		msg := errs.invalid.ToAggregate().Error()
+
+		if atLeastOneValid {
+			conds = append(conds, conditions.NewRoutePartiallyInvalid(msg))
+		} else {
+			msg = "All rules are invalid: " + msg
+			conds = append(conds, conditions.NewRouteUnsupportedValue(msg))
+			valid = false
+		}
+	}
+
+	return conds, valid
+}
+
+// newL7Route builds an L7Route from the parentRefs and hostnames of a route. It returns nil if the route doesn't
+// belong to any of the Gateways or ListenerSets. The route is only Attachable if its parentRefs and hostnames are
+// valid.
+func newL7Route(
+	source client.Object,
+	routeType RouteType,
+	parentRefs []v1.ParentReference,
+	hostnames []v1.Hostname,
+	gws map[types.NamespacedName]*Gateway,
+	listenerSets map[types.NamespacedName]*ListenerSet,
+) *L7Route {
+	r := &L7Route{
+		Source:    source,
+		RouteType: routeType,
+	}
+
+	sectionNameRefs, err := buildSectionNameRefs(parentRefs, source.GetNamespace(), gws, listenerSets)
+	if err != nil {
+		return r
+	}
+	if len(sectionNameRefs) == 0 {
+		return nil
+	}
+	r.ParentRefs = sectionNameRefs
+
+	if err := validateHostnames(hostnames, field.NewPath("spec").Child("hostnames")); err != nil {
+		r.Conditions = append(r.Conditions, conditions.NewRouteUnsupportedValue(helpers.CapitalizeString(err.Error())))
+
+		return r
+	}
+
+	r.Spec.Hostnames = hostnames
+	r.Attachable = true
+
+	return r
+}
+
 func buildL4RoutesForGateways(
 	tlsRoutes map[types.NamespacedName]*v1.TLSRoute,
 	tcpRoutes map[types.NamespacedName]*v1.TCPRoute,
@@ -307,7 +383,7 @@ func buildL4RoutesForGateways(
 	services map[types.NamespacedName]*apiv1.Service,
 	backendTLSPolicies map[types.NamespacedName]*BackendTLSPolicy,
 	gws map[types.NamespacedName]*Gateway,
-	resolver *referenceGrantResolver,
+	refGrantResolver *referenceGrantResolver,
 	listenerSets map[types.NamespacedName]*ListenerSet,
 ) map[L4RouteKey]*L4Route {
 	if len(gws) == 0 {
@@ -322,7 +398,7 @@ func buildL4RoutesForGateways(
 			gws,
 			services,
 			backendTLSPolicies,
-			resolver.refAllowedFrom(fromTLSRoute(route.Namespace)),
+			refGrantResolver.refAllowedFrom(fromTLSRoute(route.Namespace)),
 			listenerSets,
 		)
 		if r != nil {
@@ -336,7 +412,7 @@ func buildL4RoutesForGateways(
 			route,
 			gws,
 			services,
-			resolver.refAllowedFrom(fromTCPRoute(route.Namespace)),
+			refGrantResolver.refAllowedFrom(fromTCPRoute(route.Namespace)),
 			listenerSets,
 		)
 		if r != nil {
@@ -350,7 +426,7 @@ func buildL4RoutesForGateways(
 			route,
 			gws,
 			services,
-			resolver.refAllowedFrom(fromUDPRoute(route.Namespace)),
+			refGrantResolver.refAllowedFrom(fromUDPRoute(route.Namespace)),
 			listenerSets,
 		)
 		if r != nil {
@@ -361,17 +437,19 @@ func buildL4RoutesForGateways(
 	return routes
 }
 
-// buildRoutesForGateways builds routes from HTTP/GRPCRoutes that reference any of the specified Gateways.
+// buildRoutesForGateways builds routes from HTTP/GRPC/MCPRoutes that reference any of the specified Gateways.
 func buildRoutesForGateways(
 	validator validation.HTTPFieldsValidator,
 	httpRoutes map[types.NamespacedName]*v1.HTTPRoute,
 	grpcRoutes map[types.NamespacedName]*v1.GRPCRoute,
+	mcpRoutes map[types.NamespacedName]*ngfAPI.MCPRoute,
 	gateways map[types.NamespacedName]*Gateway,
 	snippetsFilters map[types.NamespacedName]*SnippetsFilter,
 	authenticationFilters map[types.NamespacedName]*AuthenticationFilter,
 	inferencePools map[types.NamespacedName]*inference.InferencePool,
 	featureFlags FeatureFlags,
 	listenerSets map[types.NamespacedName]*ListenerSet,
+	resourceResolver resolver.Resolver,
 ) map[RouteKey]*L7Route {
 	if len(gateways) == 0 {
 		return nil
@@ -410,6 +488,15 @@ func buildRoutesForGateways(
 
 		// if this route has a RequestMirror filter, build a duplicate route for the mirror
 		buildGRPCMirrorRoutes(routes, r, route, gateways, snippetsFilters, featureFlags, listenerSets)
+	}
+
+	for _, route := range mcpRoutes {
+		r := buildMCPRoute(validator, route, gateways, resourceResolver, listenerSets)
+		if r == nil {
+			continue
+		}
+
+		routes[CreateRouteKey(route)] = r
 	}
 
 	return routes
@@ -1352,6 +1439,8 @@ func convertRouteType(routeType RouteType) v1.Kind {
 		return kinds.HTTPRoute
 	case RouteTypeGRPC:
 		return kinds.GRPCRoute
+	case RouteTypeMCP:
+		return kinds.MCPRoute
 	default:
 		panic(fmt.Sprintf("unsupported route type: %s", routeType))
 	}
@@ -1444,6 +1533,8 @@ func routeKeyForKind(kind v1.Kind, nsname types.NamespacedName) RouteKey {
 		key.RouteType = RouteTypeHTTP
 	case kinds.GRPCRoute:
 		key.RouteType = RouteTypeGRPC
+	case kinds.MCPRoute:
+		key.RouteType = RouteTypeMCP
 	default:
 		panic(fmt.Sprintf("unsupported route kind: %s", kind))
 	}

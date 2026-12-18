@@ -377,11 +377,13 @@ func getAndValidateListenerSupportedKinds(listener v1.Listener) (
 	validKinds := getValidKindsForProtocol(listener)
 
 	validProtocolRouteKind := func(kind v1.RouteGroupKind) bool {
-		if kind.Group != nil && *kind.Group != v1.GroupName {
-			return false
+		// A nil group defaults to the Gateway API group.
+		group := v1.Group(v1.GroupName)
+		if kind.Group != nil {
+			group = *kind.Group
 		}
 		for _, k := range validKinds {
-			if k.Kind == kind.Kind {
+			if k.Kind == kind.Kind && *k.Group == group {
 				return true
 			}
 		}
@@ -425,6 +427,7 @@ func getValidKindsForProtocol(listener v1.Listener) []v1.RouteGroupKind {
 		return []v1.RouteGroupKind{
 			{Kind: v1.Kind(kinds.HTTPRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
 			{Kind: v1.Kind(kinds.GRPCRoute), Group: helpers.GetPointer[v1.Group](v1.GroupName)},
+			{Kind: v1.Kind(kinds.MCPRoute), Group: helpers.GetPointer[v1.Group](ngfAPIGroup)},
 		}
 	case v1.TLSProtocolType:
 		if listener.TLS != nil &&

@@ -132,6 +132,7 @@ func NewChangeProcessorImpl(cfg ChangeProcessorConfig) *ChangeProcessorImpl {
 		ClusterTrustBundles:   make(map[types.NamespacedName]*certificatesv1.ClusterTrustBundle),
 		NginxProxies:          make(map[types.NamespacedName]*ngfAPIv1alpha2.NginxProxy),
 		GRPCRoutes:            make(map[types.NamespacedName]*v1.GRPCRoute),
+		MCPRoutes:             make(map[types.NamespacedName]*ngfAPIv1alpha1.MCPRoute),
 		TLSRoutes:             make(map[types.NamespacedName]*v1.TLSRoute),
 		TCPRoutes:             make(map[types.NamespacedName]*v1.TCPRoute),
 		UDPRoutes:             make(map[types.NamespacedName]*v1.UDPRoute),
@@ -193,6 +194,11 @@ func NewChangeProcessorImpl(cfg ChangeProcessorConfig) *ChangeProcessorImpl {
 		{
 			gvk:       cfg.MustExtractGVK(&v1.GRPCRoute{}),
 			store:     newObjectStoreMapAdapter(clusterStore.GRPCRoutes),
+			predicate: nil,
+		},
+		{
+			gvk:       cfg.MustExtractGVK(&ngfAPIv1alpha1.MCPRoute{}),
+			store:     newObjectStoreMapAdapter(clusterStore.MCPRoutes),
 			predicate: nil,
 		},
 		{

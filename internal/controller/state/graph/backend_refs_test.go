@@ -1014,6 +1014,21 @@ func TestAddBackendRefsToRules(t *testing.T) {
 			name:               "valid backendRef with service port appProtocol h2c and Route type grpc",
 		},
 		{
+			route: createRoute("mr1", RouteTypeMCP, "Service", 1, "svcH2c"),
+			expectedBackendRefs: []BackendRef{
+				{
+					SvcNsName:          svcH2cNsName,
+					ServicePort:        svcH2c.Spec.Ports[0],
+					Valid:              true,
+					Weight:             1,
+					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+				},
+			},
+			expectedConditions: nil,
+			policies:           emptyPolicies,
+			name:               "valid backendRef with service port appProtocol h2c and Route type mcp",
+		},
+		{
 			route: createRoute("gr1", RouteTypeGRPC, "Service", 1, "svcWS"),
 			expectedBackendRefs: []BackendRef{
 				{
@@ -2463,6 +2478,12 @@ func TestGetRefGrantFromResourceForRoute(t *testing.T) {
 			routeType:       RouteTypeGRPC,
 			ns:              "gr",
 			expFromResource: fromGRPCRoute("gr"),
+		},
+		{
+			name:            "MCPRoute",
+			routeType:       RouteTypeMCP,
+			ns:              "mr",
+			expFromResource: fromMCPRoute("mr"),
 		},
 	}
 

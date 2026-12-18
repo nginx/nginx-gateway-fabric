@@ -77,6 +77,11 @@ const (
 	misdirectedRequestHostVarPrefix = "$host_listener_id_"
 
 	clusterDomainDefault = ".cluster.local"
+
+	// mcpProtocolVersion is the only MCP-Protocol-Version that MCPRoute locations accept.
+	mcpProtocolVersion = "2026-07-28"
+	// mcpReadTimeout is the proxy_read_timeout of MCPRoute members. It is long enough for streamed (SSE) responses.
+	mcpReadTimeout = "1h"
 )
 
 // misdirectedRequestSNIVar returns the NGINX variable name for the SNI-derived listener ID for a given port.
@@ -556,7 +561,7 @@ func createLocations(
 			rootPathExists = true
 		}
 
-		if rule.GRPC {
+		if ruleHasGRPC(rule) {
 			grpcServer = true
 		}
 
@@ -570,7 +575,7 @@ func createLocations(
 		}
 
 		switch {
-		case !needsInternalLocationsForMatches(rule) && !rule.HasInferenceBackends:
+		case !needsInternalLocationsForMatches(rule) && !ruleHasInference(rule):
 			locs = append(locs, updateExternalLocationsForRule(
 				serverID,
 				pathRuleIdx,
@@ -603,7 +608,7 @@ func createLocations(
 			}
 			locs = append(locs, extLocations...)
 			locs = append(locs, internalLocations...)
-		case rule.HasInferenceBackends:
+		case ruleHasInference(rule):
 			locs = append(locs, createInferenceLocationsForRule(
 				serverID,
 				pathRuleIdx,
@@ -679,7 +684,7 @@ func createInternalLocationsForRule(
 	// Calculate the capacity needed (may over-estimate due to dedup of shared backend groups).
 	capacity := 0
 	for _, r := range rule.MatchRules {
-		if !rule.HasInferenceBackends {
+		if !r.Inference {
 			capacity++ // intLocation (always created for non-inference)
 		} else {
 			if len(r.BackendGroup.Backends) > 1 {
@@ -700,8 +705,8 @@ func createInternalLocationsForRule(
 		var intLocation http.Location
 		var match routeMatch
 
-		if !rule.HasInferenceBackends {
-			intLocation, match = initializeInternalMatchLocation(pathRuleIdx, matchRuleIdx, r.Match, rule.GRPC)
+		if !r.Inference {
+			intLocation, match = initializeInternalMatchLocation(pathRuleIdx, matchRuleIdx, r.Match, r.GRPC)
 			intLocation.Includes = createIncludesFromPolicyGenerateResult(
 				generator.GenerateForInternalLocation(rule.Policies),
 			)
@@ -1030,6 +1035,20 @@ func ruleHasRedirect(rule dataplane.PathRule) bool {
 	return false
 }
 
+// ruleHasGRPC reports whether any match rule belongs to a GRPCRoute.
+func ruleHasGRPC(rule dataplane.PathRule) bool {
+	return slices.ContainsFunc(rule.MatchRules, func(mr dataplane.MatchRule) bool {
+		return mr.GRPC
+	})
+}
+
+// ruleHasInference reports whether any match rule routes to an inference backend.
+func ruleHasInference(rule dataplane.PathRule) bool {
+	return slices.ContainsFunc(rule.MatchRules, func(mr dataplane.MatchRule) bool {
+		return mr.Inference
+	})
+}
+
 // ruleHasCORS reports whether any match rule has a CORS filter.
 func ruleHasCORS(rule dataplane.PathRule) bool {
 	for _, mr := range rule.MatchRules {
@@ -1090,7 +1109,7 @@ func getMaxLocationCountAndPathMap(pathRules []dataplane.PathRule) (int, pathAnd
 
 		// Internal locations calculation
 		for _, matchRule := range rule.MatchRules {
-			if !rule.HasInferenceBackends {
+			if !matchRule.Inference {
 				// Non-inference backends with matches need internal locations
 				if needsInternalMatches {
 					maxLocs++ // Internal match location per match rule
@@ -1170,7 +1189,7 @@ func getLocationTypeForPathRule(rule dataplane.PathRule) http.LocationType {
 		return http.RedirectLocationType
 	}
 
-	if rule.HasInferenceBackends {
+	if ruleHasInference(rule) {
 		return http.InferenceExternalLocationType
 	}
 
@@ -1237,8 +1256,8 @@ func updateLocation(
 	pathRuleIndex int,
 ) http.Location {
 	filters := matchRule.Filters
-	grpc := pathRule.GRPC
-	inferenceBackend := pathRule.HasInferenceBackends
+	grpc := matchRule.GRPC
+	inferenceBackend := matchRule.Inference
 
 	if filters.InvalidFilter != nil {
 		location.Return = &http.Return{Code: http.StatusInternalServerError}
@@ -1251,6 +1270,7 @@ func updateLocation(
 	location = updateLocationExternalAuthFilter(location, filters.ExternalAuthFilter)
 	location = updateLocationCORSFilter(location, filters.CORSFilter, serverID, pathRuleIndex, matchRuleIndex)
 	location = updateLocationGuardrails(location, matchRule.Guardrails)
+	location = updateLocationMCP(location, matchRule.MCP)
 
 	if filters.RequestRedirect != nil {
 		return updateLocationRedirectFilter(location, filters.RequestRedirect, listenerPort, pathRule)
@@ -1344,6 +1364,23 @@ func updateLocationGuardrails(
 	}
 
 	location.Guardrails = gc
+
+	return location
+}
+
+// updateLocationMCP applies the settings for proxying MCP traffic to a member of an MCPRoute, if present.
+func updateLocationMCP(location http.Location, mcp *dataplane.MCPSettings) http.Location {
+	if mcp == nil {
+		return location
+	}
+
+	cfg := &http.MCPConfig{ReadTimeout: mcpReadTimeout}
+	if mcp.CredentialFileID != "" {
+		cfg.CredentialFile = generateAuthFileName(mcp.CredentialFileID)
+	}
+
+	location.MCP = cfg
+	location.MCPProtocolVersion = mcpProtocolVersion
 
 	return location
 }

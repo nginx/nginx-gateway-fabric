@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -61,12 +62,34 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 	apPolicyList := kinds.NewAPPolicyList()
 	apLogConfList := kinds.NewAPLogConfList()
 
+	alwaysWatched := []client.ObjectList{
+		&apiv1.ServiceList{},
+		&apiv1.SecretList{},
+		&apiv1.NamespaceList{},
+		&discoveryV1.EndpointSliceList{},
+		&gatewayv1.HTTPRouteList{},
+		&apiv1.ConfigMapList{},
+		&ngfAPIv1alpha2.NginxProxyList{},
+		&gatewayv1.GRPCRouteList{},
+		&ngfAPIv1alpha1.ClientSettingsPolicyList{},
+		&ngfAPIv1alpha2.ObservabilityPolicyList{},
+		&ngfAPIv1alpha1.ProxySettingsPolicyList{},
+		&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
+		&ngfAPIv1alpha1.AuthenticationFilterList{},
+		&ngfAPIv1alpha1.MCPRouteList{},
+		&ngfAPIv1alpha1.AccessPolicyList{},
+		&ngfAPIv1alpha1.RateLimitPolicyList{},
+		&ngfAPIv1alpha1.WAFPolicyList{},
+		partialObjectMetadataList,
+		&gatewayv1.GatewayList{},
+	}
+
 	tests := []struct {
-		discoveredCRDs      map[string]bool
-		name                string
-		expectedObjects     []client.Object
-		expectedObjectLists []client.ObjectList
-		cfg                 config.Config
+		discoveredCRDs map[string]bool
+		name           string
+		// extraObjectLists are the lists watched in addition to alwaysWatched.
+		extraObjectLists []client.ObjectList
+		cfg              config.Config
 	}{
 		{
 			name: "includes PLM resources when CRDs are discovered",
@@ -78,31 +101,10 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				kinds.APPolicy:   true,
 				kinds.APLogConf:  true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
-				&apiv1.ConfigMapList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
-				partialObjectMetadataList,
 				apPolicyList,
 				apLogConfList,
-				&gatewayv1.GatewayList{},
 			},
 		},
 		{
@@ -117,33 +119,12 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"TCPRoute":         true,
 				"UDPRoute":         true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.BackendTLSPolicyList{},
 				&gatewayv1.TCPRouteList{},
 				&gatewayv1.UDPRouteList{},
-				&apiv1.ConfigMapList{},
-				&gatewayv1.GatewayList{},
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				&gatewayv1.GRPCRouteList{},
-				partialObjectMetadataList,
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -156,29 +137,8 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"ListenerSet":      false,
 				"ReferenceGrant":   true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
-				&apiv1.ConfigMapList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
-				partialObjectMetadataList,
-				&gatewayv1.GatewayList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -195,34 +155,13 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"UDPRoute":         true,
 				"ListenerSet":      true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&apiv1.ConfigMapList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
-				&gatewayv1.GatewayList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				partialObjectMetadataList,
 				&gatewayv1.BackendTLSPolicyList{},
 				&gatewayv1.TLSRouteList{},
 				&gatewayv1.TCPRouteList{},
 				&gatewayv1.UDPRouteList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -237,32 +176,11 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"ReferenceGrant":   true,
 				"InferencePool":    true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.BackendTLSPolicyList{},
-				&apiv1.ConfigMapList{},
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
-				partialObjectMetadataList,
 				&inference.InferencePoolList{},
-				&gatewayv1.GatewayList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -276,32 +194,11 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"ListenerSet":      true,
 				"ReferenceGrant":   true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.BackendTLSPolicyList{},
-				&apiv1.ConfigMapList{},
-				&gatewayv1.GatewayList{},
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				partialObjectMetadataList,
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
 				&ngfAPIv1alpha1.SnippetsFilterList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -315,33 +212,12 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"ReferenceGrant":   true,
 				"ListenerSet":      true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.BackendTLSPolicyList{},
-				&apiv1.ConfigMapList{},
-				&gatewayv1.GatewayList{},
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				partialObjectMetadataList,
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
 				&ngfAPIv1alpha1.SnippetsFilterList{},
 				&ngfAPIv1alpha1.SnippetsPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -355,32 +231,11 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"ReferenceGrant":   true,
 				"ListenerSet":      true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.BackendTLSPolicyList{},
-				&apiv1.ConfigMapList{},
-				&gatewayv1.GatewayList{},
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				partialObjectMetadataList,
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&ngfAPIv1alpha1.ExternalLoadBalancerList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -400,36 +255,15 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"UDPRoute":         true,
 				"InferencePool":    true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&apiv1.ConfigMapList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
-				&gatewayv1.GatewayList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				partialObjectMetadataList,
 				&inference.InferencePoolList{},
 				&gatewayv1.BackendTLSPolicyList{},
 				&gatewayv1.TLSRouteList{},
 				&gatewayv1.TCPRouteList{},
 				&gatewayv1.UDPRouteList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
 				&ngfAPIv1alpha1.SnippetsFilterList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 		{
@@ -441,30 +275,9 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"ReferenceGrant":         true,
 				kinds.ClusterTrustBundle: true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
-				&apiv1.ConfigMapList{},
+			extraObjectLists: []client.ObjectList{
 				&certificatesv1.ClusterTrustBundleList{},
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
-				partialObjectMetadataList,
-				&gatewayv1.GatewayList{},
 			},
 		},
 		{
@@ -477,29 +290,8 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				kinds.APPolicy:   false,
 				kinds.APLogConf:  false,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
-				&apiv1.ConfigMapList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
-				partialObjectMetadataList,
-				&gatewayv1.GatewayList{},
 			},
 		},
 		{
@@ -520,37 +312,16 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"UDPRoute":         true,
 				"InferencePool":    true,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&apiv1.ConfigMapList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
-				&gatewayv1.GatewayList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				partialObjectMetadataList,
 				&inference.InferencePoolList{},
 				&gatewayv1.BackendTLSPolicyList{},
 				&gatewayv1.TLSRouteList{},
 				&gatewayv1.TCPRouteList{},
 				&gatewayv1.UDPRouteList{},
-				&gatewayv1.GRPCRouteList{},
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
 				&ngfAPIv1alpha1.SnippetsFilterList{},
 				&ngfAPIv1alpha1.SnippetsPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 				&ngfAPIv1alpha1.PayloadProcessorList{},
 			},
 		},
@@ -564,31 +335,10 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 				"ListenerSet":      true,
 				"ReferenceGrant":   false,
 			},
-			expectedObjects: []client.Object{
-				&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: "nginx"}},
-			},
-			expectedObjectLists: []client.ObjectList{
-				&apiv1.ServiceList{},
-				&apiv1.SecretList{},
-				&apiv1.NamespaceList{},
-				&discoveryV1.EndpointSliceList{},
-				&gatewayv1.HTTPRouteList{},
+			extraObjectLists: []client.ObjectList{
 				&gatewayv1.BackendTLSPolicyList{},
-				&apiv1.ConfigMapList{},
-				&gatewayv1.GatewayList{},
 				&gatewayv1beta1.ReferenceGrantList{},
-				&ngfAPIv1alpha2.NginxProxyList{},
-				&gatewayv1.GRPCRouteList{},
-				partialObjectMetadataList,
-				&ngfAPIv1alpha1.ClientSettingsPolicyList{},
-				&ngfAPIv1alpha2.ObservabilityPolicyList{},
-				&ngfAPIv1alpha1.ProxySettingsPolicyList{},
-				&ngfAPIv1alpha1.UpstreamSettingsPolicyList{},
-				&ngfAPIv1alpha1.AuthenticationFilterList{},
-				&ngfAPIv1alpha1.AccessPolicyList{},
-				&ngfAPIv1alpha1.RateLimitPolicyList{},
 				&gatewayv1.ListenerSetList{},
-				&ngfAPIv1alpha1.WAFPolicyList{},
 			},
 		},
 	}
@@ -600,8 +350,10 @@ func TestPrepareFirstEventBatchPreparerArgs(t *testing.T) {
 
 			objects, objectLists := prepareFirstEventBatchPreparerArgs(test.cfg, test.discoveredCRDs)
 
-			g.Expect(objects).To(ConsistOf(test.expectedObjects))
-			g.Expect(objectLists).To(ConsistOf(test.expectedObjectLists))
+			expectedObjectLists := slices.Concat(alwaysWatched, test.extraObjectLists)
+
+			g.Expect(objects).To(ConsistOf(&gatewayv1.GatewayClass{ObjectMeta: metav1.ObjectMeta{Name: gcName}}))
+			g.Expect(objectLists).To(ConsistOf(expectedObjectLists))
 		})
 	}
 }

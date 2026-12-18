@@ -52,6 +52,7 @@ type ClusterState struct {
 	ClusterTrustBundles   map[types.NamespacedName]*certificatesv1.ClusterTrustBundle
 	NginxProxies          map[types.NamespacedName]*ngfAPIv1alpha2.NginxProxy
 	GRPCRoutes            map[types.NamespacedName]*gatewayv1.GRPCRoute
+	MCPRoutes             map[types.NamespacedName]*ngfAPIv1alpha1.MCPRoute
 	NGFPolicies           map[PolicyKey]policies.Policy
 	SnippetsFilters       map[types.NamespacedName]*ngfAPIv1alpha1.SnippetsFilter
 	AuthenticationFilters map[types.NamespacedName]*ngfAPIv1alpha1.AuthenticationFilter
@@ -76,7 +77,8 @@ type Graph struct {
 	Routes map[RouteKey]*L7Route
 	// L4Routes hold L4Route resources.
 	L4Routes map[L4RouteKey]*L4Route
-	// ReferencedSecrets includes Secrets referenced by Gateway Listeners or BackendTLSPolicies, including invalid ones.
+	// ReferencedSecrets includes Secrets referenced by Gateway Listeners, BackendTLSPolicies, filters or
+	// MCPRoute members, including invalid ones.
 	// It is different from the other maps, because it includes entries for Secrets that do not exist
 	// in the cluster. We need such entries so that we can query the Graph to determine if a Secret is referenced
 	// by the Gateway, including the case when the Secret is newly created.
@@ -501,12 +503,14 @@ func BuildGraph(
 		validators.HTTPFieldsValidator,
 		state.HTTPRoutes,
 		state.GRPCRoutes,
+		state.MCPRoutes,
 		gws,
 		processedSnippetsFilters,
 		processedAuthenticationFilters,
 		state.InferencePools,
 		featureFlags,
 		listenerSets,
+		resourceResolver,
 	)
 
 	referencedInferencePools := buildReferencedInferencePools(

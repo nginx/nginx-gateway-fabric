@@ -245,6 +245,7 @@ rules:
   - accesspolicies
   - ratelimitpolicies
   - wafpolicies
+  - mcproutes
   - snippetsfilters
   - snippetspolicies
   verbs:
@@ -262,6 +263,7 @@ rules:
   - accesspolicies/status
   - ratelimitpolicies/status
   - wafpolicies/status
+  - mcproutes/status
   - snippetsfilters/status
   - snippetspolicies/status
   verbs:

@@ -652,6 +652,7 @@ func TestBuildHTTPRoutes(t *testing.T) {
 				createAllValidValidator(),
 				hrRoutes,
 				map[types.NamespacedName]*gatewayv1.GRPCRoute{},
+				nil,
 				test.gateways,
 				snippetsFilters,
 				authtenticationFilters,
@@ -661,6 +662,7 @@ func TestBuildHTTPRoutes(t *testing.T) {
 					Experimental: true,
 				},
 				listenerSets,
+				nil,
 			)
 			g.Expect(helpers.Diff(test.expected, routes)).To(BeEmpty())
 		})

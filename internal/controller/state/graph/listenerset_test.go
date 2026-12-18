@@ -617,6 +617,8 @@ func TestAttachListenerSetsToGateways(t *testing.T) {
 		if protocol == v1.HTTPProtocolType || protocol == v1.HTTPSProtocolType {
 			supportedKinds = append(supportedKinds, v1.RouteGroupKind{
 				Group: helpers.GetPointer(v1.Group("gateway.networking.k8s.io")), Kind: "GRPCRoute",
+			}, v1.RouteGroupKind{
+				Group: helpers.GetPointer(v1.Group(ngfAPIGroup)), Kind: kinds.MCPRoute,
 			})
 		}
 

@@ -334,7 +334,7 @@ spec:
                             description: Path is the member's MCP endpoint path; requests
                               are rewritten to it. Defaults to "/".
                             maxLength: 1024
-                            pattern: ^(/([A-Za-z0-9\-._~!&'()*+,/:@=]|%[0-9A-Fa-f]{2})*)$
+                            pattern: ^(/[A-Za-z0-9\-._~!&'()*+,/:@=]*)$
                             type: string
                           port:
                             description: |-
