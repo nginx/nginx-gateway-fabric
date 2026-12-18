@@ -248,27 +248,27 @@ mod tests {
     }
 
     fn endpoint_hvo(addr: &str) -> HeaderValueOption {
-        HeaderValueOption {
-            header: Some(HeaderValue {
+        pb!(HeaderValueOption {
+            header: Some(pb!(HeaderValue {
                 key: ENDPOINT_HEADER.into(),
                 raw_value: addr.as_bytes().to_vec(),
                 ..Default::default()
-            }),
+            })),
             append_action: HeaderAppendAction::OverwriteIfExistsOrAdd as i32,
             ..Default::default()
-        }
+        })
     }
 
     fn extra_hvo(key: &str, val: &str) -> HeaderValueOption {
-        HeaderValueOption {
-            header: Some(HeaderValue {
+        pb!(HeaderValueOption {
+            header: Some(pb!(HeaderValue {
                 key: key.into(),
                 raw_value: val.as_bytes().to_vec(),
                 ..Default::default()
-            }),
+            })),
             append_action: HeaderAppendAction::OverwriteIfExistsOrAdd as i32,
             ..Default::default()
-        }
+        })
     }
 
     fn frame_response(resp: &ProcessingResponse) -> Vec<u8> {
@@ -276,35 +276,37 @@ mod tests {
     }
 
     fn headers_response_with(hvos: Vec<HeaderValueOption>) -> ProcessingResponse {
-        ProcessingResponse {
-            response: Some(processing_response::Response::RequestHeaders(
+        pb!(ProcessingResponse {
+            response: Some(processing_response::Response::RequestHeaders(pb!(
                 HeadersResponse {
-                    response: Some(CommonResponse {
-                        header_mutation: Some(HeaderMutation {
+                    response: Some(pb!(CommonResponse {
+                        header_mutation: Some(pb!(HeaderMutation {
                             set_headers: hvos,
                             remove_headers: vec![],
-                        }),
+                        })),
                         ..Default::default()
-                    }),
-                },
-            )),
+                    })),
+                }
+            ),)),
             ..Default::default()
-        }
+        })
     }
 
     fn body_response_with(hvos: Vec<HeaderValueOption>) -> ProcessingResponse {
-        ProcessingResponse {
-            response: Some(processing_response::Response::RequestBody(BodyResponse {
-                response: Some(CommonResponse {
-                    header_mutation: Some(HeaderMutation {
-                        set_headers: hvos,
-                        remove_headers: vec![],
-                    }),
-                    ..Default::default()
-                }),
-            })),
+        pb!(ProcessingResponse {
+            response: Some(processing_response::Response::RequestBody(pb!(
+                BodyResponse {
+                    response: Some(pb!(CommonResponse {
+                        header_mutation: Some(pb!(HeaderMutation {
+                            set_headers: hvos,
+                            remove_headers: vec![],
+                        })),
+                        ..Default::default()
+                    })),
+                }
+            ))),
             ..Default::default()
-        }
+        })
     }
 
     #[test]
@@ -340,21 +342,23 @@ mod tests {
     #[test]
     fn duplicate_empty_request_responses_are_rejected() {
         for common in [None, Some(CommonResponse::default())] {
-            let headers = ProcessingResponse {
-                response: Some(processing_response::Response::RequestHeaders(
+            let headers = pb!(ProcessingResponse {
+                response: Some(processing_response::Response::RequestHeaders(pb!(
                     HeadersResponse {
                         response: common.clone(),
-                    },
-                )),
+                    }
+                ),)),
                 ..Default::default()
-            }
+            })
             .encode_to_vec();
-            let body = ProcessingResponse {
-                response: Some(processing_response::Response::RequestBody(BodyResponse {
-                    response: common.clone(),
-                })),
+            let body = pb!(ProcessingResponse {
+                response: Some(processing_response::Response::RequestBody(pb!(
+                    BodyResponse {
+                        response: common.clone(),
+                    }
+                ))),
                 ..Default::default()
-            }
+            })
             .encode_to_vec();
 
             let mut decoder = RequestReplyDecoder::default();
@@ -408,10 +412,10 @@ mod tests {
                 BodyResponse::default(),
             )),
         ] {
-            let payload = ProcessingResponse {
+            let payload = pb!(ProcessingResponse {
                 response,
                 ..Default::default()
-            }
+            })
             .encode_to_vec();
             let mut decoder = RequestReplyDecoder::default();
             assert!(matches!(
@@ -495,7 +499,7 @@ mod tests {
 
         for append in [None, Some(false), Some(true)] {
             let mut option = extra_hvo("x-test", "new");
-            option.append = append.map(|value| BoolValue { value });
+            option.append = append.map(|value| pb!(BoolValue { value }));
             let frame = frame_response(&response_headers_reply_with(vec![option], vec![]));
             let mutations = headers_reply(&frame).unwrap().unwrap();
             let mut headers = vec![("x-test".into(), b"old".to_vec())];
@@ -571,15 +575,15 @@ mod tests {
 
     #[test]
     fn immediate_response_error() {
-        let resp = ProcessingResponse {
-            response: Some(processing_response::Response::ImmediateResponse(
+        let resp = pb!(ProcessingResponse {
+            response: Some(processing_response::Response::ImmediateResponse(pb!(
                 ImmediateResponse {
-                    status: Some(HttpStatus { code: 503 }),
+                    status: Some(pb!(HttpStatus { code: 503 })),
                     ..Default::default()
-                },
-            )),
+                }
+            ),)),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let err = decode_responses(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(503)));
@@ -588,15 +592,15 @@ mod tests {
 
     #[test]
     fn immediate_response_429() {
-        let resp = ProcessingResponse {
-            response: Some(processing_response::Response::ImmediateResponse(
+        let resp = pb!(ProcessingResponse {
+            response: Some(processing_response::Response::ImmediateResponse(pb!(
                 ImmediateResponse {
-                    status: Some(HttpStatus { code: 429 }),
+                    status: Some(pb!(HttpStatus { code: 429 })),
                     ..Default::default()
-                },
-            )),
+                }
+            ),)),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let err = decode_responses(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(429)));
@@ -604,12 +608,12 @@ mod tests {
 
     #[test]
     fn immediate_response_no_status_defaults_500() {
-        let resp = ProcessingResponse {
+        let resp = pb!(ProcessingResponse {
             response: Some(processing_response::Response::ImmediateResponse(
                 ImmediateResponse::default(),
             )),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let err = decode_responses(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(500)));
@@ -622,29 +626,29 @@ mod tests {
 
         let inner_fields: HashMap<String, Value> = [(
             ENDPOINT_HEADER.into(),
-            Value {
+            pb!(Value {
                 kind: Some(Kind::StringValue("10.0.0.5:8080".into())),
-            },
+            }),
         )]
         .into();
 
-        let lb_struct = Value {
-            kind: Some(Kind::StructValue(Struct {
+        let lb_struct = pb!(Value {
+            kind: Some(Kind::StructValue(pb!(Struct {
                 fields: inner_fields,
-            })),
-        };
+            }))),
+        });
 
         let dm_fields: HashMap<String, Value> = [(ENVOY_LB_NS.into(), lb_struct)].into();
 
-        let resp = ProcessingResponse {
-            dynamic_metadata: Some(Struct { fields: dm_fields }),
-            response: Some(processing_response::Response::RequestHeaders(
+        let resp = pb!(ProcessingResponse {
+            dynamic_metadata: Some(pb!(Struct { fields: dm_fields })),
+            response: Some(processing_response::Response::RequestHeaders(pb!(
                 HeadersResponse {
                     response: Some(CommonResponse::default()),
-                },
-            )),
+                }
+            ),)),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let result = decode_responses(&buf).unwrap();
         assert_eq!(result.endpoints[0].address, "10.0.0.5:8080");
@@ -657,35 +661,35 @@ mod tests {
 
         let inner_fields: HashMap<String, Value> = [(
             ENDPOINT_HEADER.into(),
-            Value {
+            pb!(Value {
                 kind: Some(Kind::StringValue("metadata-ep:80".into())),
-            },
+            }),
         )]
         .into();
 
-        let lb_struct = Value {
-            kind: Some(Kind::StructValue(Struct {
+        let lb_struct = pb!(Value {
+            kind: Some(Kind::StructValue(pb!(Struct {
                 fields: inner_fields,
-            })),
-        };
+            }))),
+        });
 
         let dm_fields: HashMap<String, Value> = [(ENVOY_LB_NS.into(), lb_struct)].into();
 
-        let resp = ProcessingResponse {
-            dynamic_metadata: Some(Struct { fields: dm_fields }),
-            response: Some(processing_response::Response::RequestHeaders(
+        let resp = pb!(ProcessingResponse {
+            dynamic_metadata: Some(pb!(Struct { fields: dm_fields })),
+            response: Some(processing_response::Response::RequestHeaders(pb!(
                 HeadersResponse {
-                    response: Some(CommonResponse {
-                        header_mutation: Some(HeaderMutation {
+                    response: Some(pb!(CommonResponse {
+                        header_mutation: Some(pb!(HeaderMutation {
                             set_headers: vec![endpoint_hvo("header-ep:80")],
                             remove_headers: vec![],
-                        }),
+                        })),
                         ..Default::default()
-                    }),
-                },
-            )),
+                    })),
+                }
+            ),)),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let result = decode_responses(&buf).unwrap();
         // Header mutation is the primary source; metadata is the fallback.
@@ -763,15 +767,15 @@ mod tests {
 
     #[test]
     fn try_decode_immediate_response() {
-        let resp = ProcessingResponse {
-            response: Some(processing_response::Response::ImmediateResponse(
+        let resp = pb!(ProcessingResponse {
+            response: Some(processing_response::Response::ImmediateResponse(pb!(
                 ImmediateResponse {
-                    status: Some(HttpStatus { code: 429 }),
+                    status: Some(pb!(HttpStatus { code: 429 })),
                     ..Default::default()
-                },
-            )),
+                }
+            ),)),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let err = try_decode_responses(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(429)));
@@ -791,20 +795,20 @@ mod tests {
         removes: Vec<String>,
     ) -> ProcessingResponse {
         use envoy_types::pb::envoy::service::ext_proc::v3::HeadersResponse;
-        ProcessingResponse {
-            response: Some(processing_response::Response::ResponseHeaders(
+        pb!(ProcessingResponse {
+            response: Some(processing_response::Response::ResponseHeaders(pb!(
                 HeadersResponse {
-                    response: Some(CommonResponse {
-                        header_mutation: Some(HeaderMutation {
+                    response: Some(pb!(CommonResponse {
+                        header_mutation: Some(pb!(HeaderMutation {
                             set_headers: hvos,
                             remove_headers: removes,
-                        }),
+                        })),
                         ..Default::default()
-                    }),
-                },
-            )),
+                    })),
+                }
+            ),)),
             ..Default::default()
-        }
+        })
     }
 
     #[test]
@@ -823,14 +827,14 @@ mod tests {
     #[test]
     fn response_headers_reply_empty_mutation() {
         use envoy_types::pb::envoy::service::ext_proc::v3::HeadersResponse;
-        let resp = ProcessingResponse {
-            response: Some(processing_response::Response::ResponseHeaders(
+        let resp = pb!(ProcessingResponse {
+            response: Some(processing_response::Response::ResponseHeaders(pb!(
                 HeadersResponse {
                     response: Some(CommonResponse::default()),
-                },
-            )),
+                }
+            ),)),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let mutations = headers_reply(&buf).unwrap().unwrap();
         assert!(mutations.sets.is_empty());
@@ -846,15 +850,15 @@ mod tests {
 
     #[test]
     fn response_headers_reply_immediate_response_error() {
-        let resp = ProcessingResponse {
-            response: Some(processing_response::Response::ImmediateResponse(
+        let resp = pb!(ProcessingResponse {
+            response: Some(processing_response::Response::ImmediateResponse(pb!(
                 ImmediateResponse {
-                    status: Some(HttpStatus { code: 503 }),
+                    status: Some(pb!(HttpStatus { code: 503 })),
                     ..Default::default()
-                },
-            )),
+                }
+            ),)),
             ..Default::default()
-        };
+        });
         let buf = frame_response(&resp);
         let err = headers_reply(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(503)));
@@ -864,26 +868,28 @@ mod tests {
 
     /// Build a `RequestBody` reply with a `StreamedResponse` body_mutation.
     fn streamed_body_response(hvos: Vec<HeaderValueOption>, eos: bool) -> ProcessingResponse {
-        ProcessingResponse {
-            response: Some(processing_response::Response::RequestBody(BodyResponse {
-                response: Some(CommonResponse {
-                    header_mutation: Some(HeaderMutation {
-                        set_headers: hvos,
-                        remove_headers: vec![],
-                    }),
-                    body_mutation: Some(BodyMutation {
-                        mutation: Some(body_mutation::Mutation::StreamedResponse(
-                            StreamedBodyResponse {
-                                end_of_stream: eos,
-                                ..Default::default()
-                            },
-                        )),
-                    }),
-                    ..Default::default()
-                }),
-            })),
+        pb!(ProcessingResponse {
+            response: Some(processing_response::Response::RequestBody(pb!(
+                BodyResponse {
+                    response: Some(pb!(CommonResponse {
+                        header_mutation: Some(pb!(HeaderMutation {
+                            set_headers: hvos,
+                            remove_headers: vec![],
+                        })),
+                        body_mutation: Some(pb!(BodyMutation {
+                            mutation: Some(body_mutation::Mutation::StreamedResponse(pb!(
+                                StreamedBodyResponse {
+                                    end_of_stream: eos,
+                                    ..Default::default()
+                                }
+                            ),)),
+                        })),
+                        ..Default::default()
+                    })),
+                }
+            ))),
             ..Default::default()
-        }
+        })
     }
 
     #[test]

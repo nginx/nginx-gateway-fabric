@@ -2170,21 +2170,21 @@ mod header_mutation_tests {
 
     #[allow(deprecated)]
     fn batch(sets: &[(&str, &[u8], bool)], removes: &[&str]) -> HeaderMutation {
-        HeaderMutation {
+        pb!(HeaderMutation {
             set_headers: sets
                 .iter()
-                .map(|(name, value, append)| HeaderValueOption {
-                    header: Some(HeaderValue {
+                .map(|(name, value, append)| pb!(HeaderValueOption {
+                    header: Some(pb!(HeaderValue {
                         key: (*name).into(),
                         raw_value: value.to_vec(),
                         ..Default::default()
-                    }),
-                    append: Some(BoolValue { value: *append }),
+                    })),
+                    append: Some(pb!(BoolValue { value: *append })),
                     ..Default::default()
-                })
+                }))
                 .collect(),
             remove_headers: removes.iter().map(|s| (*s).into()).collect(),
-        }
+        })
     }
 
     fn mutation(sets: &[(&str, &[u8], bool)], removes: &[&str]) -> MutationSet {

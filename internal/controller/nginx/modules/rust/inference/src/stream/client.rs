@@ -678,31 +678,31 @@ mod tests {
 
     fn framed(response: Response) -> Vec<u8> {
         grpc::encode(
-            &ProcessingResponse {
+            &pb!(ProcessingResponse {
                 response: Some(response),
                 ..Default::default()
-            }
+            })
             .encode_to_vec(),
         )
     }
 
     fn endpoint_reply() -> Vec<u8> {
-        framed(Response::RequestHeaders(HeadersResponse {
-            response: Some(CommonResponse {
-                header_mutation: Some(HeaderMutation {
-                    set_headers: vec![HeaderValueOption {
-                        header: Some(HeaderValue {
+        framed(Response::RequestHeaders(pb!(HeadersResponse {
+            response: Some(pb!(CommonResponse {
+                header_mutation: Some(pb!(HeaderMutation {
+                    set_headers: vec![pb!(HeaderValueOption {
+                        header: Some(pb!(HeaderValue {
                             key: "x-gateway-destination-endpoint".into(),
                             value: "127.0.0.1:8080".into(),
                             ..Default::default()
-                        }),
+                        })),
                         ..Default::default()
-                    }],
+                    })],
                     ..Default::default()
-                }),
+                })),
                 ..Default::default()
-            }),
-        }))
+            })),
+        })))
     }
 
     /// The server consumes one small DATA chunk but never releases capacity.
