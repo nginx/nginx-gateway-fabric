@@ -5,33 +5,48 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-func actionsEqual(a, b []*pb.NGINXPlusAction) bool {
-	if len(a) != len(b) {
-		return false
+// upstreamKey identifies the upstream an action updates. It returns an empty string for unknown action types.
+func upstreamKey(action *pb.NGINXPlusAction) string {
+	switch a := action.Action.(type) {
+	case *pb.NGINXPlusAction_UpdateHttpUpstreamServers:
+		return "http/" + a.UpdateHttpUpstreamServers.GetHttpUpstreamName()
+	case *pb.NGINXPlusAction_UpdateStreamServers:
+		return "stream/" + a.UpdateStreamServers.GetUpstreamStreamName()
+	default:
+		return ""
 	}
+}
 
-	aHTTP, aStream := indexActionsByName(a)
-	bHTTP, bStream := indexActionsByName(b)
+// changedActions returns the actions in next that are new, differ from the same-named action in prev,
+// or are listed in retry (see upstreamKey).
+// Upstreams that only exist in prev are not returned, since there is nothing to update for them.
+func changedActions(prev, next []*pb.NGINXPlusAction, retry map[string]struct{}) []*pb.NGINXPlusAction {
+	prevHTTP, prevStream := indexActionsByName(prev)
+	changed := make([]*pb.NGINXPlusAction, 0, len(next))
 
-	if len(aHTTP) != len(bHTTP) || len(aStream) != len(bStream) {
-		return false
-	}
+	for _, action := range next {
+		if _, ok := retry[upstreamKey(action)]; ok {
+			changed = append(changed, action)
+			continue
+		}
 
-	for name, actionA := range aHTTP {
-		actionB, ok := bHTTP[name]
-		if !ok || !httpUpstreamsEqual(actionA, actionB) {
-			return false
+		switch a := action.Action.(type) {
+		case *pb.NGINXPlusAction_UpdateHttpUpstreamServers:
+			p, ok := prevHTTP[a.UpdateHttpUpstreamServers.GetHttpUpstreamName()]
+			if !ok || !httpUpstreamsEqual(p, a.UpdateHttpUpstreamServers) {
+				changed = append(changed, action)
+			}
+		case *pb.NGINXPlusAction_UpdateStreamServers:
+			p, ok := prevStream[a.UpdateStreamServers.GetUpstreamStreamName()]
+			if !ok || !streamUpstreamsEqual(p, a.UpdateStreamServers) {
+				changed = append(changed, action)
+			}
+		default:
+			changed = append(changed, action)
 		}
 	}
 
-	for name, actionA := range aStream {
-		actionB, ok := bStream[name]
-		if !ok || !streamUpstreamsEqual(actionA, actionB) {
-			return false
-		}
-	}
-
-	return true
+	return changed
 }
 
 // indexActionsByName splits a list of NGINXPlusActions into two maps, keyed by upstream name:

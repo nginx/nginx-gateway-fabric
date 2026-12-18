@@ -433,7 +433,7 @@ func TestUpdateUpstreamServers(t *testing.T) {
 			} else if test.buildUpstreams {
 				if test.expErr {
 					// Actions must NOT be cached after a failed attempt: caching them here would
-					// make the actionsEqual guard treat an identical retry as a no-op, silently
+					// make changedActions treat an identical retry as a no-op, silently
 					// skipping the resend.
 					g.Expect(deployment.GetNGINXPlusActions()).To(BeNil())
 				} else {
@@ -606,6 +606,210 @@ func TestUpdateUpstreamServers_NoChange(t *testing.T) {
 
 	// Verify that no new actions were sent
 	g.Expect(fakeBroadcaster.SendCalls()).To(BeEmpty())
+}
+
+func upstream(name, address string) dataplane.Upstream {
+	return dataplane.Upstream{
+		Name:      name,
+		Endpoints: []resolver.Endpoint{{Address: address, Port: 8080}},
+	}
+}
+
+func sentUpstreamNames(calls []struct{ NginxAgentMessage broadcast.NginxAgentMessage }) []string {
+	names := make([]string, 0, len(calls))
+	for _, call := range calls {
+		switch a := call.NginxAgentMessage.NGINXPlusAction.Action.(type) {
+		case *pb.NGINXPlusAction_UpdateHttpUpstreamServers:
+			names = append(names, a.UpdateHttpUpstreamServers.GetHttpUpstreamName())
+		case *pb.NGINXPlusAction_UpdateStreamServers:
+			names = append(names, a.UpdateStreamServers.GetUpstreamStreamName())
+		}
+	}
+	return names
+}
+
+func TestUpdateUpstreamServers_RetriesFailedUpstreams(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	fakeBroadcaster := newFakeBroadcaster()
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater.retryTimeout = 0
+
+	deployment := &Deployment{
+		broadcaster: fakeBroadcaster,
+		podStatuses: make(map[string]error),
+	}
+
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{upstream("a", "1.1.1.1"), upstream("b", "2.2.2.2")},
+	}
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
+
+	// a pod fails to apply the change to "a", so the cache keeps the old value for "a"
+	deployment.SetPodErrorStatus("pod1", errors.New("test error"))
+	conf.Upstreams[0] = upstream("a", "9.9.9.9")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(deployment.GetLatestUpstreamError()).To(HaveOccurred())
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[2:])).To(Equal([]string{"a"}))
+
+	// "a" goes back to the cached value, but the pods that missed the change must still be fixed
+	deployment.SetPodErrorStatus("pod1", nil)
+	conf.Upstreams[0] = upstream("a", "1.1.1.1")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(deployment.GetLatestUpstreamError()).ToNot(HaveOccurred())
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[3:])).To(Equal([]string{"a"}))
+
+	// after a success, nothing is retried anymore
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(4))
+}
+
+func TestUpdateUpstreamServers_PartialFailureRetriesSucceededUpstreams(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	deployment := &Deployment{podStatuses: make(map[string]error)}
+
+	// "b" fails on a pod while failB is set; every other request succeeds
+	failB := false
+	fakeBroadcaster := newFakeBroadcaster()
+	fakeBroadcaster.SendFunc = func(msg broadcast.NginxAgentMessage) bool {
+		if failB && upstreamKey(msg.NGINXPlusAction) == "http/b" {
+			deployment.SetPodErrorStatus("pod1", errors.New("test error"))
+		} else {
+			deployment.SetPodErrorStatus("pod1", nil)
+		}
+		return true
+	}
+	deployment.broadcaster = fakeBroadcaster
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater.retryTimeout = 0
+
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{upstream("a", "1.1.1.1"), upstream("b", "2.2.2.2")},
+	}
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
+
+	// "a" is applied by the pods, but "b" fails, so the cache keeps the old values for both
+	failB = true
+	conf.Upstreams[0] = upstream("a", "9.9.9.9")
+	conf.Upstreams[1] = upstream("b", "8.8.8.8")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(deployment.GetLatestUpstreamError()).To(HaveOccurred())
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[2:])).To(Equal([]string{"a", "b"}))
+
+	// "a" goes back to the cached value, but the pods already applied the new value, so it must be resent
+	failB = false
+	conf.Upstreams[0] = upstream("a", "1.1.1.1")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(deployment.GetLatestUpstreamError()).ToNot(HaveOccurred())
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[4:])).To(Equal([]string{"a", "b"}))
+
+	// after a fully successful update, nothing is retried anymore
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(6))
+}
+
+func TestUpdateUpstreamServers_FailureDoesNotResendEverything(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	fakeBroadcaster := newFakeBroadcaster()
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater.retryTimeout = 0
+
+	deployment := &Deployment{
+		broadcaster: fakeBroadcaster,
+		podStatuses: make(map[string]error),
+	}
+
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{
+			upstream("a", "1.1.1.1"),
+			upstream("b", "2.2.2.2"),
+			upstream("c", "3.3.3.3"),
+			upstream("d", "4.4.4.4"),
+		},
+	}
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(4))
+
+	// repeated failures only resend the failed and changed upstreams, not every upstream
+	deployment.SetPodErrorStatus("pod1", errors.New("test error"))
+	conf.Upstreams[0] = upstream("a", "9.9.9.9")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[4:])).To(Equal([]string{"a"}))
+
+	conf.Upstreams[1] = upstream("b", "8.8.8.8")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[5:])).To(Equal([]string{"a", "b"}))
+
+	// once the failures stop, the failed upstreams are sent one more time
+	deployment.SetPodErrorStatus("pod1", nil)
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[7:])).To(Equal([]string{"a", "b"}))
+
+	// and then only new changes are sent
+	conf.Upstreams[2] = upstream("c", "7.7.7.7")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[9:])).To(Equal([]string{"c"}))
+}
+
+func TestUpdateUpstreamServers_OnlySendsChangedUpstreams(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	fakeBroadcaster := newFakeBroadcaster()
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater.retryTimeout = 0
+
+	deployment := &Deployment{
+		broadcaster: fakeBroadcaster,
+		podStatuses: make(map[string]error),
+	}
+
+	// initial sync sends everything
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{
+			upstream("a", "1.1.1.1"),
+			upstream("b", "2.2.2.2"),
+			upstream("c", "3.3.3.3"),
+		},
+		StreamUpstreams: []dataplane.Upstream{upstream("s", "4.4.4.4")},
+	}
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(4))
+
+	// changing one upstream only sends that upstream
+	conf.Upstreams[1] = upstream("b", "9.9.9.9")
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[4:])).To(Equal([]string{"b"}))
+
+	// adding an upstream only sends the new one
+	conf.Upstreams = append(conf.Upstreams, upstream("d", "5.5.5.5"))
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[5:])).To(Equal([]string{"d"}))
+
+	// removing an upstream sends nothing, but the cached actions no longer include it
+	conf.Upstreams = conf.Upstreams[1:]
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(6))
+	g.Expect(deployment.GetNGINXPlusActions()).To(HaveLen(4))
+
+	// re-adding the removed upstream sends it again
+	conf.Upstreams = append(conf.Upstreams, upstream("a", "1.1.1.1"))
+	updater.UpdateUpstreamServers(deployment, conf)
+	g.Expect(sentUpstreamNames(fakeBroadcaster.SendCalls()[6:])).To(Equal([]string{"a"}))
+
+	// the cache always holds the full set so newly connecting agents get everything
+	g.Expect(deployment.GetNGINXPlusActions()).To(HaveLen(5))
 }
 
 func TestGetPortAndIPFormat(t *testing.T) {

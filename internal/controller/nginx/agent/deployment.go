@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -104,6 +105,10 @@ type Deployment struct {
 	latestUpstreamError error
 	// zoneSizeOverrides is a map of upstream names to their current effective zone size state.
 	zoneSizeOverrides map[string]*zoneSizeState
+	// upstreamRetry is the set of upstreams (see upstreamKey) that were sent during an update that had a failure.
+	// They are resent on the next update even if they match the cached actions, because some pods
+	// may have applied a different value.
+	upstreamRetry map[string]struct{}
 	// podStatuses is a map of all Pods for this Deployment and the most recent error
 	// (or nil if successful) that occurred on a config call to the nginx agent.
 	podStatuses   map[string]error
@@ -448,6 +453,18 @@ func (d *Deployment) GetFileOverviews() ([]*pb.File, string) {
 // The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) GetNGINXPlusActions() []*pb.NGINXPlusAction {
 	return slices.Clone(d.nginxPlusActions)
+}
+
+// GetUpstreamRetry returns the set of upstreams whose last NGINX Plus API update failed.
+// The deployment FileLock MUST already be locked before calling this function.
+func (d *Deployment) GetUpstreamRetry() map[string]struct{} {
+	return maps.Clone(d.upstreamRetry)
+}
+
+// SetUpstreamRetry sets the upstreams to resend on the next NGINX Plus API update.
+// The deployment FileLock MUST already be locked before calling this function.
+func (d *Deployment) SetUpstreamRetry(retry map[string]struct{}) {
+	d.upstreamRetry = retry
 }
 
 // GetFile gets the requested file for the deployment and returns its contents.

@@ -494,6 +494,25 @@ func TestSetNGINXPlusActions(t *testing.T) {
 	g.Expect(deployment.GetNGINXPlusActions()[0]).ToNot(BeNil())
 }
 
+func TestSetUpstreamRetry(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	deployment := newDeployment(&broadcastfakes.BroadcasterMock{}, "")
+	g.Expect(deployment.GetUpstreamRetry()).To(BeEmpty())
+
+	retry := map[string]struct{}{"http/a": {}}
+	deployment.SetUpstreamRetry(retry)
+	g.Expect(deployment.GetUpstreamRetry()).To(Equal(retry))
+
+	// the returned set is a copy
+	deployment.GetUpstreamRetry()["http/b"] = struct{}{}
+	g.Expect(deployment.GetUpstreamRetry()).To(Equal(retry))
+
+	deployment.SetUpstreamRetry(nil)
+	g.Expect(deployment.GetUpstreamRetry()).To(BeEmpty())
+}
+
 func TestGetFile_EmptyContents(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

@@ -181,11 +181,12 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 		actions = append(actions, action)
 	}
 
-	if actionsEqual(deployment.GetNGINXPlusActions(), actions) {
-		return
-	}
-
-	for _, action := range actions {
+	// Only send upstreams that are new, changed since the last successful update, or sent during a failed update.
+	// Sending every upstream on every change is slow because each request waits for all connected NGINX pods
+	// to respond.
+	retry := deployment.GetUpstreamRetry()
+	toSend := changedActions(deployment.GetNGINXPlusActions(), actions, retry)
+	for _, action := range toSend {
 		msg := broadcast.NginxAgentMessage{
 			Type:            broadcast.APIRequest,
 			NGINXPlusAction: action,
@@ -201,9 +202,21 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 	}
 
 	if len(errs) != 0 {
+		// The cached actions are not updated, so they no longer match what some pods applied for any upstream
+		// sent in this update, not just the ones that failed. Remember all of them so they are resent with their
+		// current value even if they change back to the cached value before the next successful update.
+		if retry == nil {
+			retry = make(map[string]struct{}, len(toSend))
+		}
+		for _, action := range toSend {
+			retry[upstreamKey(action)] = struct{}{}
+		}
+		deployment.SetUpstreamRetry(retry)
 		deployment.SetLatestUpstreamError(errors.Join(errs...))
 		return
 	}
+
+	deployment.SetUpstreamRetry(nil)
 
 	if applied {
 		n.logger.Info("Updated upstream servers using NGINX Plus API")
