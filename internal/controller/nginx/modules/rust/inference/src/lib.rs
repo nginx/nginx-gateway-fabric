@@ -11,12 +11,13 @@ use std::ptr;
 use ngx::core::Status;
 use ngx::core::{NGX_CONF_ERROR, NGX_CONF_OK};
 use ngx::ffi::{
-    NGX_HTTP_MODULE, NGX_LOG_EMERG, NGX_LOG_ERR, ngx_conf_t, ngx_http_handler_pt,
+    NGX_HTTP_MODULE, NGX_LOG_EMERG, NGX_LOG_ERR, ngx_conf_t, ngx_cycle_t, ngx_http_handler_pt,
     ngx_http_module_t, ngx_http_phases_NGX_HTTP_PRECONTENT_PHASE, ngx_int_t, ngx_module_t,
 };
 use ngx::http::{HttpModule, HttpModuleLocationConf, HttpModuleMainConf, NgxHttpCoreModule};
 use ngx::ngx_conf_log_error;
 
+mod balancer;
 mod codec;
 mod config;
 mod error;
@@ -109,8 +110,13 @@ pub static mut ngx_http_inference_module: ngx_module_t = ngx_module_t {
     ctx: ptr::addr_of!(NGX_HTTP_INFERENCE_MODULE_CTX) as _,
     commands: unsafe { &config::directives::NGX_HTTP_INFERENCE_COMMANDS[0] as *const _ as *mut _ },
     type_: NGX_HTTP_MODULE as _,
+    exit_process: Some(exit_process),
     ..ngx_module_t::default()
 };
+
+extern "C" fn exit_process(_cycle: *mut ngx_cycle_t) {
+    stream::pool::close_all();
+}
 
 #[cfg(test)]
 mod tests {

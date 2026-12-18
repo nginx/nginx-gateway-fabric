@@ -24,6 +24,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/controller"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/waf/fetch"
@@ -276,6 +277,7 @@ const (
 	hrGroupKind      = v1.GroupName + "/" + kinds.HTTPRoute
 	grpcGroupKind    = v1.GroupName + "/" + kinds.GRPCRoute
 	serviceGroupKind = "core" + "/" + kinds.Service
+	infPoolGroupKind = inferenceAPIGroup + "/" + kinds.InferencePool
 	// plmDefaultAccessKeyID is the fixed S3 access key ID configured by the SeaweedFS operator.
 	plmDefaultAccessKeyID = "adminKey"
 )
@@ -350,8 +352,23 @@ func (g *Graph) attachPolicies(validator validation.PolicyValidator, ctlrName st
 				}
 
 				attachPolicyToService(policy, svc, g.Gateways, ctlrName, logger)
+			case kinds.InferencePool:
+				svc, exists := g.ReferencedServices[inferencePoolServiceNsName(ref.Nsname)]
+				if !exists {
+					continue
+				}
+
+				attachPolicyToService(policy, svc, g.Gateways, ctlrName, logger)
 			}
 		}
+	}
+}
+
+// inferencePoolServiceNsName returns the name of the headless Service NGF creates for an InferencePool.
+func inferencePoolServiceNsName(pool types.NamespacedName) types.NamespacedName {
+	return types.NamespacedName{
+		Namespace: pool.Namespace,
+		Name:      controller.CreateInferencePoolServiceName(pool.Name),
 	}
 }
 
@@ -483,7 +500,7 @@ func attachPolicyToService(
 	}
 
 	// Attach policy to service if effective for at least one gateway
-	if attachedToAnyGateway {
+	if attachedToAnyGateway && !slices.Contains(svc.Policies, policy) {
 		svc.Policies = append(svc.Policies, policy)
 	}
 }
@@ -789,6 +806,10 @@ func processPolicies(
 				if _, exists := services[refNsName]; !exists {
 					continue
 				}
+			case infPoolGroupKind:
+				if svc, exists := services[inferencePoolServiceNsName(refNsName)]; !exists || !svc.InferencePool {
+					continue
+				}
 			default:
 				continue
 			}
@@ -809,6 +830,7 @@ func processPolicies(
 		conds = append(conds, overlapConds...)
 
 		conds = append(conds, validator.Validate(policy)...)
+		conds = append(conds, validateUpstreamSettingsForInferencePool(policy, targetRefs, services)...)
 
 		processedPolicies[key] = &Policy{
 			Source:             policy,
@@ -827,6 +849,41 @@ func processPolicies(
 	wafOutput := processWAFPolicies(ctx, logger, processedPolicies, wafInput)
 
 	return processedPolicies, wafOutput
+}
+
+// validateUpstreamSettingsForInferencePool rejects UpstreamSettingsPolicy fields that have no effect when the
+// target is an InferencePool's headless Service, because the EndpointPicker selects the endpoint.
+func validateUpstreamSettingsForInferencePool(
+	policy policies.Policy,
+	targetRefs []PolicyTargetRef,
+	services map[types.NamespacedName]*ReferencedService,
+) []conditions.Condition {
+	usp, ok := policy.(*ngfAPIv1alpha1.UpstreamSettingsPolicy)
+	if !ok {
+		return nil
+	}
+
+	spec := usp.Spec
+	if spec.LoadBalancingMethod == nil && spec.HashMethodKey == nil && spec.UseClusterIP == nil &&
+		spec.HealthCheck == nil {
+		return nil
+	}
+
+	for _, ref := range targetRefs {
+		// Direct InferencePool refs are rejected by CEL.
+		if ref.Kind != kinds.Service {
+			continue
+		}
+
+		if svc, exists := services[ref.Nsname]; exists && svc.InferencePool {
+			return []conditions.Condition{conditions.NewPolicyInvalid(
+				"loadBalancingMethod, hashMethodKey, useClusterIP, and healthCheck are not supported " +
+					"when targeting an InferencePool",
+			)}
+		}
+	}
+
+	return nil
 }
 
 // validatePayloadProcessorRefs validates cross-namespace ExtProcess backendRefs on PayloadProcessor policies.
@@ -1041,12 +1098,24 @@ func markConflictedPolicies(pols map[PolicyKey]*Policy, validator validation.Pol
 		// If a policy is invalid, it cannot conflict with another policy.
 		if policy.Valid {
 			for _, ref := range policy.TargetRefs {
+				// An InferencePool and its headless Service configure the same upstream.
+				if ref.Kind == kinds.InferencePool {
+					ref = PolicyTargetRef{
+						Kind:   kinds.Service,
+						Nsname: inferencePoolServiceNsName(ref.Nsname),
+					}
+				}
+				if ref.Kind == kinds.Service {
+					ref.Group = ""
+				}
+
 				ak := key{
 					PolicyTargetRef: ref,
 					policyGVK:       policyKey.GVK,
 				}
-				if possibles[ak] == nil {
-					possibles[ak] = make([]*Policy, 0)
+				// A policy may name both an InferencePool and its Service; don't conflict with itself.
+				if slices.Contains(possibles[ak], policy) {
+					continue
 				}
 				possibles[ak] = append(possibles[ak], policy)
 			}

@@ -151,6 +151,18 @@ fn extract_endpoint_from_mutation(hm: &HeaderMutation) -> Option<Vec<u8>> {
         .map(|hv| mutations::header_value_bytes(hv).to_vec())
 }
 
+/// Whether `payload` is exactly one `ProcessingResponse.response_body` field
+/// (field 4, wire tag `0x22`) and nothing else. EPPs in `FULL_DUPLEX_STREAMED`
+/// mode echo every `ResponseBody` chunk; these replies are ignored, so skip
+/// decoding (and copying) the echoed body. Any trailing field, such as a later
+/// `immediate_response` that would win the oneof, fails the length check.
+fn is_pure_response_body_frame(payload: &[u8]) -> bool {
+    let Some((&0x22, mut rest)) = payload.split_first() else {
+        return false;
+    };
+    prost::encoding::decode_varint(&mut rest).is_ok_and(|len| u64::try_from(rest.len()) == Ok(len))
+}
+
 /// Decode one `ProcessingResponse` payload received during the response phase.
 ///
 /// Returns `Ok(Some(mutations))` for the EPP's `ResponseHeaders` reply (the set
@@ -159,6 +171,9 @@ fn extract_endpoint_from_mutation(hm: &HeaderMutation) -> Option<Vec<u8>> {
 pub(crate) fn decode_response_headers_reply(
     payload: &[u8],
 ) -> Result<Option<MutationSet>, ModuleError> {
+    if is_pure_response_body_frame(payload) {
+        return Ok(None);
+    }
     let resp =
         ProcessingResponse::decode(payload).map_err(|e| ModuleError::ProtoDecode(e.to_string()))?;
 
@@ -837,11 +852,38 @@ mod tests {
         assert!(mutations.removes.is_empty());
     }
 
+    /// An echoed `ResponseBody` reply, as EPPs in `FULL_DUPLEX_STREAMED` mode send.
+    fn echoed_response_body() -> Vec<u8> {
+        ProcessingResponse {
+            response: Some(processing_response::Response::ResponseBody(BodyResponse {
+                response: Some(CommonResponse {
+                    body_mutation: Some(BodyMutation {
+                        mutation: Some(body_mutation::Mutation::StreamedResponse(
+                            StreamedBodyResponse {
+                                body: vec![b'x'; 32 * 1024],
+                                ..Default::default()
+                            },
+                        )),
+                    }),
+                    ..Default::default()
+                }),
+            })),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+
     #[test]
     fn response_headers_reply_no_response_field() {
         let resp = ProcessingResponse::default();
         let buf = frame_response(&resp);
         assert!(headers_reply(&buf).unwrap().is_none());
+        assert!(is_pure_response_body_frame(&echoed_response_body()));
+        assert!(
+            decode_response_headers_reply(&echoed_response_body())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -858,6 +900,15 @@ mod tests {
         let buf = frame_response(&resp);
         let err = headers_reply(&buf).unwrap_err();
         assert!(matches!(err, ModuleError::ImmediateResponse(503)));
+
+        // After an echoed body, the later oneof field still wins, so the fast path is skipped.
+        let mut overridden = echoed_response_body();
+        overridden.extend_from_slice(&resp.encode_to_vec());
+        assert!(!is_pure_response_body_frame(&overridden));
+        assert!(matches!(
+            decode_response_headers_reply(&overridden),
+            Err(ModuleError::ImmediateResponse(503))
+        ));
     }
 
     // --- Multi-chunk (streamed) body reply tests ---
