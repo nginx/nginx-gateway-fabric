@@ -436,6 +436,17 @@ func TestGenerateMCP(t *testing.T) {
 			notExpStrings: []string{"client_body_buffer_size", "$ngf_mcp_span_name"},
 		},
 		{
+			name: "error.type reads the response body",
+			policyAttrs: []ngfAPIv1alpha1.SpanAttribute{
+				{Key: "error.type"},
+			},
+			expStrings: []string{
+				"otel_span_attr \"error.type\" $ngf_mcp_error_type;",
+				"set $ngf_mcp_sampled on;\njs_body_filter ngf_mcp.observe buffer_type=buffer;",
+			},
+			notExpStrings: []string{"client_body_buffer_size", "$ngf_mcp_span_name"},
+		},
+		{
 			name: "policy literal overrides NginxProxy generated value",
 			policyAttrs: []ngfAPIv1alpha1.SpanAttribute{
 				{Key: "mcp.server.name", Value: "weather"},

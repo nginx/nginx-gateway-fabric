@@ -215,6 +215,8 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 			mustPost(mcpURL, toolCall(1003, "bad_args", ""), nil, http.StatusOK)
 			mustPost(mcpURL, toolCall(1004, "crash", ""), nil, http.StatusServiceUnavailable)
 			mustPost(mcpURL, toolCall(1005, "stream", ""), nil, http.StatusOK)
+			mustPost(mcpURL, toolCall(1008, "tool_error", ""), nil, http.StatusOK)
+			mustPost(mcpURL, `{"jsonrpc":"2.0","id":null,"method":"ping"}`, nil, http.StatusOK)
 			mustPost(mcpURL, `{"jsonrpc":"2.0","id":1006,"method":"made/up"}`, nil, http.StatusOK)
 			// Bodies that aren't JSON-RPC 2.0 are proxied with empty MCP attributes. They have no usable
 			// request ID, so their spans are found by path.
@@ -298,7 +300,7 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 				attrs: map[string]string{
 					"gen_ai.tool.name": "bad_args",
 					"rpc.status_code":  "-32602",
-					"error.type":       "",
+					"error.type":       "-32602",
 				},
 			},
 			{
@@ -320,6 +322,18 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 				attrs: map[string]string{
 					"gen_ai.tool.name": "stream",
 					"rpc.status_code":  "",
+					"error.type":       "",
+				},
+			},
+			{
+				desc:    "tool result with isError",
+				findBy:  byRequestID("1008"),
+				name:    "tools/call tool_error",
+				mcpSpan: true,
+				attrs: map[string]string{
+					"gen_ai.tool.name": "tool_error",
+					"error.type":       "_OTHER",
+					"rpc.status_code":  "",
 				},
 			},
 			{
@@ -330,7 +344,18 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 				attrs: map[string]string{
 					"mcp.method.name":  "_OTHER",
 					"rpc.status_code":  "-32601",
+					"error.type":       "-32601",
 					"gen_ai.tool.name": "",
+				},
+			},
+			{
+				desc:    "null id",
+				findBy:  byName("ping"),
+				name:    "ping",
+				mcpSpan: true,
+				attrs: map[string]string{
+					"mcp.method.name":    "ping",
+					"jsonrpc.request.id": "",
 				},
 			},
 			{
@@ -345,7 +370,11 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 				findBy:  byName("/mcp/not-json"),
 				name:    "/mcp/not-json",
 				mcpSpan: true,
-				attrs:   emptyRequestAttrs,
+				// The mock server answers with a JSON-RPC parse error, which is read from the response.
+				attrs: mergeAttrs(emptyRequestAttrs, map[string]string{
+					"error.type":      "-32700",
+					"rpc.status_code": "-32700",
+				}),
 			},
 			{
 				desc:   "route without MCP policy keys",
@@ -410,6 +439,7 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 			"get_alerts":   http.StatusOK,
 			"bad_args":     http.StatusOK,
 			"crash":        http.StatusServiceUnavailable,
+			"tool_error":   http.StatusOK,
 		}
 		id := 2001
 		for range metricsPerTool {
@@ -447,11 +477,17 @@ var _ = Describe("MCP Tracing", Serial, Ordered, FlakeAttempts(2), Label("functi
 					To(BeNumerically(">=", 1), "calls for client %q", clientName)
 			}
 
-			// Server errors: HTTP status and JSON-RPC error code.
-			g.Expect(sumCounters(framework.MetricsWithLabels(calls, map[string]string{
-				"gen_ai_tool_name": "crash",
-				"error_type":       "503",
-			}))).To(BeNumerically(">=", metricsPerTool), "HTTP 503 errors for crash")
+			// Errors: error.type is the JSON-RPC error code, the HTTP status, or _OTHER for a tool error.
+			for tool, errorType := range map[string]string{
+				"crash":      "503",
+				"bad_args":   "-32602",
+				"tool_error": "_OTHER",
+			} {
+				g.Expect(sumCounters(framework.MetricsWithLabels(calls, map[string]string{
+					"gen_ai_tool_name": tool,
+					"error_type":       errorType,
+				}))).To(BeNumerically(">=", metricsPerTool), "error type %q for tool %q", errorType, tool)
+			}
 			g.Expect(sumCounters(framework.MetricsWithLabels(calls, map[string]string{
 				"gen_ai_tool_name": "bad_args",
 				"rpc_status_code":  "-32602",

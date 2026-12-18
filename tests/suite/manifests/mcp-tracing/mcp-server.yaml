@@ -7,6 +7,7 @@
 #   tools/call get_alerts   -> result after a 300ms delay
 #   tools/call bad_args     -> JSON-RPC error -32602 (HTTP 200)
 #   tools/call crash        -> HTTP 503
+#   tools/call tool_error   -> result with isError true (HTTP 200)
 #   tools/call stream       -> SSE (text/event-stream) response containing a JSON-RPC error
 #   anything else           -> JSON-RPC error -32601 (method not found)
 apiVersion: v1
@@ -80,6 +81,11 @@ data:
                 return fail(r, id, -32602, 'Invalid params');
             case 'crash':
                 return r.return(503, '{}');
+            case 'tool_error':
+                return reply(r, id, {
+                    content: [{ type: 'text', text: 'Weather service unavailable' }],
+                    isError: true,
+                });
             case 'stream':
                 r.headersOut['Content-Type'] = 'text/event-stream';
                 return r.return(200, 'event: message\ndata: ' + JSON.stringify({
