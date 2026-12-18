@@ -274,6 +274,7 @@ func TestValidateCookieName(t *testing.T) {
 		validateCookieName,
 		"#affinity",   // # starts an NGINX comment
 		"session$id",  // $ triggers NGINX variable expansion
+		"'affinity",   // ' produces an unterminated NGINX quoted argument
 		"name value",  // whitespace
 		"name;value",  // semicolon ends NGINX directive
 		"name{value}", // braces delimit NGINX blocks

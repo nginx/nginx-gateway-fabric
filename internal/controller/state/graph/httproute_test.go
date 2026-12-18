@@ -1023,6 +1023,7 @@ func TestBuildHTTPRoute(t *testing.T) {
 		ValidateFilterHeaderNameFunc:       func(string) error { return nil },
 		ValidateFilterHeaderValueFunc:      func(string) error { return nil },
 		ValidatePathFunc:                   func(string) error { return nil },
+		ValidateCookieNameFunc:             func(string) error { return nil },
 		ValidatePathInMatchFunc: func(path string) error {
 			if path == invalidPath {
 				return errors.New("invalid path")
@@ -1056,6 +1057,7 @@ func TestBuildHTTPRoute(t *testing.T) {
 			ValidateFilterHeaderNameFunc:       func(string) error { return nil },
 			ValidateFilterHeaderValueFunc:      func(string) error { return nil },
 			ValidatePathFunc:                   func(string) error { return nil },
+			ValidateCookieNameFunc:             func(string) error { return nil },
 		}
 		if duration == nil {
 			v.ValidateDurationFunc = func(_ string) (string, error) {

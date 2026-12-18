@@ -209,9 +209,9 @@ func validatePathInRegexMatch(path string) error {
 }
 
 const (
-	// cookieNameFmt is the CRD cookie-name token pattern minus '#' (NGINX comment) and '$' (NGINX variable).
-	cookieNameFmt    = `[A-Za-z0-9!%&'*+\-.^_` + "`" + `|~]+`
-	cookieNameErrMsg = "must contain only RFC 6265 token characters and must not contain '#' or '$'"
+	// cookieNameFmt is the RFC 6265 token pattern restricted to characters safe in an NGINX config.
+	cookieNameFmt    = `[A-Za-z0-9!%&*+\-.^_` + "`" + `|~]+`
+	cookieNameErrMsg = "must contain only RFC 6265 token characters and must not contain '#', '$', or \"'\""
 )
 
 var (

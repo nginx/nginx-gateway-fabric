@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -379,15 +380,18 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 	}
 
 	validDuration := gatewayv1.Duration("1h")
+	invalidDuration := gatewayv1.Duration("10000h")
+	invalidCookieName := gatewayv1.CookieName("#affinity")
+	invalidCookiePath := `/api\`
 
-	// validator that returns the duration string unchanged (simulates valid duration).
-	durationValidator := &validationfakes.HTTPFieldsValidatorMock{
+	validValidator := &validationfakes.HTTPFieldsValidatorMock{
 		ValidateDurationFunc:   func(duration string) (string, error) { return duration, nil },
 		ValidatePathFunc:       func(string) error { return nil },
 		ValidateCookieNameFunc: func(string) error { return nil },
 	}
 
 	tests := []struct {
+		validator        *validationfakes.HTTPFieldsValidatorMock
 		sp               *gatewayv1.SessionPersistence
 		expectedSPConfig *SessionPersistenceConfig
 		name             string
@@ -400,6 +404,7 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 			expectedSPConfig: nil,
 			expectValid:      true,
 			expectAccepted:   true,
+			validator:        validValidator,
 		},
 		{
 			name: "cookie SP with no name — name is auto-generated",
@@ -413,6 +418,7 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 			},
 			expectValid:    true,
 			expectAccepted: true,
+			validator:      validValidator,
 		},
 		{
 			name: "cookie SP with explicit name and path",
@@ -432,6 +438,7 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 			},
 			expectValid:    true,
 			expectAccepted: true,
+			validator:      validValidator,
 		},
 		{
 			name: "cookie SP with absoluteTimeout on permanent cookie",
@@ -452,6 +459,7 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 			},
 			expectValid:    true,
 			expectAccepted: true,
+			validator:      validValidator,
 		},
 		{
 			name:             "header SP — not supported, Backend rejected with Accepted=False",
@@ -459,6 +467,65 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 			expectedSPConfig: nil,
 			expectValid:      false,
 			expectAccepted:   false,
+			validator:        validValidator,
+		},
+		{
+			name: "invalid cookie name — Backend rejected with Accepted=False",
+			sp: &gatewayv1.SessionPersistence{
+				Type: &sessionType,
+				Cookie: &gatewayv1.CookieConfig{
+					Name: &invalidCookieName,
+				},
+			},
+			expectedSPConfig: nil,
+			expectValid:      false,
+			expectAccepted:   false,
+			validator: &validationfakes.HTTPFieldsValidatorMock{
+				ValidateDurationFunc: func(string) (string, error) { return "", nil },
+				ValidatePathFunc:     func(string) error { return nil },
+				ValidateCookieNameFunc: func(string) error {
+					return errors.New("must not contain '#'")
+				},
+			},
+		},
+		{
+			name: "invalid cookie path — Backend rejected with Accepted=False",
+			sp: &gatewayv1.SessionPersistence{
+				Type: &sessionType,
+				Cookie: &gatewayv1.CookieConfig{
+					Path: &invalidCookiePath,
+				},
+			},
+			expectedSPConfig: nil,
+			expectValid:      false,
+			expectAccepted:   false,
+			validator: &validationfakes.HTTPFieldsValidatorMock{
+				ValidateDurationFunc:   func(string) (string, error) { return "", nil },
+				ValidateCookieNameFunc: func(string) error { return nil },
+				ValidatePathFunc: func(string) error {
+					return errors.New(`cannot contain \`)
+				},
+			},
+		},
+		{
+			name: "invalid absoluteTimeout — Backend rejected with Accepted=False",
+			sp: &gatewayv1.SessionPersistence{
+				Type:            &sessionType,
+				AbsoluteTimeout: &invalidDuration,
+				Cookie: &gatewayv1.CookieConfig{
+					LifetimeType: helpers.GetPointer(gatewayv1.PermanentCookieLifetimeType),
+				},
+			},
+			expectedSPConfig: nil,
+			expectValid:      false,
+			expectAccepted:   false,
+			validator: &validationfakes.HTTPFieldsValidatorMock{
+				ValidateCookieNameFunc: func(string) error { return nil },
+				ValidatePathFunc:       func(string) error { return nil },
+				ValidateDurationFunc: func(string) (string, error) {
+					return "", errors.New("duration is too large for NGINX format (exceeds 9999h)")
+				},
+			},
 		},
 	}
 
@@ -475,7 +542,7 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 				gws,
 				backendWith(test.sp),
 				nil,
-				durationValidator,
+				test.validator,
 				logr.Discard(),
 			)
 
