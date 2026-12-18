@@ -25,6 +25,7 @@ CONFORMANCE_PROFILES = $(STANDARD_CONFORMANCE_PROFILES) # by default we use the 
 SUPPORTED_EXTENDED_FEATURES_OPENSHIFT = HTTPRouteQueryParamMatching,HTTPRouteMethodMatching,HTTPRoutePortRedirect,HTTPRouteSchemeRedirect,HTTPRouteHostRewrite,HTTPRoutePathRewrite,GatewayPort8080,GatewayAddressEmpty,HTTPRouteResponseHeaderModification,HTTPRoutePathRedirect,GatewayHTTPListenerIsolation,GatewayInfrastructurePropagation,HTTPRouteRequestMirror,HTTPRouteRequestMultipleMirrors,HTTPRouteRequestPercentageMirror,HTTPRouteBackendProtocolWebSocket,HTTPRouteParentRefPort,HTTPRouteDestinationPortMatching,HTTPRouteHTTPSListenerDetectMisdirectedRequests,GatewayBackendClientCertificate
 SKIP_TESTS_OPENSHIFT = HTTPRouteServiceTypes,TLSRouteHostnameIntersection,TLSRouteInvalidBackendRefNonexistent,TLSRouteInvalidBackendRefUnknownKind,TLSRouteInvalidNoMatchingListenerHostname,TLSRouteInvalidNoMatchingListener,TLSRouteInvalidReferenceGrant,TLSRouteListenerPassthroughSupportedKinds,TLSRouteListenerTerminateNotSupported,TLSRouteSimpleSameNamespace
 SKIP_TESTS =
+SECURITY_CONTACT = nginx-NGFSecurityAlerts@f5.com## Security contact added to the conformance report
 CEL_TEST_TARGET =
 
 # renovate: datasource=github-releases depName=F5Networks/f5-appsvcs-extension
@@ -75,6 +76,8 @@ run-conformance-tests: ## Run conformance tests
 	./scripts/check-pod-exit-code.sh conformance
 	sed -e '1,/CONFORMANCE PROFILE/d' output.txt > conformance-profile.yaml
 	rm output.txt
+	# FIXME(ciarams87): set Implementation.SecurityContact in conformance_test.go once sigs.k8s.io/gateway-api/conformance >= v1.8 is used, and remove this.
+	SECURITY_CONTACT=$(SECURITY_CONTACT) yq -i --yaml-compact-seq-indent '.implementation.securityContact = strenv(SECURITY_CONTACT) | .implementation |= sort_keys(.)' conformance-profile.yaml
 	grpc_core_result=`yq '.profiles[] | select(.name == "GATEWAY-GRPC") | .core.result' conformance-profile.yaml`; \
 	tls_core_result=`yq '.profiles[] | select(.name == "GATEWAY-TLS") | .core.result' conformance-profile.yaml`; \
 	tcp_core_result=`yq '.profiles[] | select(.name == "GATEWAY-TCP") | .core.result' conformance-profile.yaml`; \
@@ -99,6 +102,8 @@ run-conformance-tests-openshift: ## Run conformance tests on OpenShift (skips te
 	./scripts/check-pod-exit-code.sh conformance
 	sed -e '1,/CONFORMANCE PROFILE/d' output.txt > conformance-profile.yaml
 	rm output.txt
+	# FIXME(ciarams87): set Implementation.SecurityContact in conformance_test.go once sigs.k8s.io/gateway-api/conformance >= v1.8 is used, and remove this.
+	SECURITY_CONTACT=$(SECURITY_CONTACT) yq -i --yaml-compact-seq-indent '.implementation.securityContact = strenv(SECURITY_CONTACT) | .implementation |= sort_keys(.)' conformance-profile.yaml
 	grpc_core_result=`yq '.profiles[] | select(.name == "GATEWAY-GRPC") | .core.result' conformance-profile.yaml`; \
 	tls_core_result=`yq '.profiles[] | select(.name == "GATEWAY-TLS") | .core.result' conformance-profile.yaml`; \
 	http_core_result=`yq '.profiles[] | select(.name == "GATEWAY-HTTP") | .core.result' conformance-profile.yaml`; \

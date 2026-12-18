@@ -69,6 +69,14 @@ const (
 	InternalRLPAnnotationKey = "nginx.org/internal-annotation-http-context-only"
 	// InternalRLPAnnotationValue is the annotation value used to mark internally generated RateLimitPolicies.
 	InternalRLPAnnotationValue = "true"
+	// InternalPSPAnnotationKey marks an internally generated ProxySettingsPolicy that is used only
+	// to generate HTTP-context cache purge settings.
+	InternalPSPAnnotationKey = "nginx.org/internal-proxy-settings-http-context-only"
+	// InternalPSPAnnotationValue is the value used to mark internally generated ProxySettingsPolicies.
+	InternalPSPAnnotationValue = "true"
+	// DefaultProxyCacheKey is the proxy_cache_key set in the http context when caching is enabled but no Gateway-level
+	// ProxySettingsPolicy sets a key.
+	DefaultProxyCacheKey = "$scheme://$host|$proxy_host|$request_uri"
 )
 
 var (
@@ -120,9 +128,22 @@ func BuildConfiguration(
 	// policies that are attached directly to the Gateway
 	gatewayRateLimitPolicies := gateway.GetReferencedRateLimitPolicies(g.Routes, g.NGFPolicies)
 
+	// Get the AuthenticationFilters referenced by routes attached to this Gateway; see
+	// Gateway.GetReferencedAuthenticationFilters.
+	gatewayAuthenticationFilters := gateway.GetReferencedAuthenticationFilters(g.Routes, g.AuthenticationFilters)
+
 	baseHTTPConfig := buildBaseHTTPConfig(gateway, gatewaySnippetsFilters, gatewayRateLimitPolicies, clusterIPFamily)
-	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway, g.Routes)...)
-	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(g.AuthenticationFilters)
+	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway)...)
+	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildCachePurgeShadowPolicies(gateway, g.Routes)...)
+	cachingEnabled := cachingEnabledInPolicies(gateway, g.Routes)
+
+	// When no cache is configured in the NginxProxy resource but a ProxySettingsPolicy enables caching,
+	// generate a minimal default cache zone so the policy's proxy_cache directive references a valid zone.
+	if baseHTTPConfig.Cache == nil && cachingEnabled {
+		baseHTTPConfig.Cache = defaultCacheConfig()
+	}
+	baseHTTPConfig.DefaultCacheKey = buildDefaultCacheKey(gateway, cachingEnabled)
+	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(gatewayAuthenticationFilters)
 	baseStreamConfig := buildBaseStreamConfig(gateway)
 
 	httpServers, sslServers, sslListenerHostnames, extAuthCertBundleIDs := buildServers(
@@ -134,11 +155,11 @@ func BuildConfiguration(
 	authCertBundles := make(map[CertBundleID]CertBundle)
 
 	oidcProvider, oidcCertBundles := buildOIDCProviderFromAuthenticationFilters(
-		g.AuthenticationFilters,
+		gatewayAuthenticationFilters,
 		g.ReferencedSecrets,
 	)
 	maps.Copy(authCertBundles, oidcCertBundles)
-	maps.Copy(authCertBundles, buildJWTRemoteTLSCABundles(g.AuthenticationFilters, g.ReferencedSecrets))
+	maps.Copy(authCertBundles, buildJWTRemoteTLSCABundles(gatewayAuthenticationFilters, g.ReferencedSecrets))
 
 	backendGroups := buildBackendGroups(append(httpServers, sslServers...))
 	tlsServers := buildTLSServers(gateway)
@@ -203,7 +224,7 @@ func BuildConfiguration(
 		),
 		BackendGroups:        backendGroups,
 		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway),
-		AuthSecrets:          buildAuthSecrets(g.AuthenticationFilters, g.ReferencedSecrets),
+		AuthSecrets:          buildAuthSecrets(gatewayAuthenticationFilters, g.ReferencedSecrets),
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
 		InferenceEnabled:     modFlags.InferenceEnabled,
@@ -987,6 +1008,11 @@ func getCertRefBundleData(bundle secrets.CertificateBundle) []byte {
 	return data
 }
 
+// buildAuthSecrets builds the files holding basic auth users and JWT keys that are written to the data
+// plane.
+//
+// authenticationFilters must already be scoped to the Gateway being configured: callers should pass what
+// Gateway.GetReferencedAuthenticationFilters returns for that Gateway.
 func buildAuthSecrets(
 	authenticationFilters map[types.NamespacedName]*graph.AuthenticationFilter,
 	secretsMap map[types.NamespacedName]*secrets.Secret,
@@ -994,7 +1020,9 @@ func buildAuthSecrets(
 	authFileData := make(map[AuthFileID]AuthFileData, len(authenticationFilters))
 
 	for _, filter := range authenticationFilters {
-		if filter == nil || filter.Source == nil {
+		// An invalid filter cannot be used by any route, so no files are generated for it. This is checked
+		// here as well as when the filters are collected.
+		if filter == nil || filter.Source == nil || !filter.Valid {
 			continue
 		}
 
@@ -1090,6 +1118,13 @@ func buildAuthZConfigs(
 			authZConfigs = append(authZConfigs, cfg)
 		}
 	}
+
+	// Map iteration order is random; sort so the generated config, and so its hash, only changes when the
+	// filters do.
+	slices.SortFunc(authZConfigs, func(a, b *AuthZConfig) int {
+		return strings.Compare(a.FilterNsName, b.FilterNsName)
+	})
+
 	return authZConfigs
 }
 
@@ -2568,6 +2603,12 @@ func buildOIDCProviderFromAuthenticationFilters(
 		providers = append(providers, provider)
 	}
 
+	// Map iteration order is random; sort so the generated config, and so its hash, only changes when the
+	// filters do.
+	slices.SortFunc(providers, func(a, b OIDCProvider) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+
 	if len(certBundles) == 0 {
 		return providers, nil
 	}
@@ -2732,6 +2773,7 @@ func buildBaseHTTPConfig(
 	baseConfig.DisableBaseProxySetHeaders = buildDisableBaseProxySetHeaders(np)
 
 	baseConfig.Compression = buildCompressionConfig(np.Compression)
+	baseConfig.Cache = buildCacheConfig(np.Cache)
 
 	return baseConfig
 }
@@ -2955,9 +2997,10 @@ func buildPolicies(gateway *graph.Gateway, graphPolicies []*graph.Policy) []poli
 	return finalPolicies
 }
 
-// buildGeoAccessPolicies collects all unique valid AccessPolicies from the gateway and all routes,
-// returning annotated deep-copies for geo block generation in the HTTP context.
-func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) []policies.Policy {
+// buildGeoAccessPolicies collects all unique valid AccessPolicies from the gateway and from the valid routes
+// attached to its valid listeners, returning annotated deep-copies for geo block generation in the HTTP
+// context. Only the routes whose locations are generated for this gateway contribute.
+func buildGeoAccessPolicies(gateway *graph.Gateway) []policies.Policy {
 	seen := make(map[types.NamespacedName]struct{})
 	var result []policies.Policy
 
@@ -2981,10 +3024,20 @@ func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*g
 		}
 	}
 
-	for _, route := range routes {
-		for _, p := range buildPolicies(gateway, route.Policies) {
-			if ap, ok := p.(*ngfAPIv1alpha1.AccessPolicy); ok {
-				annotate(ap)
+	for _, l := range gateway.Listeners {
+		if !l.Valid {
+			continue
+		}
+
+		for _, route := range l.Routes {
+			if !route.Valid {
+				continue
+			}
+
+			for _, p := range buildPolicies(gateway, route.Policies) {
+				if ap, ok := p.(*ngfAPIv1alpha1.AccessPolicy); ok {
+					annotate(ap)
+				}
 			}
 		}
 	}
@@ -2994,6 +3047,123 @@ func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*g
 	})
 
 	return result
+}
+
+// buildCachePurgeShadowPolicies collects route-targeted ProxySettingsPolicies with a cache purge
+// allowlist so their geo block is generated in the http context.
+func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) []policies.Policy {
+	// Track policies already attached at the gateway level so they are not added again.
+	seen := make(map[types.NamespacedName]struct{})
+	for _, p := range buildPolicies(gateway, gateway.Policies) {
+		if psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy); ok {
+			seen[client.ObjectKeyFromObject(psp)] = struct{}{}
+		}
+	}
+
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
+	var result []policies.Policy
+	for _, route := range routes {
+		if !routeAttachedToGateway(route, gwNsName) {
+			continue
+		}
+
+		for _, p := range buildPolicies(gateway, route.Policies) {
+			psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+			if !ok || psp.Spec.Caching == nil || len(psp.Spec.Caching.CachePurgeAllow) == 0 {
+				continue
+			}
+			key := client.ObjectKeyFromObject(psp)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			shadow := psp.DeepCopy()
+			if shadow.Annotations == nil {
+				shadow.Annotations = make(map[string]string)
+			}
+			shadow.Annotations[InternalPSPAnnotationKey] = InternalPSPAnnotationValue
+			result = append(result, shadow)
+		}
+	}
+
+	sort.Slice(result, func(i, j int) bool {
+		return ngfsort.LessClientObject(result[i], result[j])
+	})
+
+	return result
+}
+
+// buildDefaultCacheKeyWithCaching returns the hostname-safe proxy_cache_key to set once in the http context.
+func buildDefaultCacheKey(gateway *graph.Gateway, cachingEnabled bool) string {
+	if !cachingEnabled {
+		return ""
+	}
+
+	for _, p := range buildPolicies(gateway, gateway.Policies) {
+		psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+		if ok && psp.Spec.Caching != nil && psp.Spec.Caching.Key != nil {
+			return ""
+		}
+	}
+
+	return DefaultProxyCacheKey
+}
+
+// cachingEnabledInPolicies reports whether any effective ProxySettingsPolicy attached to the Gateway
+// or its routes enables caching.
+func cachingEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) bool {
+	cachingEnabled := func(graphPolicies []*graph.Policy) bool {
+		for _, p := range buildPolicies(gateway, graphPolicies) {
+			psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+			if !ok || psp.Spec.Caching == nil || psp.Spec.Caching.Enable == nil {
+				continue
+			}
+			if *psp.Spec.Caching.Enable {
+				return true
+			}
+		}
+		return false
+	}
+
+	if cachingEnabled(gateway.Policies) {
+		return true
+	}
+
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
+	for _, route := range routes {
+		if routeAttachedToGateway(route, gwNsName) && cachingEnabled(route.Policies) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// routeAttachedToGateway reports whether the route is valid and attached to the given Gateway,
+// either directly or through a ListenerSet belonging to that Gateway.
+func routeAttachedToGateway(route *graph.L7Route, gwNsName types.NamespacedName) bool {
+	if route == nil || !route.Valid {
+		return false
+	}
+
+	for _, parentRef := range route.ParentRefs {
+		if parentRef.GatewayNsName != gwNsName {
+			continue
+		}
+		if parentRef.Attachment != nil && parentRef.Attachment.Attached {
+			return true
+		}
+	}
+
+	return false
+}
+
+// defaultCacheConfig returns a minimal cache zone used when caching is enabled by a policy but no cache
+// is configured in the NginxProxy resource.
+func defaultCacheConfig() *CacheConfig {
+	return buildCacheConfig(&ngfAPIv1alpha2.Cache{})
 }
 
 // injectGatewayAccessPolicies builds the merged policy list for a route.
@@ -3217,7 +3387,9 @@ func buildAuxiliarySecrets(
 
 	for _, secretFiles := range secretsMap {
 		for _, file := range secretFiles {
-			auxSecrets[file.Type] = file.Content
+			if file.Content != nil {
+				auxSecrets[file.Type] = file.Content
+			}
 		}
 	}
 
@@ -3379,6 +3551,59 @@ func buildServerTokens(gateway *graph.Gateway) string {
 	}
 
 	return fmt.Sprintf(`"%s"`, serverToken)
+}
+
+func buildCacheConfig(cache *ngfAPIv1alpha2.Cache) *CacheConfig {
+	if cache == nil {
+		return nil
+	}
+
+	settings := &CacheConfig{}
+
+	settings.MaxSize = "256m"
+	if cache.MaxSize != nil {
+		settings.MaxSize = string(*cache.MaxSize)
+	}
+
+	settings.Inactive = "10m"
+	if cache.Inactive != nil {
+		settings.Inactive = string(*cache.Inactive)
+	}
+
+	if cache.Levels != nil {
+		settings.Levels = *cache.Levels
+	}
+
+	settings.ZoneName = shared.ProxyCacheZoneName(settings.Levels)
+	settings.Path = shared.ProxyCachePath(settings.ZoneName)
+
+	settings.ZoneSize = "10m"
+	if cache.ZoneSize != nil {
+		settings.ZoneSize = string(*cache.ZoneSize)
+	}
+
+	if cache.MinFree != nil {
+		settings.MinFree = string(*cache.MinFree)
+	}
+
+	if cache.Manager != nil {
+		settings.Manager.Files = 100
+		if cache.Manager.Files != nil {
+			settings.Manager.Files = *cache.Manager.Files
+		}
+
+		settings.Manager.Sleep = "50ms"
+		if cache.Manager.Sleep != nil {
+			settings.Manager.Sleep = string(*cache.Manager.Sleep)
+		}
+
+		settings.Manager.Threshold = "200ms"
+		if cache.Manager.Threshold != nil {
+			settings.Manager.Threshold = string(*cache.Manager.Threshold)
+		}
+	}
+
+	return settings
 }
 
 func buildCompressionConfig(compression *ngfAPIv1alpha2.Compression) *CompressionSettings {

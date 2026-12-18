@@ -1770,3 +1770,134 @@ func TestExecuteBaseHttp_APIKeySafeLogFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestExecuteBaseHttp_Cache(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		expSubStrings []string
+		expAbsent     []string
+		conf          dataplane.Configuration
+	}{
+		{
+			name:      "cache disabled",
+			expAbsent: []string{"proxy_cache_path"},
+		},
+		{
+			name: "cache with all settings",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					Cache: &dataplane.CacheConfig{
+						ZoneName: "nginx_gateway_cache_1_2",
+						Path:     "/var/cache/nginx/nginx_gateway_cache_1_2",
+						MaxSize:  "1g",
+						Inactive: "60m",
+						Levels:   "1:2",
+						ZoneSize: "10m",
+						MinFree:  "100m",
+						Manager: dataplane.CacheManager{
+							Files:     100,
+							Sleep:     "50ms",
+							Threshold: "200ms",
+						},
+					},
+				},
+			},
+			expSubStrings: []string{
+				"proxy_cache_path /var/cache/nginx/nginx_gateway_cache_1_2 use_temp_path=off levels=1:2 " +
+					"keys_zone=nginx_gateway_cache_1_2:10m " +
+					"inactive=60m max_size=1g min_free=100m manager_files=100 manager_sleep=50ms manager_threshold=200ms;",
+			},
+		},
+		{
+			name: "cache with only zone name",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					Cache: &dataplane.CacheConfig{
+						ZoneName: "nginx_gateway_cache_default",
+						Path:     "/var/cache/nginx/nginx_gateway_cache_default",
+					},
+				},
+			},
+			expSubStrings: []string{
+				"proxy_cache_path /var/cache/nginx/nginx_gateway_cache_default use_temp_path=off",
+			},
+			expAbsent: []string{
+				"levels=",
+				"keys_zone=",
+				"inactive=",
+				"max_size=",
+				"min_free=",
+				"manager_files=",
+				"manager_sleep=",
+				"manager_threshold=",
+			},
+		},
+		{
+			name: "minimal default cache zone",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					Cache: &dataplane.CacheConfig{
+						ZoneName: "nginx_gateway_cache_default",
+						Path:     "/var/cache/nginx/nginx_gateway_cache_default",
+						ZoneSize: "10m",
+					},
+				},
+			},
+			expSubStrings: []string{
+				"proxy_cache_path /var/cache/nginx/nginx_gateway_cache_default use_temp_path=off " +
+					"keys_zone=nginx_gateway_cache_default:10m;",
+			},
+			expAbsent: []string{
+				"levels=",
+				"inactive=",
+				"max_size=",
+				"min_free=",
+				"manager_files=",
+				"manager_sleep=",
+				"manager_threshold=",
+				"proxy_cache_key",
+			},
+		},
+		{
+			name: "cache with default key",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					Cache:           &dataplane.CacheConfig{ZoneName: "nginx_gateway_cache_default", ZoneSize: "10m"},
+					DefaultCacheKey: dataplane.DefaultProxyCacheKey,
+				},
+			},
+			expSubStrings: []string{
+				`proxy_cache_key "$scheme://$host|$proxy_host|$request_uri";`,
+			},
+		},
+		{
+			name: "default key without cache is not emitted",
+			conf: dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					DefaultCacheKey: dataplane.DefaultProxyCacheKey,
+				},
+			},
+			expAbsent: []string{"proxy_cache_path", "proxy_cache_key"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			res := executeBaseHTTPConfig(test.conf, newEmptyHTTPPolicyGenerator())
+			g.Expect(res).To(HaveLen(1))
+			data := string(res[0].data)
+
+			for _, sub := range test.expSubStrings {
+				g.Expect(data).To(ContainSubstring(sub))
+			}
+			for _, absent := range test.expAbsent {
+				g.Expect(data).NotTo(ContainSubstring(absent))
+			}
+		})
+	}
+}

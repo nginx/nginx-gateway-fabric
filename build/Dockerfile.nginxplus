@@ -1,13 +1,14 @@
 # syntax=docker/dockerfile:1.29
 
 ARG NGINX_VERSION=1.31.8
+ARG DOCKER_REGISTRY=docker.io
 
 FROM scratch AS nginx-files
 
 # the following links can be replaced with local files if needed, i.e. ADD --chown=101:1001 <local_file> <container_file>
 ADD --link --chown=101:1001 https://cs.nginx.com/static/keys/nginx_signing.rsa.pub nginx_signing.rsa.pub
 
-FROM alpine:3.24
+FROM ${DOCKER_REGISTRY}/library/alpine:3.24
 
 ARG NGINX_PLUS_VERSION=R37.3
 # renovate: datasource=github-tags depName=nginx/agent
@@ -28,7 +29,15 @@ ARG NGINX_PLUS_PKG_HOST=pkgs.nginx.com
 ARG NGINX_AGENT_PKG_HOST=pkgs.nginx.com
 ARG NAP_WAF_PKG_HOST=pkgs.nginx.com
 
-RUN apk upgrade --no-cache zlib
+ARG F5_REPO_HOST
+ARG F5_ALPINE_REPO
+
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && apk upgrade --no-cache zlib \
+    && /tmp/f5-repo.sh restore
 
 # The package hosts can also be overridden by the optional nginx-pkg-hosts
 # secret, a file of NAME=host lines, which wins over the build args. A release
@@ -38,11 +47,15 @@ RUN apk upgrade --no-cache zlib
 # file of their own that apk reads for this install only, so the image's
 # /etc/apk/repositories does not name them either; without it, they are
 # appended to /etc/apk/repositories as they always have been.
-RUN --mount=type=secret,id=nginx-repo.crt,dst=/etc/apk/cert.pem,mode=0644 \
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    --mount=type=secret,id=nginx-repo.crt,dst=/etc/apk/cert.pem,mode=0644 \
     --mount=type=secret,id=nginx-repo.key,dst=/etc/apk/cert.key,mode=0644 \
     --mount=type=secret,id=nginx-pkg-hosts,required=false \
     --mount=type=bind,from=nginx-files,src=nginx_signing.rsa.pub,target=/etc/apk/keys/nginx_signing.rsa.pub \
-    addgroup -g 1001 -S nginx \
+    /tmp/f5-repo.sh setup \
+    && addgroup -g 1001 -S nginx \
     && adduser -S -D -H -u 101 -h /var/cache/nginx -s /sbin/nologin -G nginx -g nginx nginx \
     && repos=/etc/apk/repositories \
     && if [ -f /run/secrets/nginx-pkg-hosts ]; then \
@@ -61,11 +74,18 @@ RUN --mount=type=secret,id=nginx-repo.crt,dst=/etc/apk/cert.pem,mode=0644 \
     && if [ -z "${NGINX_AGENT_BRANCH}" ]; then \
            apk add --no-cache --repositories-file "${repos}" nginx-agent=${NGINX_AGENT_VERSION#v}; \
        fi \
-    && rm -f /tmp/repositories
+    && rm -f /tmp/repositories \
+    && /tmp/f5-repo.sh restore
 
 # Build nginx-agent from source
-RUN if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=goproxy,env=GOPROXY,required=false \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
         apk add --no-cache git go make \
+        && /tmp/f5-repo.sh restore \
         && git clone --branch ${NGINX_AGENT_BRANCH} --depth 1 https://github.com/nginx/agent.git /tmp/agent \
         && cd /tmp/agent \
         && make build \
@@ -75,9 +95,16 @@ RUN if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
         && cd / \
         && rm -rf /tmp/agent \
         && apk del git go make; \
+    else \
+        /tmp/f5-repo.sh restore; \
     fi
 
-RUN apk add --no-cache bash ca-certificates \
+RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
+    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
+    /tmp/f5-repo.sh setup \
+    && apk add --no-cache bash ca-certificates \
+    && /tmp/f5-repo.sh restore \
     && mkdir -p /usr/lib/nginx/modules \
     # forward request and error logs to docker log collector
     && ln -sf /dev/stdout /var/log/nginx/access.log \
