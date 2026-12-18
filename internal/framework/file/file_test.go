@@ -91,8 +91,8 @@ func TestWriteFilesIOErrors(t *testing.T) {
 
 	errTest := errors.New("test error")
 	tests := []struct {
-		name  string
 		setup func(t *testing.T) *filefakes.OSFileManagerMock
+		name  string
 	}{
 		{
 			name: "create",
