@@ -4544,8 +4544,8 @@ func TestCreateRouteMatch(t *testing.T) {
 	expectedArgs := []string{"arg1=Exact=val1", "arg2=Exact=val2=another-val", "arg3=Exact===val3"}
 
 	tests := []struct {
-		match    dataplane.Match
 		msg      string
+		match    dataplane.Match
 		expected routeMatch
 	}{
 		{
@@ -8828,7 +8828,7 @@ func TestExecuteServers_ExternalAuth(t *testing.T) {
 				"auth_request /_ngf-internal-ext-auth-test_route1_rule0;",
 				`auth_request_set $ext_auth_response_x_auth_status $upstream_http_x_auth_status;`,
 				`proxy_set_header X-Auth-Status $ext_auth_response_x_auth_status;`,
-				"location /_ngf-internal-ext-auth-test_route1_rule0 {",
+				"location = /_ngf-internal-ext-auth-test_route1_rule0 {",
 				"internal;",
 				"proxy_cache off;",
 				"proxy_pass http://default_ext-auth_80/check;",
@@ -8880,7 +8880,7 @@ func TestExecuteServers_ExternalAuth(t *testing.T) {
 			},
 			expPresent: []string{
 				"auth_request /_ngf-internal-ext-auth-test_route1_rule0;",
-				"location /_ngf-internal-ext-auth-test_route1_rule0 {",
+				"location = /_ngf-internal-ext-auth-test_route1_rule0 {",
 				"proxy_pass https://default_ext-auth_443;",
 				"proxy_ssl_server_name on;",
 				"proxy_ssl_verify on;",
@@ -9473,7 +9473,29 @@ func TestUpdateLocationExternalAuthFilter(t *testing.T) {
 	}
 }
 
-//nolint:gosec
+func TestNewExternalAuthLocationDoesNotDuplicateHeaders(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	loc := newExternalAuthLocation(
+		"/_ngf-internal-ext-auth-default_route_rule0",
+		"default_auth_8080",
+		"",
+		nil,
+		[]string{"path", "METHOD", "host", "content-length", "authorization", "X-Custom"},
+		false,
+		nil,
+	)
+
+	names := make([]string, 0, len(loc.ProxySetHeaders))
+	for _, h := range loc.ProxySetHeaders {
+		names = append(names, h.Name)
+	}
+
+	g.Expect(names).To(Equal([]string{"Host", "Path", "Method", "Authorization", "X-Custom"}))
+}
+
+//nolint:gosec // Tests with mock ext-auth location data, not real credentials.
 func TestExtractExternalAuthInternalLocations(t *testing.T) {
 	t.Parallel()
 
@@ -9505,7 +9527,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 			expected: []http.Location{
 				{
-					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
+					Path:      "= /_ngf-internal-ext-auth-default_route_rule0",
 					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://default_ext-auth_80/check",
 					ProxySetHeaders: []http.Header{
@@ -9535,7 +9557,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 			expected: []http.Location{
 				{
-					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
+					Path:      "= /_ngf-internal-ext-auth-default_route_rule0",
 					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://default_ext-auth_80",
 					ProxySetHeaders: []http.Header{
@@ -9566,7 +9588,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 			expected: []http.Location{
 				{
-					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
+					Path:      "= /_ngf-internal-ext-auth-default_route_rule0",
 					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "https://default_ext-auth_443",
 					ProxySetHeaders: []http.Header{
@@ -9581,6 +9603,36 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 						Name:               "auth.example.com",
 						TrustedCertificate: "/etc/nginx/certs/ca.crt",
 					},
+				},
+			},
+		},
+		{
+			name: "allowed Authorization header does not duplicate the forwarded Authorization",
+			locations: []http.Location{
+				{
+					Path: "/coffee",
+					Type: http.ExternalLocationType,
+					AuthExternalRequest: &http.AuthExternalRequest{
+						InternalPath:          "/_ngf-internal-ext-auth-default_route_rule0",
+						UpstreamName:          "default_ext-auth_80",
+						AllowedRequestHeaders: []string{"authorization", "X-Custom-Token"},
+					},
+				},
+			},
+			expected: []http.Location{
+				{
+					Path:      "= /_ngf-internal-ext-auth-default_route_rule0",
+					Type:      http.AuxiliaryInternalLocationType,
+					ProxyPass: "http://default_ext-auth_80",
+					ProxySetHeaders: []http.Header{
+						{Name: "Host", Value: "$gw_api_compliant_host"},
+						{Name: "Path", Value: "$request_uri"},
+						{Name: "Method", Value: "$request_method"},
+						{Name: "Authorization", Value: "$http_authorization"},
+						{Name: "X-Custom-Token", Value: "$http_x_custom_token"},
+					},
+					ProxyPassRequestBody:    "off",
+					ProxyPassRequestHeaders: "off",
 				},
 			},
 		},
@@ -9606,7 +9658,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			},
 			expected: []http.Location{
 				{
-					Path:      "/_ngf-internal-ext-auth-default_route_rule0",
+					Path:      "= /_ngf-internal-ext-auth-default_route_rule0",
 					Type:      http.AuxiliaryInternalLocationType,
 					ProxyPass: "http://default_ext-auth_80",
 					ProxySetHeaders: []http.Header{
@@ -9627,7 +9679,7 @@ func TestExtractExternalAuthInternalLocations(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			result := extractExternalAuthInternalLocations(test.locations)
+			result := extractExternalAuthInternalLocations(test.locations, nil)
 			g.Expect(result).To(Equal(test.expected))
 		})
 	}
