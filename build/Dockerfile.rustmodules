@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.29
 #
-# Builds the Rust NGINX modules (ai-guardrails, inference) as shared libraries.
+# Builds the Rust NGINX modules (ai-guardrails, inference, ext-auth-body) as shared libraries.
 #
 # Dynamic modules embed NGX_VERSION; the loader rejects a mismatch. OSS and
 # Plus images pin different NGINX source versions, so each needs its own build.
@@ -27,7 +27,7 @@
 #       --build-arg LIBC=glibc --build-arg NGINX_VERSION=$NGINX_PLUS_SOURCE_VERSION \
 #       -f build/Dockerfile.rustmodules .
 #
-# Produces:  out/libai_guardrails.so  out/libinference.so
+# Produces:  out/libai_guardrails.so  out/libinference.so  out/libext_auth_body.so
 
 # ── nginx source (configure for bindgen FFI) ────────────────────────────
 
@@ -150,9 +150,14 @@ WORKDIR /build/inference
 COPY internal/controller/nginx/modules/rust/inference/ ./
 RUN cargo build --release
 
+WORKDIR /build/ext-auth-body
+COPY internal/controller/nginx/modules/rust/ext-auth-body/ ./
+RUN cargo build --release
+
 RUN mkdir /out \
     && cp /build/ai-guardrails/target/release/libai_guardrails.so /out/ \
-    && cp /build/inference/target/release/libinference.so /out/
+    && cp /build/inference/target/release/libinference.so /out/ \
+    && cp /build/ext-auth-body/target/release/libext_auth_body.so /out/
 
 # ── Rust builder (glibc) ────────────────────────────────────────────────
 FROM ${DOCKER_REGISTRY}/library/rust:slim-bookworm AS builder-glibc
@@ -185,9 +190,14 @@ WORKDIR /build/inference
 COPY internal/controller/nginx/modules/rust/inference/ ./
 RUN cargo build --release
 
+WORKDIR /build/ext-auth-body
+COPY internal/controller/nginx/modules/rust/ext-auth-body/ ./
+RUN cargo build --release
+
 RUN mkdir /out \
     && cp /build/ai-guardrails/target/release/libai_guardrails.so /out/ \
-    && cp /build/inference/target/release/libinference.so /out/
+    && cp /build/inference/target/release/libinference.so /out/ \
+    && cp /build/ext-auth-body/target/release/libext_auth_body.so /out/
 
 # ── libc selector ───────────────────────────────────────────────────────
 FROM builder-${LIBC} AS selected

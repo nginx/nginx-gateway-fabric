@@ -3199,6 +3199,99 @@ func TestBuildConfiguration_Guardrails(t *testing.T) {
 	})
 }
 
+func extAuthBodyAccessLogGateway(format string) *graph.Gateway {
+	return &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+		},
+		EffectiveNginxProxy: &graph.EffectiveNginxProxy{
+			Logging: &ngfAPIv1alpha2.NginxLogging{
+				AccessLog: &ngfAPIv1alpha2.NginxAccessLog{Format: helpers.GetPointer(format)},
+			},
+		},
+	}
+}
+
+func TestBuildConfiguration_ExtAuthBodyAccessLog(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		format string
+		exp    bool
+	}{
+		{
+			name:   "access log format references the module variable",
+			format: "$status user=$ext_auth_body_header_x_user",
+			exp:    true,
+		},
+		{
+			name:   "access log format does not reference the module variable",
+			format: "$remote_addr $status",
+			exp:    false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			gr := getNormalGraph()
+			gw := extAuthBodyAccessLogGateway(test.format)
+			gr.Gateways[gatewayNsName] = gw
+
+			result := BuildConfiguration(
+				t.Context(),
+				logr.Discard(),
+				gr,
+				gw,
+				&resolverfakes.ServiceResolverMock{},
+				false,
+				ngfAPIv1alpha2.Dual,
+			)
+
+			g.Expect(result.ExtAuthBodyEnabled).To(Equal(test.exp))
+		})
+	}
+}
+
+func TestGetDefaultConfiguration_ExtAuthBodyAccessLog(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		format string
+		exp    bool
+	}{
+		{
+			name:   "access log format references the module variable",
+			format: "$status user=$ext_auth_body_header_x_user",
+			exp:    true,
+		},
+		{
+			name:   "access log format does not reference the module variable",
+			format: "$remote_addr $status",
+			exp:    false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := GetDefaultConfiguration(
+				logr.Discard(),
+				getNormalGraph(),
+				extAuthBodyAccessLogGateway(test.format),
+			)
+
+			g.Expect(result.ExtAuthBodyEnabled).To(Equal(test.exp))
+		})
+	}
+}
+
 func TestBuildConfiguration_Plus(t *testing.T) {
 	t.Parallel()
 	fooEndpoints := []resolver.Endpoint{
@@ -14833,26 +14926,116 @@ func TestDetectModuleFlags(t *testing.T) {
 	withNeither := []VirtualServer{
 		{PathRules: []PathRule{{MatchRules: []MatchRule{{}}}}},
 	}
+	withForwardBody := []VirtualServer{
+		{
+			PathRules: []PathRule{
+				{MatchRules: []MatchRule{{Filters: HTTPFilters{
+					ExternalAuthFilter: &HTTPExternalAuthFilter{ForwardBody: true},
+				}}}},
+			},
+		},
+	}
+	withoutForwardBody := []VirtualServer{
+		{
+			PathRules: []PathRule{
+				{MatchRules: []MatchRule{{Filters: HTTPFilters{
+					ExternalAuthFilter: &HTTPExternalAuthFilter{ForwardBody: false},
+				}}}},
+			},
+		},
+	}
 
-	g := NewWithT(t)
+	tests := []struct {
+		name   string
+		groups [][]VirtualServer
+		exp    moduleFlags
+	}{
+		{name: "no groups", groups: nil, exp: moduleFlags{}},
+		{name: "neither", groups: [][]VirtualServer{withNeither}, exp: moduleFlags{}},
+		{
+			name:   "guardrails",
+			groups: [][]VirtualServer{withNeither, withGuardrails},
+			exp:    moduleFlags{GuardrailsEnabled: true},
+		},
+		{
+			name:   "inference",
+			groups: [][]VirtualServer{withNeither, withInference},
+			exp:    moduleFlags{InferenceEnabled: true},
+		},
+		{
+			name:   "guardrails and inference",
+			groups: [][]VirtualServer{withGuardrails, withInference},
+			exp:    moduleFlags{GuardrailsEnabled: true, InferenceEnabled: true},
+		},
+		{
+			name:   "forwardBody false",
+			groups: [][]VirtualServer{withoutForwardBody},
+			exp:    moduleFlags{},
+		},
+		{
+			name:   "forwardBody",
+			groups: [][]VirtualServer{withNeither, withForwardBody},
+			exp:    moduleFlags{ExtAuthBodyEnabled: true},
+		},
+		{
+			name:   "guardrails, inference and forwardBody",
+			groups: [][]VirtualServer{withGuardrails, withInference, withForwardBody},
+			exp:    moduleFlags{GuardrailsEnabled: true, InferenceEnabled: true, ExtAuthBodyEnabled: true},
+		},
+	}
 
-	flags := detectModuleFlags()
-	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
-	g.Expect(flags.InferenceEnabled).To(BeFalse())
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
 
-	flags = detectModuleFlags(withNeither)
-	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
-	g.Expect(flags.InferenceEnabled).To(BeFalse())
+			g.Expect(detectModuleFlags(test.groups...)).To(Equal(test.exp))
+		})
+	}
+}
 
-	flags = detectModuleFlags(withNeither, withGuardrails)
-	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
-	g.Expect(flags.InferenceEnabled).To(BeFalse())
+func TestAccessLogUsesExtAuthBody(t *testing.T) {
+	t.Parallel()
 
-	flags = detectModuleFlags(withNeither, withInference)
-	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
-	g.Expect(flags.InferenceEnabled).To(BeTrue())
+	tests := []struct {
+		name    string
+		logging Logging
+		exp     bool
+	}{
+		{name: "no access log", logging: Logging{}, exp: false},
+		{
+			name:    "format without module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$remote_addr $status"}},
+			exp:     false,
+		},
+		{
+			name:    "format with module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status user=$ext_auth_body_header_x_user"}},
+			exp:     true,
+		},
+		{
+			name:    "format with braced module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status user=${ext_auth_body_header_x_user}"}},
+			exp:     true,
+		},
+		{
+			name:    "format with uppercase module variable",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status user=$EXT_AUTH_BODY_HEADER_X_User"}},
+			exp:     true,
+		},
+		{
+			name:    "module variable name as literal text",
+			logging: Logging{AccessLog: &AccessLog{Format: "$status ext_auth_body_header_x_user"}},
+			exp:     false,
+		},
+	}
 
-	flags = detectModuleFlags(withGuardrails, withInference)
-	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
-	g.Expect(flags.InferenceEnabled).To(BeTrue())
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(accessLogUsesExtAuthBody(test.logging)).To(Equal(test.exp))
+		})
+	}
 }
