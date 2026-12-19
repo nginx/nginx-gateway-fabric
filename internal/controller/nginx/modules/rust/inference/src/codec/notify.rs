@@ -29,35 +29,37 @@ const RESPONSE_BODY_CHUNK_MAX: usize = 62_000;
 pub(crate) fn encode_response_headers(served_endpoint: &str) -> Result<Vec<u8>, ModuleError> {
     let metadata = build_served_metadata(served_endpoint);
 
-    let req = ProcessingRequest {
-        request: Some(processing_request::Request::ResponseHeaders(HttpHeaders {
-            headers: Some(HeaderMap {
-                headers: vec![HeaderValue {
-                    key: SERVED_HEADER.into(),
-                    raw_value: served_endpoint.as_bytes().to_vec(),
-                    ..Default::default()
-                }],
-            }),
-            end_of_stream: false,
-            ..Default::default()
-        })),
+    let req = pb!(ProcessingRequest {
+        request: Some(processing_request::Request::ResponseHeaders(pb!(
+            HttpHeaders {
+                headers: Some(pb!(HeaderMap {
+                    headers: vec![pb!(HeaderValue {
+                        key: SERVED_HEADER.into(),
+                        raw_value: served_endpoint.as_bytes().to_vec(),
+                        ..Default::default()
+                    })],
+                })),
+                end_of_stream: false,
+                ..Default::default()
+            }
+        ))),
         metadata_context: Some(metadata),
         ..Default::default()
-    };
+    });
 
     grpc::encode_message(&req)
 }
 
 /// Build a single gRPC-framed `ResponseBody` chunk.
 fn encode_response_body_chunk(body: &[u8], eos: bool) -> Result<Vec<u8>, ModuleError> {
-    let req = ProcessingRequest {
-        request: Some(processing_request::Request::ResponseBody(HttpBody {
+    let req = pb!(ProcessingRequest {
+        request: Some(processing_request::Request::ResponseBody(pb!(HttpBody {
             body: body.to_vec(),
             end_of_stream: eos,
             ..Default::default()
-        })),
+        }))),
         ..Default::default()
-    };
+    });
     grpc::encode_message(&req)
 }
 
@@ -86,16 +88,16 @@ fn build_served_metadata(
 ) -> envoy_types::pb::envoy::config::core::v3::Metadata {
     let fields: HashMap<String, Value> = [(
         SERVED_HEADER.into(),
-        Value {
+        pb!(Value {
             kind: Some(Kind::StringValue(served_endpoint.into())),
-        },
+        }),
     )]
     .into();
 
-    envoy_types::pb::envoy::config::core::v3::Metadata {
-        filter_metadata: [(ENVOY_LB_NS.into(), Struct { fields })].into(),
+    pb!(envoy_types::pb::envoy::config::core::v3::Metadata {
+        filter_metadata: [(ENVOY_LB_NS.into(), pb!(Struct { fields }))].into(),
         ..Default::default()
-    }
+    })
 }
 
 #[cfg(test)]

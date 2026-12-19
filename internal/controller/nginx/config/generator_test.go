@@ -9,11 +9,15 @@ import (
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
 	filesHelper "github.com/nginx/agent/v3/pkg/files"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	ngfConfig "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/config"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
@@ -349,4 +353,71 @@ func TestGenerate(t *testing.T) {
 		fmt.Sprintf("app.example.com %sapp.example.com-443.sock", config.SocketBasePath),
 	))
 	g.Expect(streamCfg).To(ContainSubstring(fmt.Sprintf("example.com %shttps443.sock", config.SocketBasePath)))
+}
+
+func TestGenerate_ProxyCacheZoneMatchesLevels(t *testing.T) {
+	t.Parallel()
+
+	cachingPolicy := &ngfAPIv1alpha1.ProxySettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "caching"},
+		Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+			Caching: &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)},
+		},
+	}
+
+	tests := []struct {
+		name         string
+		expectedZone string
+		levels       string
+	}{
+		{
+			name:         "levels unset",
+			expectedZone: "nginx_gateway_cache_default",
+		},
+		{
+			name:         "levels set",
+			levels:       "1:2",
+			expectedZone: "nginx_gateway_cache_1_2",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			zoneName := shared.ProxyCacheZoneName(test.levels)
+			conf := dataplane.Configuration{
+				BaseHTTPConfig: dataplane.BaseHTTPConfig{
+					Cache: &dataplane.CacheConfig{
+						ZoneName: zoneName,
+						Path:     shared.ProxyCachePath(zoneName),
+						Levels:   test.levels,
+						ZoneSize: "10m",
+					},
+					Policies: []policies.Policy{cachingPolicy},
+				},
+			}
+
+			result := config.NewGeneratorImpl(false, nil, nil).Generate(logr.Discard(), conf, config.Overrides{})
+
+			files := make(map[string]string, len(result.ConfigApplyFiles))
+			for _, f := range result.ConfigApplyFiles {
+				files[f.Meta.Name] = string(f.Contents)
+			}
+
+			g.Expect(files).To(HaveKey("/etc/nginx/conf.d/http.conf"))
+			g.Expect(files["/etc/nginx/conf.d/http.conf"]).To(ContainSubstring(
+				fmt.Sprintf("proxy_cache_path /var/cache/nginx/%[1]s use_temp_path=off", test.expectedZone),
+			))
+			g.Expect(files["/etc/nginx/conf.d/http.conf"]).To(ContainSubstring(
+				fmt.Sprintf("keys_zone=%s:10m", test.expectedZone),
+			))
+
+			g.Expect(files).To(HaveKey("/etc/nginx/includes/ProxySettingsPolicy_test_caching.conf"))
+			g.Expect(files["/etc/nginx/includes/ProxySettingsPolicy_test_caching.conf"]).To(ContainSubstring(
+				fmt.Sprintf("proxy_cache %s;", test.expectedZone),
+			))
+		})
+	}
 }

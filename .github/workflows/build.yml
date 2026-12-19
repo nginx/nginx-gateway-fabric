@@ -93,13 +93,46 @@ on:
           BuildKit version to use for Docker builds.
         required: false
         type: string
-        default: 'v0.32.2' # renovate: datasource=docker depName=moby/buildkit
+        default: 'v0.35.2' # renovate: datasource=docker depName=moby/buildkit
       binfmt_version:
         description: |
           Binfmt version to use for multi-arch builds.
         required: false
         type: string
-        default: 'qemu-v9.2.0' # renovate: datasource=docker depName=tonistiigi/binfmt
+        default: 'qemu-v10.2.3' # renovate: datasource=docker depName=tonistiigi/binfmt
+      registry_version:
+        description: |
+          Docker Distribution registry version for the service container.
+        required: false
+        type: string
+        default: '3.1.3' # renovate: datasource=docker depName=registry
+      sbom_scanner_version:
+        description: |
+          BuildKit SBOM scanner version for SBOM attestation generation.
+        required: false
+        type: string
+        default: '1.13.0' # renovate: datasource=docker depName=docker/buildkit-syft-scanner
+      f5_repo_host:
+        description: |
+          F5 Artifactory hostname for OS package mirroring. When set,
+          Artifactory credentials are mounted as build secrets and OS package
+          repos are routed through this host.
+          The OS repo input for the image must also be set
+          e.g, f5_alpine_repo for Alpine images, f5_ubi_repo for UBI/operator images.
+          Leave empty to use the public OS package repos.
+        required: false
+        type: string
+        default: ''
+      f5_alpine_repo:
+        description: Artifactory repository path for Alpine packages.
+        required: false
+        type: string
+        default: ''
+      f5_ubi_repo:
+        description: Artifactory repository path for UBI packages.
+        required: false
+        type: string
+        default: ''
       staging:
         description: |
           Build for release prep: push to the staging registry and install
@@ -138,11 +171,6 @@ jobs:
       packages: write # for docker/build-push-action to push to GHCR
       id-token: write # for docker/login to login to NGINX registry
     runs-on: ${{ inputs.runner }}
-    services:
-      registry:
-        image: registry:3
-        ports:
-          - 5000:5000
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -310,6 +338,11 @@ jobs:
           username: ${{ env.ARTIFACTORY_USER }}
           password: ${{ env.ARTIFACTORY_TOKEN }}
 
+      - name: Start local registry
+        run: |
+          docker run -d -p 5000:5000 --name registry \
+            "${{ inputs.docker_registry && format('{0}/library/registry:{1}', inputs.docker_registry, inputs.registry_version) || format('registry:{0}', inputs.registry_version) }}"
+
       - name: Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -318,13 +351,13 @@ jobs:
             env.http_proxy=${{ env.HTTP_PROXY }}
             env.https_proxy=${{ env.HTTPS_PROXY }}
             "env.no_proxy=${{ env.NO_PROXY }}"
-            image=${{ vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:${{ inputs.buildkit_version }}
+            image=${{ inputs.docker_registry || 'docker.io' }}/moby/buildkit:${{ inputs.buildkit_version }}
 
       - name: Setup QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
-          image: "${{ vars.DOCKER_REGISTRY || 'docker.io' }}/tonistiigi/binfmt:${{ inputs.binfmt_version }}"
+          image: "${{ inputs.docker_registry || 'docker.io' }}/tonistiigi/binfmt:${{ inputs.binfmt_version }}"
 
       # On an internal runner, whichever repository's label it carries: the
       # public repository's and the mirror's internal runners have different
@@ -334,7 +367,7 @@ jobs:
         with:
           username: ${{ env.DOCKER_USERNAME }}
           password: ${{ env.DOCKER_PASSWORD }}
-        if: ${{ env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != '' }}
+        if: ${{ env.DOCKER_USERNAME != '' && env.DOCKER_PASSWORD != '' && (inputs.docker_registry == '' || inputs.docker_registry == 'docker.io') }}
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -445,7 +478,7 @@ jobs:
           cache-to: type=gha,scope=${{ inputs.image }}${{ inputs.build-os != '' && format('-{0}', inputs.build-os) || '' }},mode=max
           pull: true
           no-cache: ${{ github.event_name != 'pull_request' }}
-          sbom: true
+          sbom: generator=${{ inputs.docker_registry || 'docker.io' }}/docker/buildkit-syft-scanner:${{ inputs.sbom_scanner_version }}
           # Not mode=max: that embeds the full GitHub event payload, including
           # branch names and commit messages, in every published image.
           provenance: mode=min
@@ -461,18 +494,16 @@ jobs:
             HTTPS_PROXY=${{ env.HTTPS_PROXY }}
             NO_PROXY=${{ env.NO_PROXY }}
             ${{ inputs.rust_modules_artifact != '' && 'RUST_MODULES_DIR=rust-modules' || '' }}
-            F5_REPO_HOST=${{ vars.F5_REPO_HOST }}
-            F5_ALPINE_REPO=${{ vars.F5_ALPINE_REPO }}
-            F5_DEBIAN_REPO=${{ vars.F5_DEBIAN_REPO }}
-            F5_DEBIAN_SECURITY_REPO=${{ vars.F5_DEBIAN_SECURITY_REPO }}
-            F5_UBI_REPO=${{ vars.F5_UBI_REPO }}
+            ${{ inputs.f5_repo_host != '' && format('F5_REPO_HOST={0}', inputs.f5_repo_host) || '' }}
+            ${{ inputs.f5_alpine_repo != '' && format('F5_ALPINE_REPO={0}', inputs.f5_alpine_repo) || '' }}
+            ${{ inputs.f5_ubi_repo != '' && format('F5_UBI_REPO={0}', inputs.f5_ubi_repo) || '' }}
           secret-envs: |
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.crt=NGINX_CRT' || '' }}
             ${{ (inputs.image == 'plus' || inputs.image == 'plus-nap-waf' || (inputs.staging && inputs.image == 'nginx')) && 'nginx-repo.key=NGINX_KEY' || '' }}
             ${{ inputs.staging && 'nginx-pkg-hosts=NGINX_PKG_HOSTS' || '' }}
             ${{ env.GOPROXY != '' && 'goproxy=GOPROXY' || '' }}
-            ${{ vars.F5_REPO_HOST != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
-            ${{ vars.F5_REPO_HOST != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
+            ${{ inputs.f5_repo_host != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
+            ${{ inputs.f5_repo_host != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
 
       # Minted after the build: one from before it expires during a long build.
       - name: Get an Id Token for the staging push
@@ -571,9 +602,13 @@ jobs:
           fail-build: false
 
       - name: Upload scan result to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: ${{ !inputs.dry_run }}
         continue-on-error: true
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
           category: build-${{ inputs.image }}
+
+      - name: Stop local registry
+        if: always()
+        run: docker rm -f registry || true
