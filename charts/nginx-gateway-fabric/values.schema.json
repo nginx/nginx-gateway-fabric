@@ -530,7 +530,10 @@
                     "type": "integer"
                   }
                 },
-                "required": [],
+                "required": [
+                  "containerPort",
+                  "port"
+                ],
                 "type": "object"
               },
               "title": "hostPorts",
@@ -733,7 +736,7 @@
                   "type": "string"
                 }
               ],
-              "default": "1",
+              "default": 1,
               "description": "Minimum number of pods that must be available after an eviction. Value can be an absolute number (e.g. 1) or a percentage (e.g. 50%). Mutually exclusive with maxUnavailable; set this to \"\" to use maxUnavailable instead.",
               "required": [],
               "title": "minAvailable"
@@ -808,7 +811,10 @@
                     "type": "integer"
                   }
                 },
-                "required": [],
+                "required": [
+                  "listenerPort",
+                  "port"
+                ],
                 "type": "object"
               },
               "title": "nodePorts",
