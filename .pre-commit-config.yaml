@@ -88,7 +88,7 @@ repos:
         args: [-w, -s, -i, "4"]
 
   - repo: https://github.com/dadav/helm-schema
-    rev: 0.24.0
+    rev: 0.25.0
     hooks:
       - id: helm-schema
         args:
