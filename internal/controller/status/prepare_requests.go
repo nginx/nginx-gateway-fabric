@@ -1047,15 +1047,18 @@ func PrepareActiveBackendRequests(
 			continue
 		}
 
-		conds := conditions.DeduplicateConditions(refBackend.Conditions)
-		apiConds := conditions.ConvertConditions(conds, refBackend.Source.Generation, transitionTime)
+		apiConds := conditions.ConvertConditions(
+			conditions.DeduplicateConditions(refBackend.Conditions),
+			refBackend.Source.Generation,
+			transitionTime,
+		)
 
 		ancestors := make([]apisx.BackendAncestorStatus, 0, len(refBackend.Gateways))
-		for _, gwNsName := range refBackend.Gateways {
+		for _, gw := range refBackend.Gateways {
 			ancestors = append(ancestors, apisx.BackendAncestorStatus{
 				AncestorRef: v1.ParentReference{
-					Namespace: helpers.GetPointer(v1.Namespace(gwNsName.Namespace)),
-					Name:      v1.ObjectName(gwNsName.Name),
+					Namespace: helpers.GetPointer(v1.Namespace(gw.NsName.Namespace)),
+					Name:      v1.ObjectName(gw.NsName.Name),
 					Group:     helpers.GetPointer[v1.Group](v1.GroupName),
 					Kind:      helpers.GetPointer[v1.Kind](kinds.Gateway),
 				},

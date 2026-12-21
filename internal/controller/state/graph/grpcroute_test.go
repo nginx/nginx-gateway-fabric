@@ -413,9 +413,8 @@ func TestBuildGRPCRoutes(t *testing.T) {
 
 	createAllValidValidator := func() *validationfakes.HTTPFieldsValidatorMock {
 		v := &validationfakes.HTTPFieldsValidatorMock{}
-		v.ValidateDurationFunc = func(string) (string, error) {
-			return "10m", nil
-		}
+		v.ValidateDurationFunc = func(string) (string, error) { return "10m", nil }
+		v.ValidateCookieNameFunc = func(string) error { return nil }
 		return v
 	}
 
@@ -973,6 +972,7 @@ func TestBuildGRPCRoute(t *testing.T) {
 			ValidateFilterHeaderValueFunc:      func(string) error { return nil },
 			ValidateHostnameFunc:               func(string) error { return nil },
 			ValidatePathFunc:                   func(string) error { return nil },
+			ValidateCookieNameFunc:             func(string) error { return nil },
 		}
 	}
 

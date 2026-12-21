@@ -5880,16 +5880,24 @@ func TestPrepareActiveBackendRequests(t *testing.T) {
 		}
 	}
 
+	gwEntries := func(names ...types.NamespacedName) []graph.BackendAncestor {
+		entries := make([]graph.BackendAncestor, len(names))
+		for i, n := range names {
+			entries[i] = graph.BackendAncestor{NsName: n}
+		}
+		return entries
+	}
+
 	acceptedBackend := &graph.ReferencedBackend{
 		Source:      backendSource("accepted-xbackend", 3),
 		PodSelector: map[string]string{"app": "apple"},
-		Gateways:    []types.NamespacedName{gw1NsName, gw2NsName},
+		Gateways:    gwEntries(gw1NsName, gw2NsName),
 		Conditions:  []conditions.Condition{conditions.NewBackendAccepted()},
 		Valid:       true,
 	}
 	notAcceptedBackend := &graph.ReferencedBackend{
 		Source:     backendSource("not-accepted-xbackend", 1),
-		Gateways:   []types.NamespacedName{gw1NsName},
+		Gateways:   gwEntries(gw1NsName),
 		Conditions: []conditions.Condition{conditions.NewBackendNotAccepted("unsupported protocol")},
 	}
 	notReferencedBackend := &graph.ReferencedBackend{
@@ -5898,7 +5906,7 @@ func TestPrepareActiveBackendRequests(t *testing.T) {
 		Valid:      true,
 	}
 	nonexistentBackend := &graph.ReferencedBackend{
-		Gateways: []types.NamespacedName{gw1NsName},
+		Gateways: gwEntries(gw1NsName),
 	}
 
 	expectedAncestor := func(

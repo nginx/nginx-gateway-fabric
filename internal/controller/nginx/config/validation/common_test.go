@@ -252,3 +252,32 @@ func TestValidateDurationCanBeConvertedToNginxFormat(t *testing.T) {
 		"9999h1s",  // just over max
 	)
 }
+
+func TestValidateCookieName(t *testing.T) {
+	t.Parallel()
+
+	testValidValuesForSimpleValidator(
+		t,
+		validateCookieName,
+		"session-id",
+		"SESSIONID",
+		"my.cookie",
+		"a",
+		"abc123",
+		"cookie_name",
+		"cookie~name",
+		"cookie!name",
+	)
+
+	testInvalidValuesForSimpleValidator(
+		t,
+		validateCookieName,
+		"#affinity",   // # starts an NGINX comment
+		"session$id",  // $ triggers NGINX variable expansion
+		"'affinity",   // ' produces an unterminated NGINX quoted argument
+		"name value",  // whitespace
+		"name;value",  // semicolon ends NGINX directive
+		"name{value}", // braces delimit NGINX blocks
+		"",            // empty
+	)
+}

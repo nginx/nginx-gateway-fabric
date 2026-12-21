@@ -16,6 +16,9 @@ import (
 //			SkipValidationFunc: func() bool {
 //				panic("mock out the SkipValidation method")
 //			},
+//			ValidateCookieNameFunc: func(name string) error {
+//				panic("mock out the ValidateCookieName method")
+//			},
 //			ValidateDurationFunc: func(duration string) (string, error) {
 //				panic("mock out the ValidateDuration method")
 //			},
@@ -68,6 +71,9 @@ type HTTPFieldsValidatorMock struct {
 	// SkipValidationFunc mocks the SkipValidation method.
 	SkipValidationFunc func() bool
 
+	// ValidateCookieNameFunc mocks the ValidateCookieName method.
+	ValidateCookieNameFunc func(name string) error
+
 	// ValidateDurationFunc mocks the ValidateDuration method.
 	ValidateDurationFunc func(duration string) (string, error)
 
@@ -114,6 +120,11 @@ type HTTPFieldsValidatorMock struct {
 	calls struct {
 		// SkipValidation holds details about calls to the SkipValidation method.
 		SkipValidation []struct {
+		}
+		// ValidateCookieName holds details about calls to the ValidateCookieName method.
+		ValidateCookieName []struct {
+			// Name is the name argument value.
+			Name string
 		}
 		// ValidateDuration holds details about calls to the ValidateDuration method.
 		ValidateDuration []struct {
@@ -187,6 +198,7 @@ type HTTPFieldsValidatorMock struct {
 		}
 	}
 	lockSkipValidation                 sync.RWMutex
+	lockValidateCookieName             sync.RWMutex
 	lockValidateDuration               sync.RWMutex
 	lockValidateFilterHeaderName       sync.RWMutex
 	lockValidateFilterHeaderValue      sync.RWMutex
@@ -227,6 +239,38 @@ func (mock *HTTPFieldsValidatorMock) SkipValidationCalls() []struct {
 	mock.lockSkipValidation.RLock()
 	calls = mock.calls.SkipValidation
 	mock.lockSkipValidation.RUnlock()
+	return calls
+}
+
+// ValidateCookieName calls ValidateCookieNameFunc.
+func (mock *HTTPFieldsValidatorMock) ValidateCookieName(name string) error {
+	if mock.ValidateCookieNameFunc == nil {
+		panic("HTTPFieldsValidatorMock.ValidateCookieNameFunc: method is nil but HTTPFieldsValidator.ValidateCookieName was just called")
+	}
+	callInfo := struct {
+		Name string
+	}{
+		Name: name,
+	}
+	mock.lockValidateCookieName.Lock()
+	mock.calls.ValidateCookieName = append(mock.calls.ValidateCookieName, callInfo)
+	mock.lockValidateCookieName.Unlock()
+	return mock.ValidateCookieNameFunc(name)
+}
+
+// ValidateCookieNameCalls gets all the calls that were made to ValidateCookieName.
+// Check the length with:
+//
+//	len(mockedHTTPFieldsValidator.ValidateCookieNameCalls())
+func (mock *HTTPFieldsValidatorMock) ValidateCookieNameCalls() []struct {
+	Name string
+} {
+	var calls []struct {
+		Name string
+	}
+	mock.lockValidateCookieName.RLock()
+	calls = mock.calls.ValidateCookieName
+	mock.lockValidateCookieName.RUnlock()
 	return calls
 }
 

@@ -72,6 +72,8 @@ func TestValidatePath(t *testing.T) {
 		"path",
 		"$path",
 		"/path$",
+		`/path\`,
+		`/app\;`,
 	)
 }
 
@@ -87,6 +89,14 @@ func TestValidateFilterHeaderName(t *testing.T) {
 	)
 
 	testInvalidValuesForSimpleValidator(t, validator.ValidateFilterHeaderName, "$Content-Encoding")
+}
+
+func TestValidateCookieNameValidator(t *testing.T) {
+	t.Parallel()
+	validator := HTTPCookieNameValidator{}
+
+	testValidValuesForSimpleValidator(t, validator.ValidateCookieName, "session-id", "my.cookie")
+	testInvalidValuesForSimpleValidator(t, validator.ValidateCookieName, "#affinity", "session$id", "")
 }
 
 func TestValidateFilterHeaderValue(t *testing.T) {

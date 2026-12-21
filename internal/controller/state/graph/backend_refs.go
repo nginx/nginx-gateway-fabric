@@ -26,33 +26,32 @@ const (
 
 // BackendRef is an internal representation of a backendRef in an HTTP/GRPC/TLSRoute.
 type BackendRef struct {
-	// PodSelector holds the labels that select the pods of the referenced Backend, if any.
-	PodSelector map[string]string
+	// AppProtocol is the application protocol for this backend.
+	AppProtocol string
 	// BackendTLSPolicy is the BackendTLSPolicy of the Service which is referenced by the backendRef.
 	BackendTLSPolicy *BackendTLSPolicy
-	// InvalidForGateways is a map of Gateways for which this BackendRef is invalid for, with the corresponding
-	// condition. Certain NginxProxy configurations may result in a backend not being valid for some Gateways,
-	// but not others.
+	// InvalidForGateways is a map of Gateways for which this BackendRef is invalid, with the
+	// corresponding condition. Certain NginxProxy configurations may result in a backend not being
+	// valid for some Gateways but not others.
 	InvalidForGateways map[types.NamespacedName]conditions.Condition
 	// SessionPersistence is the SessionPersistenceConfig of the backendRef.
 	SessionPersistence *SessionPersistenceConfig
-	// SvcNsName is the NamespacedName of the Service referenced by the backendRef. It is empty for an
-	// Backend backendRef, which has no Service; see BackendNsName instead.
+	// PodSelector holds the labels that select the pods of the referenced Backend, if any.
+	PodSelector map[string]string
+	// SvcNsName is the NamespacedName of the Service referenced by the backendRef. It is empty
+	// for a Backend backendRef, which has no Service; see BackendNsName instead.
 	SvcNsName types.NamespacedName
 	// BackendNsName is the NamespacedName of the Backend referenced by the backendRef, if any.
 	BackendNsName types.NamespacedName
 	// EndpointPickerConfig holds the configuration for the EndpointPicker for this backend.
 	EndpointPickerConfig EndpointPickerConfig
-	// ServicePort is the ServicePort of the Service which is referenced by the backendRef. It is empty
+	// ServicePort is the ServicePort of the Service referenced by the backendRef. It is empty
 	// for a Backend backendRef, which has no Service ports; see BackendPort instead.
 	ServicePort v1.ServicePort
 	// BackendPort is the port of the referenced Backend to connect to, if any.
 	BackendPort int32
 	// Weight is the weight of the backendRef.
 	Weight int32
-	// Valid indicates whether the backendRef is valid.
-	// No configuration should be generated for an invalid BackendRef.
-	Valid bool
 	// IsMirrorBackend indicates whether the BackendGroup is for a mirrored backend.
 	IsMirrorBackend bool
 	// IsExternalAuthBackend indicates whether this BackendRef is for an ExternalAuth filter backend.
@@ -61,6 +60,9 @@ type BackendRef struct {
 	IsInferencePool bool
 	// IsBackend indicates whether the BackendRef is for a Backend.
 	IsBackend bool
+	// Valid indicates whether the backendRef is valid.
+	// No configuration should be generated for an invalid BackendRef.
+	Valid bool
 }
 
 // BaseServicePortKey returns a base unique string key for the Service port of the BackendRef.
@@ -166,10 +168,8 @@ func addBackendRefsToRules(
 		}
 
 		if len(backendRefs) > 1 {
-			cond := validateBackendTLSPolicyMatchingAllBackends(backendRefs)
-			if cond != nil {
+			if cond := validateBackendTLSPolicyMatchingAllBackends(backendRefs); cond != nil {
 				route.Conditions = append(route.Conditions, *cond)
-				// mark all backendRefs as invalid
 				for i := range backendRefs {
 					backendRefs[i].Valid = false
 				}
@@ -344,21 +344,27 @@ func resolveBackendRef(
 // createBackendRefForBackend builds the BackendRef for a validated backendRef that targets a Backend.
 // A Backend is not a Service: it has no Service port, ExternalName, BackendTLSPolicy, or AppProtocol. Its
 // endpoints and port come from the Backend itself.
+//
+// If the Backend has sessionPersistence configured and the route rule also has sessionPersistence,
+// both are disallowed: the BackendRef is marked invalid and a condition is added to the route. This is a
+// temporary safeguard for the transition period while route-level sessionPersistence is deprecated in
+// favor of the Backend resource.
 func createBackendRefForBackend(
 	ref RouteBackendRef,
+	routeType RouteType,
 	routeNs string,
 	referencedBackends map[types.NamespacedName]*ReferencedBackend,
 	refPath *field.Path,
 	weight int32,
 ) (BackendRef, []conditions.Condition) {
+	backendNsName := backendNsNameFromRef(ref.BackendRef, routeNs)
 	backendRef := BackendRef{
-		BackendNsName:         backendNsNameFromRef(ref.BackendRef, routeNs),
+		BackendNsName:         backendNsName,
 		Weight:                weight,
 		IsMirrorBackend:       ref.MirrorBackendIdx != nil,
 		IsExternalAuthBackend: ref.ExternalAuthBackendIdx != nil,
 		IsBackend:             true,
 		EndpointPickerConfig:  ref.EndpointPickerConfig,
-		SessionPersistence:    ref.SessionPersistence,
 	}
 
 	refBackend, conds := resolveBackendRef(ref, routeNs, referencedBackends, refPath)
@@ -371,7 +377,31 @@ func createBackendRefForBackend(
 	backendRef.BackendPort = int32(refBackend.Source.Spec.Port.Number)
 	backendRef.Valid = true
 
-	return backendRef, nil
+	if refBackend.Source.Spec.Protocol != nil {
+		if err := validateXBackendProtocol(routeType, *refBackend.Source.Spec.Protocol); err != nil {
+			backendRef.Valid = false
+			backendRef.InvalidForGateways = make(map[types.NamespacedName]conditions.Condition)
+			return backendRef, append(conds, conditions.NewRouteBackendRefUnsupportedProtocol(err.Error()))
+		}
+	}
+
+	if refBackend.SessionPersistenceConfig != nil {
+		if ref.SessionPersistence != nil {
+			conflictMsg := fmt.Sprintf(
+				"sessionPersistence is set on both the route rule and the referenced Backend %s/%s; "+
+					"remove sessionPersistence from one of them",
+				backendNsName.Namespace, backendNsName.Name,
+			)
+			backendRef.Valid = false
+			conds = append(conds, conditions.NewRouteBackendRefUnsupportedValue(conflictMsg))
+		} else {
+			backendRef.SessionPersistence = refBackend.SessionPersistenceConfig
+		}
+	} else {
+		backendRef.SessionPersistence = ref.SessionPersistence
+	}
+
+	return backendRef, conds
 }
 
 // invalidateRuleIfExternalAuthBackendUnresolved marks a rule's filters invalid when it carries an
@@ -457,7 +487,9 @@ func createBackendRef(
 	}
 
 	if refIsBackend(ref.BackendRef) {
-		return createBackendRefForBackend(ref, route.Source.GetNamespace(), referencedBackends, refPath, weight)
+		return createBackendRefForBackend(
+			ref, route.RouteType, route.Source.GetNamespace(), referencedBackends, refPath, weight,
+		)
 	}
 
 	ns := route.Source.GetNamespace()
@@ -558,10 +590,16 @@ func createBackendRef(
 		}
 	}
 
+	var appProtocol string
+	if svcPort.AppProtocol != nil {
+		appProtocol = *svcPort.AppProtocol
+	}
+
 	backendRef := BackendRef{
 		SvcNsName:             svcNsName,
 		BackendTLSPolicy:      backendTLSPolicy,
 		ServicePort:           svcPort,
+		AppProtocol:           appProtocol,
 		Valid:                 true,
 		Weight:                weight,
 		IsMirrorBackend:       ref.MirrorBackendIdx != nil,
@@ -621,6 +659,22 @@ func validateBackendTLSPolicyMatchingAllBackends(backendRefs []BackendRef) *cond
 	if mismatch {
 		msg := "Backend TLS policies do not match for all backends"
 		return helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg))
+	}
+	return nil
+}
+
+// validateXBackendProtocol rejects explicitly incompatible route/backend protocol combinations.
+// nil Spec.Protocol always defers to the route type and is always valid.
+func validateXBackendProtocol(routeType RouteType, p apisx.BackendProtocol) error {
+	switch {
+	case routeType == RouteTypeGRPC && p == apisx.BackendProtocolHTTP:
+		return fmt.Errorf(
+			"GRPCRoute cannot reference a Backend with protocol HTTP",
+		)
+	case routeType == RouteTypeHTTP && p == apisx.BackendProtocolGRPC:
+		return fmt.Errorf(
+			"HTTPRoute cannot reference a Backend with protocol GRPC",
+		)
 	}
 	return nil
 }

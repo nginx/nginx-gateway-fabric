@@ -158,6 +158,10 @@ func validatePath(path string) error {
 		return errors.New("cannot contain $")
 	}
 
+	if strings.Contains(path, `\`) {
+		return errors.New(`cannot contain \`)
+	}
+
 	return nil
 }
 
@@ -201,6 +205,24 @@ func validatePathInRegexMatch(path string) error {
 		return fmt.Errorf("invalid regex for path %q: %w", path, err)
 	}
 
+	return nil
+}
+
+const (
+	// cookieNameFmt is the RFC 6265 token pattern restricted to characters safe in an NGINX config.
+	cookieNameFmt    = `[A-Za-z0-9!%&*+\-.^_` + "`" + `|~]+`
+	cookieNameErrMsg = "must contain only RFC 6265 token characters and must not contain '#', '$', or \"'\""
+)
+
+var (
+	cookieNameRegexp   = regexp.MustCompile("^" + cookieNameFmt + "$")
+	cookieNameExamples = []string{"session-id", "SESSIONID", "my.cookie"}
+)
+
+func validateCookieName(name string) error {
+	if !cookieNameRegexp.MatchString(name) {
+		return errors.New(k8svalidation.RegexError(cookieNameErrMsg, cookieNameFmt, cookieNameExamples...))
+	}
 	return nil
 }
 
