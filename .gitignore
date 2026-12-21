@@ -14,6 +14,9 @@ tests/guardrails-mock/guardrails-mock
 # Large response backend test binary (compiled artifact, built by Dockerfile from source)
 tests/large-response-backend/large-response-backend
 
+# MCP mock test binary (compiled artifact, built by Dockerfile from source)
+tests/mcp-mock/mcp-mock
+
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
 cover.html

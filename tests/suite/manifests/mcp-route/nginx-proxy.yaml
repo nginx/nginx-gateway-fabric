@@ -1,0 +1,6 @@
+# Gateway-level NginxProxy without a DNS resolver (the external-name test starts here).
+apiVersion: gateway.nginx.org/v1alpha2
+kind: NginxProxy
+metadata:
+  name: mcp-route-proxy
+spec: {}

@@ -1,0 +1,32 @@
+# ExternalName Service whose externalName is the cluster DNS name of mcp-a.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-a-external
+spec:
+  type: ExternalName
+  externalName: mcp-a.MCP_ROUTE_NAMESPACE.svc.cluster.local
+  ports:
+  - name: http
+    port: 80
+    protocol: TCP
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: external-name
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - external-name.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-a-external
+      port: 80

@@ -1,0 +1,38 @@
+# Listener http (*.example.com) serves every test except the listener-kinds one. Every route on it sets its own
+# hostname except the no-hostnames route, which deliberately inherits *.example.com and only serves /other.
+# Listeners restricted, mcp and default exercise allowedRoutes.kinds.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gateway
+spec:
+  gatewayClassName: nginx
+  infrastructure:
+    parametersRef:
+      name: mcp-route-proxy
+      group: gateway.nginx.org
+      kind: NginxProxy
+  listeners:
+  - name: http
+    port: 80
+    protocol: HTTP
+    hostname: "*.example.com"
+  - name: restricted
+    port: 80
+    protocol: HTTP
+    hostname: restricted.listeners.test
+    allowedRoutes:
+      kinds:
+      - kind: HTTPRoute
+  - name: mcp
+    port: 80
+    protocol: HTTP
+    hostname: mcp.listeners.test
+    allowedRoutes:
+      kinds:
+      - group: gateway.nginx.org
+        kind: MCPRoute
+  - name: default
+    port: 80
+    protocol: HTTP
+    hostname: default.listeners.test

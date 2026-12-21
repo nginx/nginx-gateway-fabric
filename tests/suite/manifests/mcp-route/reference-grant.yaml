@@ -1,0 +1,14 @@
+# Lives in the backend namespace; lets MCPRoutes in the route namespace reference Services here.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-mcproute-to-mcp-x
+spec:
+  from:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    namespace: MCP_ROUTE_NAMESPACE
+  to:
+  - group: ""
+    kind: Service
+    name: mcp-x

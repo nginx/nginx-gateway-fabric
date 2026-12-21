@@ -1,0 +1,10 @@
+# Same NginxProxy with a DNS resolver pointing at kube-dns (KUBE_DNS_IP is replaced by the test).
+apiVersion: gateway.nginx.org/v1alpha2
+kind: NginxProxy
+metadata:
+  name: mcp-route-proxy
+spec:
+  dnsResolver:
+    addresses:
+    - type: IPAddress
+      value: KUBE_DNS_IP

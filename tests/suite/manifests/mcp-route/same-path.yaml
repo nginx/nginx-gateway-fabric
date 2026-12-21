@@ -1,0 +1,65 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: same-path
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - same-path.example.com
+  rules:
+  - name: plain
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-a
+      port: 80
+  - name: blue
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+      headers:
+      - name: X-Tenant
+        value: blue
+    backendRefs:
+    - name: mcp-b
+      port: 80
+---
+# Two rules on the same path with the same number of header matches: the earlier rule wins.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: tie-break
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - tie-break.example.com
+  rules:
+  - name: first
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+      headers:
+      - name: X-Tenant
+        value: blue
+    backendRefs:
+    - name: mcp-a
+      port: 80
+  - name: second
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+      headers:
+      - name: X-Region
+        value: eu
+    backendRefs:
+    - name: mcp-b
+      port: 80
