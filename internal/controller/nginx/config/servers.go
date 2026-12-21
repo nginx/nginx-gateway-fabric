@@ -1376,7 +1376,7 @@ func updateLocationMCP(location http.Location, mcp *dataplane.MCPSettings) http.
 
 	cfg := &http.MCPConfig{ReadTimeout: mcpReadTimeout}
 	if mcp.CredentialFileID != "" {
-		cfg.CredentialFile = generateAuthFileName(mcp.CredentialFileID)
+		cfg.CredentialVar = mcpCredentialVar(mcp.CredentialSecret)
 	}
 
 	location.MCP = cfg

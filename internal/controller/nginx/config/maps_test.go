@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
@@ -1655,4 +1656,61 @@ func TestBuildAPIKeyMaps(t *testing.T) {
 			g.Expect(result).To(Equal(test.expected))
 		})
 	}
+}
+
+func TestBuildMCPCredentialMaps(t *testing.T) {
+	t.Parallel()
+
+	rule := func(ns, name string) dataplane.MatchRule {
+		return dataplane.MatchRule{MCP: &dataplane.MCPSettings{
+			CredentialFileID: dataplane.GenerateMCPCredentialFileID(ns, name),
+			CredentialSecret: types.NamespacedName{Namespace: ns, Name: name},
+		}}
+	}
+
+	g := NewWithT(t)
+
+	// No credential: nothing to map.
+	g.Expect(buildMCPCredentialMaps([]dataplane.VirtualServer{{
+		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{
+			{}, {MCP: &dataplane.MCPSettings{}},
+		}}},
+	}})).To(BeEmpty())
+
+	maps := buildMCPCredentialMaps([]dataplane.VirtualServer{
+		{PathRules: []dataplane.PathRule{
+			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp-cred"), rule("ns", "mcp-cred")}},
+		}},
+		{PathRules: []dataplane.PathRule{
+			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp_cred"), rule("ns", "mcp.cred")}},
+		}},
+	})
+
+	// A Secret used by several members gets one map, and names a naive "-" to "_" mapping would merge stay apart.
+	g.Expect(maps).To(Equal([]shared.Map{
+		{
+			Source:   "$host",
+			Variable: "$mcp_cred_ns_mcp_hcred",
+			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp-cred",
+		},
+		{
+			Source:   "$host",
+			Variable: "$mcp_cred_ns_mcp_ucred",
+			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp_cred",
+		},
+		{
+			Source:   "$host",
+			Variable: "$mcp_cred_ns_mcp_dcred",
+			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp.cred",
+		},
+	}))
+
+	// The generated configuration only references the file from a map block, and never holds the token.
+	results := executeMaps(dataplane.Configuration{HTTPServers: []dataplane.VirtualServer{{
+		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{rule("ns", "mcp-cred")}}},
+	}}})
+	g.Expect(results).To(HaveLen(1))
+	g.Expect(string(results[0].data)).To(MatchRegexp(
+		`map \$host \$mcp_cred_ns_mcp_hcred \{\s+include /etc/nginx/secrets/mcp_credential_ns_mcp-cred;\s+\}`,
+	))
 }

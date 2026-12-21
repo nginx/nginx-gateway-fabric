@@ -370,8 +370,8 @@ server {
         {{ $proxyOrGRPC }}_set_header {{ $h.Name }} "{{ $h.Value }}";
             {{- end }}
             {{- if $l.MCP }}
-                {{- if $l.MCP.CredentialFile }}
-        include {{ $l.MCP.CredentialFile }};
+                {{- if $l.MCP.CredentialVar }}
+        proxy_set_header Authorization ${{ $l.MCP.CredentialVar }};
                 {{- else }}
         proxy_set_header Authorization "";
                 {{- end }}

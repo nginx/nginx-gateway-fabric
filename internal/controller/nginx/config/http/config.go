@@ -394,9 +394,9 @@ type AuthAPIKey struct {
 
 // MCPConfig holds the values for proxying MCP traffic to a member of an MCPRoute.
 type MCPConfig struct {
-	// CredentialFile is the absolute path to a file that sets the Authorization header of the proxied request.
-	// It is included in the location. When empty, the member has no credential.
-	CredentialFile string
+	// CredentialVar is the name, without $, of the variable that holds the Authorization header value of the
+	// proxied request. When empty, the member has no credential.
+	CredentialVar string
 	// ReadTimeout renders proxy_read_timeout, which must be long enough for streamed (SSE) responses.
 	ReadTimeout string
 }

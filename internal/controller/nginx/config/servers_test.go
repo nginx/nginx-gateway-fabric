@@ -10366,7 +10366,8 @@ func renderServers(conf dataplane.Configuration) (rendered, matches string) {
 func TestExecuteServers_MCP(t *testing.T) {
 	t.Parallel()
 
-	credentialFile := generateAuthFileName(dataplane.GenerateMCPCredentialFileID("test", "token"))
+	credentialSecret := types.NamespacedName{Namespace: "test", Name: "token"}
+	credentialVar := mcpCredentialVar(credentialSecret)
 	transportChecks := []string{
 		"if ($request_method != POST) {\n            return 405;",
 		`if ($http_mcp_method = "") {` + "\n            return 400;",
@@ -10383,20 +10384,24 @@ func TestExecuteServers_MCP(t *testing.T) {
 	}{
 		{
 			name: "MCP route with a credential",
-			mcp:  &dataplane.MCPSettings{CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token")},
+			mcp: &dataplane.MCPSettings{
+				CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
+				CredentialSecret: credentialSecret,
+			},
 			expPresent: append([]string{
-				"include " + credentialFile + ";",
+				"proxy_set_header Authorization $" + credentialVar + ";",
 				"rewrite ^ /member break;",
 				"proxy_pass http://test_backend_80;",
 			}, transportChecks...),
-			// The token is delivered through the credential file, so nothing in nginx.conf can carry it.
-			expAbsent: []string{"Bearer", "Authorization"},
+			// The token is held by a map variable, so nothing in the location can carry it, and the credential file
+			// is never included in the location, where the NGINX agent would parse and log it.
+			expAbsent: []string{"Bearer", "include", `Authorization ""`},
 		},
 		{
 			name:       "MCP route without a credential",
 			mcp:        &dataplane.MCPSettings{},
 			expPresent: append([]string{`proxy_set_header Authorization "";`}, transportChecks...),
-			expAbsent:  []string{"include " + credentialFile},
+			expAbsent:  []string{"include", "$mcp_cred_"},
 		},
 		{
 			name: "route that is not an MCP route",

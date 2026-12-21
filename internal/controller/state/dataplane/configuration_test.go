@@ -14818,8 +14818,8 @@ func TestBuildConfiguration_MCPRoute(t *testing.T) {
 		{
 			name:          "member with a credential writes the credential file",
 			settings:      &graph.MCPRuleSettings{Path: "/", CredentialSecret: &secretNsName, Token: "test-token"},
-			expMCP:        &MCPSettings{CredentialFileID: credentialFileID},
-			expCredential: "proxy_set_header Authorization \"Bearer test-token\";\n",
+			expMCP:        &MCPSettings{CredentialFileID: credentialFileID, CredentialSecret: secretNsName},
+			expCredential: "default \"Bearer test-token\";\n",
 		},
 		{
 			name:     "invalid credential is not programmed",

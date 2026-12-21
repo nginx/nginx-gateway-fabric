@@ -2615,6 +2615,7 @@ func convertGraphMCP(mcp *graph.MCPRuleSettings) *MCPSettings {
 	settings := &MCPSettings{}
 	if mcp.Token != "" {
 		settings.CredentialFileID = GenerateMCPCredentialFileID(mcp.CredentialSecret.Namespace, mcp.CredentialSecret.Name)
+		settings.CredentialSecret = *mcp.CredentialSecret
 	}
 
 	return settings
@@ -2622,8 +2623,9 @@ func convertGraphMCP(mcp *graph.MCPRuleSettings) *MCPSettings {
 
 // buildMCPCredentialFiles collects the credential files of the MCPRoute members attached to this gateway's valid
 // listeners, keyed by their AuthFileID so they are written to the NGINX secrets directory.
-// Each file holds the directive that sets the Authorization header of the proxied request, so the token never
-// appears in nginx.conf.
+// Each file holds the default entry of a map block, so the token never appears in nginx.conf. It is deliberately
+// not an NGINX directive in an included location: the NGINX agent parses and logs those files, but not the
+// contents of map blocks.
 func buildMCPCredentialFiles(gateway *graph.Gateway) map[AuthFileID]AuthFileData {
 	files := make(map[AuthFileID]AuthFileData)
 	if gateway == nil {
@@ -2647,7 +2649,7 @@ func buildMCPCredentialFiles(gateway *graph.Gateway) map[AuthFileID]AuthFileData
 
 				secret := rule.MCP.CredentialSecret
 				id := GenerateMCPCredentialFileID(secret.Namespace, secret.Name)
-				files[id] = AuthFileData(fmt.Sprintf("proxy_set_header Authorization \"Bearer %s\";\n", rule.MCP.Token))
+				files[id] = AuthFileData(fmt.Sprintf("default \"Bearer %s\";\n", rule.MCP.Token))
 			}
 		}
 	}

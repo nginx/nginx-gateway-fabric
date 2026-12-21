@@ -10,6 +10,8 @@ import (
 	"strings"
 	gotemplate "text/template"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
@@ -48,6 +50,7 @@ func executeMaps(conf dataplane.Configuration) []executeResult {
 	maps = append(maps, buildAddHeaderMaps(httpAndSSLServers)...)
 	maps = append(maps, buildCorsMaps(conf.HTTPServers, conf.SSLServers)...)
 	maps = append(maps, buildAPIKeyMaps(httpAndSSLServers)...)
+	maps = append(maps, buildMCPCredentialMaps(httpAndSSLServers)...)
 
 	if !conf.BaseHTTPConfig.DisableSNIHostValidation {
 		maps = append(maps, buildMisdirectedRequestMaps(conf.SSLListenerHostnames)...)
@@ -467,6 +470,44 @@ func buildAPIKeyMaps(servers []dataplane.VirtualServer) []shared.Map {
 	}
 
 	return apiKeyMaps
+}
+
+// buildMCPCredentialMaps creates one NGINX map block per MCPRoute member credential Secret. The block includes the
+// Secret's file, which holds the Authorization header value as the default entry. The token is kept in a map block
+// because the NGINX agent parses and logs included files at the location level, but not map block contents.
+func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
+	seen := make(map[string]struct{})
+	var credentialMaps []shared.Map
+
+	for _, s := range servers {
+		for _, rule := range s.PathRules {
+			for _, mr := range rule.MatchRules {
+				if mr.MCP == nil || mr.MCP.CredentialFileID == "" {
+					continue
+				}
+
+				variable := mcpCredentialVar(mr.MCP.CredentialSecret)
+				if _, exists := seen[variable]; exists {
+					continue
+				}
+				seen[variable] = struct{}{}
+
+				credentialMaps = append(credentialMaps, shared.Map{
+					Source:   "$host",
+					Variable: "$" + variable,
+					Include:  generateAuthFileName(mr.MCP.CredentialFileID),
+				})
+			}
+		}
+	}
+
+	return credentialMaps
+}
+
+// mcpCredentialVar returns the variable name (without $) that holds the Authorization header value of an MCPRoute
+// member credential. Each component is escaped individually so distinct Secrets never share a variable.
+func mcpCredentialVar(secret types.NamespacedName) string {
+	return "mcp_cred_" + escapeForNginxVar(secret.Namespace) + "_" + escapeForNginxVar(secret.Name)
 }
 
 // apiKeyCompositeResultVar returns the variable name (without $) for the composite
