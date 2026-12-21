@@ -505,9 +505,10 @@ func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
 }
 
 // mcpCredentialVar returns the variable name (without $) that holds the Authorization header value of an MCPRoute
-// member credential. Each component is escaped individually so distinct Secrets never share a variable.
+// member credential. Each component is escaped individually and joined with "__", which escapeForNginxVar output
+// never contains nor ends with, so distinct Secrets never share a variable.
 func mcpCredentialVar(secret types.NamespacedName) string {
-	return "mcp_cred_" + escapeForNginxVar(secret.Namespace) + "_" + escapeForNginxVar(secret.Name)
+	return "mcp_cred_" + escapeForNginxVar(secret.Namespace) + "__" + escapeForNginxVar(secret.Name)
 }
 
 // apiKeyCompositeResultVar returns the variable name (without $) for the composite

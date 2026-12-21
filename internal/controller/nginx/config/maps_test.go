@@ -1658,6 +1658,27 @@ func TestBuildAPIKeyMaps(t *testing.T) {
 	}
 }
 
+func TestMCPCredentialVarNoCollision(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	a := types.NamespacedName{Namespace: "a-b", Name: "hc"}
+	b := types.NamespacedName{Namespace: "a", Name: "hb-c"}
+	g.Expect(mcpCredentialVar(a)).ToNot(Equal(mcpCredentialVar(b)))
+
+	rule := func(s types.NamespacedName) dataplane.MatchRule {
+		return dataplane.MatchRule{MCP: &dataplane.MCPSettings{
+			CredentialFileID: dataplane.GenerateMCPCredentialFileID(s.Namespace, s.Name),
+			CredentialSecret: s,
+		}}
+	}
+	maps := buildMCPCredentialMaps([]dataplane.VirtualServer{{
+		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{rule(a), rule(b)}}},
+	}})
+	g.Expect(maps).To(HaveLen(2))
+	g.Expect(maps[0].Variable).ToNot(Equal(maps[1].Variable))
+}
+
 func TestBuildMCPCredentialMaps(t *testing.T) {
 	t.Parallel()
 
@@ -1690,17 +1711,17 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 	g.Expect(maps).To(Equal([]shared.Map{
 		{
 			Source:   "$host",
-			Variable: "$mcp_cred_ns_mcp_hcred",
+			Variable: "$mcp_cred_ns__mcp_hcred",
 			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp-cred",
 		},
 		{
 			Source:   "$host",
-			Variable: "$mcp_cred_ns_mcp_ucred",
+			Variable: "$mcp_cred_ns__mcp_ucred",
 			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp_cred",
 		},
 		{
 			Source:   "$host",
-			Variable: "$mcp_cred_ns_mcp_dcred",
+			Variable: "$mcp_cred_ns__mcp_dcred",
 			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp.cred",
 		},
 	}))
@@ -1711,6 +1732,6 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 	}}})
 	g.Expect(results).To(HaveLen(1))
 	g.Expect(string(results[0].data)).To(MatchRegexp(
-		`map \$host \$mcp_cred_ns_mcp_hcred \{\s+include /etc/nginx/secrets/mcp_credential_ns_mcp-cred;\s+\}`,
+		`map \$host \$mcp_cred_ns__mcp_hcred \{\s+include /etc/nginx/secrets/mcp_credential_ns_mcp-cred;\s+\}`,
 	))
 }

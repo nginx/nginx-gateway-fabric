@@ -300,7 +300,8 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 
 		It("When a client opens subscriptions/listen, "+
 			"then the stream delivers its event and stays open while idle", func() {
-			ctx, cancel := context.WithCancel(context.Background())
+			// Bounds the open, the 10s first-event wait and the 10s idle check, so a stalled stream fails instead of hanging.
+			ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.RequestTimeout+40*time.Second)
 			defer cancel()
 
 			By("When a client sends subscriptions/listen")
