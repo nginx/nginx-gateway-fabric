@@ -336,6 +336,17 @@ func TestAttachPolicyToRoute(t *testing.T) {
 		}
 	}
 
+	mcpObservabilityPolicy := func() *ngfAPIv1alpha2.ObservabilityPolicy {
+		return &ngfAPIv1alpha2.ObservabilityPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "policy", Namespace: testNs},
+			Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+				Tracing: &ngfAPIv1alpha2.Tracing{
+					SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{{Key: "mcp.method.name"}},
+				},
+			},
+		}
+	}
+
 	validatorError := &policiesfakes.FakeValidator{
 		ValidateGlobalSettingsStub: func(_ policies.Policy, gs *policies.GlobalSettings) []conditions.Condition {
 			if !gs.TelemetryEnabled {
@@ -524,6 +535,42 @@ func TestAttachPolicyToRoute(t *testing.T) {
 					Conditions: []conditions.Condition{
 						conditions.NewPolicyNotAcceptedNginxProxyNotSet(conditions.PolicyMessageTelemetryNotEnabled),
 					},
+				},
+			},
+			expAttached: false,
+		},
+		{
+			name:      "MCP span attributes on a grpc route",
+			route:     createGRPCRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: mcpObservabilityPolicy()},
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor:   createExpAncestor(kinds.GRPCRoute),
+					Conditions: []conditions.Condition{conditions.NewPolicyAcceptedMCPIgnoredForGRPC()},
+				},
+			},
+			expAttached: true,
+		},
+		{
+			name:      "MCP span attributes on an http route",
+			route:     createHTTPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: mcpObservabilityPolicy()},
+			expAncestors: []PolicyAncestor{
+				{Ancestor: createExpAncestor(kinds.HTTPRoute)},
+			},
+			expAttached: true,
+		},
+		{
+			name:      "MCP span attributes on an invalid grpc route",
+			route:     createGRPCRoute(false /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: mcpObservabilityPolicy()},
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor:   createExpAncestor(kinds.GRPCRoute),
+					Conditions: []conditions.Condition{conditions.NewPolicyTargetNotFound("The TargetRef is invalid")},
 				},
 			},
 			expAttached: false,
@@ -5974,6 +6021,57 @@ func TestValidateWAFPollingConsistency(t *testing.T) {
 					g.Expect(policy.Conditions).To(BeEmpty(), "policy %s should have no conditions", exp.name)
 				}
 			}
+		})
+	}
+}
+
+func TestHasGeneratedMCPSpanAttribute(t *testing.T) {
+	t.Parallel()
+
+	newObs := func(attrs ...ngfAPIv1alpha1.SpanAttribute) *ngfAPIv1alpha2.ObservabilityPolicy {
+		return &ngfAPIv1alpha2.ObservabilityPolicy{
+			Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+				Tracing: &ngfAPIv1alpha2.Tracing{SpanAttributes: attrs},
+			},
+		}
+	}
+
+	tests := []struct {
+		policy   policies.Policy
+		name     string
+		expected bool
+	}{
+		{
+			name: "generated MCP key",
+			policy: newObs(
+				ngfAPIv1alpha1.SpanAttribute{Key: "team", Value: "a"},
+				ngfAPIv1alpha1.SpanAttribute{Key: "mcp.method.name"},
+			),
+			expected: true,
+		},
+		{
+			name:   "literal MCP value",
+			policy: newObs(ngfAPIv1alpha1.SpanAttribute{Key: "mcp.server.name", Value: "srv"}),
+		},
+		{
+			name:   "empty value on a key that isn't reserved",
+			policy: newObs(ngfAPIv1alpha1.SpanAttribute{Key: "team"}),
+		},
+		{
+			name:   "without tracing",
+			policy: &ngfAPIv1alpha2.ObservabilityPolicy{},
+		},
+		{
+			name:   "not an ObservabilityPolicy",
+			policy: &ngfAPIv1alpha1.ClientSettingsPolicy{},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(hasGeneratedMCPSpanAttribute(test.policy)).To(Equal(test.expected))
 		})
 	}
 }

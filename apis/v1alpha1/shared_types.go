@@ -27,10 +27,17 @@ type SpanAttribute struct {
 	// Value is the value for a span attribute.
 	// Format: must have all '"' escaped and must not contain any '$' or end with an unescaped '\'
 	//
-	// +kubebuilder:validation:MinLength=1
+	// When the value is omitted or empty and the key is one of the following MCP
+	// (Model Context Protocol) attributes, NGINX fills in the value from each request's
+	// JSON-RPC body and response:
+	// mcp.method.name, gen_ai.tool.name, gen_ai.operation.name, error.type, rpc.status_code,
+	// jsonrpc.request.id, mcp.protocol.version, mcp.client.name, mcp.server.name.
+	// For any other key, an empty value adds an attribute with an empty value.
+	//
+	// +optional
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:Pattern=`^([^"$\\]|\\[^$])*$`
-	Value string `json:"value"`
+	Value string `json:"value,omitempty"`
 }
 
 // Size is a string value representing a size. Size can be specified in bytes, kilobytes (k), megabytes (m),

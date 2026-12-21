@@ -1285,6 +1285,18 @@ func NewPolicyAccepted() Condition {
 	}
 }
 
+// NewPolicyAcceptedMCPIgnoredForGRPC returns a Condition that indicates that the ObservabilityPolicy is accepted,
+// but its MCP span attributes without a value are not set on GRPCRoute traffic.
+func NewPolicyAcceptedMCPIgnoredForGRPC() Condition {
+	return Condition{
+		Type:   string(v1.PolicyConditionAccepted),
+		Status: metav1.ConditionTrue,
+		Reason: string(v1.PolicyReasonAccepted),
+		Message: "The Policy is accepted, but MCP span attributes without a value are ignored " +
+			"for GRPCRoute targets",
+	}
+}
+
 // NewPolicyInvalid returns a Condition that indicates that the Policy is not accepted because it is semantically or
 // syntactically invalid.
 func NewPolicyInvalid(msg string) Condition {

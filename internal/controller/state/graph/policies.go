@@ -18,9 +18,11 @@ import (
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
+	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	wafv1 "github.com/nginx/nginx-gateway-fabric/v2/apis/waf/v1"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/ngfsort"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/observability/mcp"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
@@ -554,6 +556,10 @@ func attachPolicyToRoute(
 		}
 	}
 
+	if len(ancestor.Conditions) == 0 && route.RouteType == RouteTypeGRPC && hasGeneratedMCPSpanAttribute(policy.Source) {
+		ancestor.Conditions = append(ancestor.Conditions, conditions.NewPolicyAcceptedMCPIgnoredForGRPC())
+	}
+
 	policy.Ancestors = append(policy.Ancestors, ancestor)
 
 	// Only attach policy to route if it's effective for at least one gateway
@@ -870,6 +876,19 @@ func validatePayloadProcessorRefs(
 			break
 		}
 	}
+}
+
+// hasGeneratedMCPSpanAttribute returns true if the policy is an ObservabilityPolicy with an MCP span attribute
+// without a value. NGINX doesn't fill in MCP values for gRPC traffic, so this is reported on GRPCRoute ancestors.
+func hasGeneratedMCPSpanAttribute(policy policies.Policy) bool {
+	obs, ok := policy.(*ngfAPIv1alpha2.ObservabilityPolicy)
+	if !ok || obs.Spec.Tracing == nil {
+		return false
+	}
+
+	return slices.ContainsFunc(obs.Spec.Tracing.SpanAttributes, func(attr ngfAPIv1alpha1.SpanAttribute) bool {
+		return mcp.IsGenerated(attr.Key, attr.Value)
+	})
 }
 
 func checkTargetRoutesForOverlap(
