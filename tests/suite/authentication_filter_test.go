@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -879,20 +880,32 @@ var _ = Describe("AuthenticationFilter", Ordered, Label("functional", "auth-filt
 			// Deploy Keycloak (ConfigMap, Deployment, Service)
 			Expect(resourceManager.ApplyFromFiles(keycloakFiles, namespace)).To(Succeed())
 
-			// Wait for Keycloak pod to pass its readiness probe (HTTP /realms/master on :8080).
-			keycloakCtx, keycloakCancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			defer keycloakCancel()
+			// Wait for the Keycloak pod to exist and pass its readiness probe.
+			var keycloakPods []core.Pod
+			Eventually(func() error {
+				var getErr error
+				keycloakPods, getErr = resourceManager.GetPods(namespace, client.MatchingLabels{"app": "keycloak"})
+				if getErr != nil {
+					return getErr
+				}
+				if len(keycloakPods) != 1 {
+					return fmt.Errorf("expected exactly one Keycloak pod, found %d", len(keycloakPods))
+				}
+				for _, cond := range keycloakPods[0].Status.Conditions {
+					if cond.Type == core.PodReady && cond.Status == core.ConditionTrue {
+						return nil
+					}
+				}
 
-			Expect(resourceManager.WaitForPodsToBeReady(keycloakCtx, namespace)).To(Succeed())
+				return errors.New("Keycloak pod is not ready")
+			}).WithTimeout(3 * time.Minute).
+				WithPolling(5 * time.Second).
+				Should(Succeed())
 
 			// The readiness probe only checks the HTTP port. The OIDC issuer is served over
 			// HTTPS (:8443) and the nginx-gateway realm must finish importing before NGINX can
 			// fetch the JWKS. Port-forward to Keycloak and poll the HTTPS endpoint from the
 			// test process — the Keycloak image does not include curl or wget.
-			keycloakPods, err := resourceManager.GetPods(namespace, client.MatchingLabels{"app": "keycloak"})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(keycloakPods).To(HaveLen(1), "expected exactly one Keycloak pod")
-
 			keycloakProbePort := ngfHTTPSForwardedPort + portCounter
 			portCounter++
 			keycloakProbeStopCh := make(chan struct{})
