@@ -719,6 +719,58 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			})
 	})
 
+	Context("Given an MCPRoute with rule /secure (Basic AuthenticationFilter), rule /open (no filter) "+
+		"and rule /broken (missing AuthenticationFilter)", func() {
+		const (
+			authHost = "auth-filter.example.com"
+			// Base64 of user1:password1, the htpasswd entry in auth-filter.yaml.
+			validBasic = "Basic dXNlcjE6cGFzc3dvcmQx"
+		)
+		files := []string{"mcp-route/auth-filter.yaml"}
+
+		BeforeAll(func() {
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+		})
+
+		It("AC-15: When MCP requests are sent to /secure without and with valid credentials, /open and /broken, "+
+			"then they get 401, 200, 200 and 500, the route reports ResolvedRefs=False/InvalidFilter, "+
+			"and transport checks run before authentication", func() {
+			By("Given the MCPRoute auth-filter")
+
+			By("When an MCP request with valid credentials is sent to /secure, then mcp-a answers with 200")
+			expectServedBy(authHost, "/secure", "mcp-a", map[string]string{"Authorization": validBasic})
+
+			By("When an MCP request without credentials is sent to /secure, then the response is 401")
+			expectStatus(authHost, "/secure", http.StatusUnauthorized)
+
+			By("When an MCP request without credentials is sent to /open, then mcp-a answers with 200")
+			expectServedBy(authHost, "/open", "mcp-a", nil)
+
+			By("When an MCP request is sent to /broken, then the response is 500")
+			expectStatus(authHost, "/broken", http.StatusInternalServerError)
+
+			By("Then the route reports ResolvedRefs=False with reason InvalidFilter")
+			expectMCPRouteCondition(routeNsName("auth-filter"), "", gatewayv1.RouteConditionResolvedRefs,
+				metav1.ConditionFalse, "InvalidFilter")
+
+			By("When a GET without credentials is sent to /secure, then the response is 405, not 401")
+			resp := sendMCPRequest(http.MethodGet, authHost, "/secure", port, nil,
+				map[string]string{"MCP-Protocol-Version": mcpProtocolVersion})
+			Expect(resp.err).ToNot(HaveOccurred())
+			Expect(resp.status).To(Equal(http.StatusMethodNotAllowed), "body: %s", resp.body)
+
+			By("When a POST without credentials and without Mcp-Method is sent to /secure, then the response is 400, not 401")
+			resp = sendMCPRequest(http.MethodPost, authHost, "/secure", port, newJSONRPCBody("tools/list"),
+				map[string]string{"MCP-Protocol-Version": mcpProtocolVersion})
+			Expect(resp.err).ToNot(HaveOccurred())
+			Expect(resp.status).To(Equal(http.StatusBadRequest), "body: %s", resp.body)
+		})
+	})
+
 	// Kept last and apart from the checks above: the NGINX container logs depend on the log level
 	// of the NGINX agent, so a failure here must not hide the results of the other specs.
 	Context("Given a member with a credential Secret", func() {

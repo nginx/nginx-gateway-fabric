@@ -1377,12 +1377,32 @@ func updateLocationMCP(location http.Location, mcp *dataplane.MCPSettings) http.
 	cfg := &http.MCPConfig{ReadTimeout: mcpReadTimeout}
 	if mcp.CredentialFileID != "" {
 		cfg.CredentialVar = mcpCredentialVar(mcp.CredentialSecret)
+
+		// The credential is the only Authorization header the member receives.
+		if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil {
+			location.AuthJWT.AuthZConfig.ProxySetHeaders = dropAuthorizationHeaders(
+				location.AuthJWT.AuthZConfig.ProxySetHeaders,
+			)
+		}
+
+		if location.AuthOIDC != nil && location.AuthOIDC.AuthZConfig != nil {
+			location.AuthOIDC.AuthZConfig.ProxySetHeaders = dropAuthorizationHeaders(
+				location.AuthOIDC.AuthZConfig.ProxySetHeaders,
+			)
+		}
 	}
 
 	location.MCP = cfg
 	location.MCPProtocolVersion = mcpProtocolVersion
 
 	return location
+}
+
+// dropAuthorizationHeaders removes the headers named Authorization (case-insensitive).
+func dropAuthorizationHeaders(headers []http.Header) []http.Header {
+	return slices.DeleteFunc(headers, func(h http.Header) bool {
+		return strings.EqualFold(h.Name, extAuthAuthorizationHeader)
+	})
 }
 
 func createHealthCheckServer(upstreams []http.Upstream) http.Server {

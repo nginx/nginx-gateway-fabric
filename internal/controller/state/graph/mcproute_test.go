@@ -19,6 +19,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation/validationfakes"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
 )
 
 func createMCPTokenSecret(name string, data map[string][]byte) (resolver.ResourceKey, client.Object) {
@@ -96,7 +97,7 @@ func TestBuildMCPRoute(t *testing.T) {
 		g := NewWithT(t)
 
 		mcp := createMCPRoute(rule)
-		r := buildMCPRoute(createMCPValidator(), mcp, gateways, resolver.NewResourceResolver(nil), nil)
+		r := buildMCPRoute(createMCPValidator(), mcp, gateways, nil, nil, resolver.NewResourceResolver(nil), nil)
 
 		g.Expect(r).ToNot(BeNil())
 		g.Expect(r.RouteType).To(Equal(RouteTypeMCP))
@@ -118,6 +119,8 @@ func TestBuildMCPRoute(t *testing.T) {
 			createMCPValidator(),
 			createMCPRoute(rule),
 			map[types.NamespacedName]*Gateway{},
+			nil,
+			nil,
 			resolver.NewResourceResolver(nil),
 			nil,
 		)
@@ -132,7 +135,7 @@ func TestBuildMCPRoute(t *testing.T) {
 		mcp := createMCPRoute(rule)
 		mcp.Spec.Hostnames = []gatewayv1.Hostname{"*.*.example.com"}
 
-		r := buildMCPRoute(createMCPValidator(), mcp, gateways, resolver.NewResourceResolver(nil), nil)
+		r := buildMCPRoute(createMCPValidator(), mcp, gateways, nil, nil, resolver.NewResourceResolver(nil), nil)
 
 		g.Expect(r).ToNot(BeNil())
 		g.Expect(r.Valid).To(BeFalse())
@@ -280,26 +283,6 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedReasons: []string{string(conditions.RouteReasonInvalidSecret)},
 		},
 		{
-			name: "filters are not supported",
-			rules: []ngfAPI.MCPRouteRule{
-				{
-					Name: "rule",
-					Filters: []ngfAPI.MCPRouteFilter{
-						{
-							Type:         ngfAPI.MCPRouteFilterExtensionRef,
-							ExtensionRef: &gatewayv1.LocalObjectReference{Name: "filter"},
-						},
-					},
-					BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("svc")},
-				},
-			},
-			expectedValid:   true,
-			expectedMatches: defaultMatches,
-			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: "/"},
-			expectedReasons: []string{string(conditions.RouteReasonUnsupportedField)},
-		},
-		{
 			name: "only the first backendRef is used",
 			rules: []ngfAPI.MCPRouteRule{
 				{
@@ -411,7 +394,13 @@ func TestProcessMCPRouteRules(t *testing.T) {
 				validator = createMCPValidator()
 			}
 
-			rules, valid, conds := processMCPRouteRules(test.rules, "test", validator, resourceResolver)
+			rules, valid, conds := processMCPRouteRules(
+				test.rules,
+				types.NamespacedName{Namespace: "test", Name: "mcp"},
+				validator,
+				nil,
+				resourceResolver,
+			)
 
 			g.Expect(valid).To(Equal(test.expectedValid))
 			g.Expect(rules).To(HaveLen(1))
@@ -439,6 +428,157 @@ func TestProcessMCPRouteRules(t *testing.T) {
 				g.Expect(c.Message).ToNot(ContainSubstring("test-token"))
 				g.Expect(c.Message).ToNot(ContainSubstring("two words"))
 			}
+		})
+	}
+}
+
+func TestProcessMCPRouteRules_Filters(t *testing.T) {
+	t.Parallel()
+
+	routeNsName := types.NamespacedName{Namespace: "test", Name: "mcp"}
+	afKey := types.NamespacedName{Namespace: "test", Name: "af"}
+	snippetKey := types.NamespacedName{Namespace: "test", Name: "snippet"}
+
+	authFilter := func(valid bool) *AuthenticationFilter {
+		return &AuthenticationFilter{
+			Source: &ngfAPI.AuthenticationFilter{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "af"}},
+			Valid:  valid,
+		}
+	}
+	extRef := func(kind, name string) ngfAPI.MCPRouteFilter {
+		return ngfAPI.MCPRouteFilter{
+			Type: ngfAPI.MCPRouteFilterExtensionRef,
+			ExtensionRef: &gatewayv1.LocalObjectReference{
+				Group: ngfAPI.GroupName,
+				Kind:  gatewayv1.Kind(kind),
+				Name:  gatewayv1.ObjectName(name),
+			},
+		}
+	}
+	ruleWith := func(filters ...ngfAPI.MCPRouteFilter) ngfAPI.MCPRouteRule {
+		return ngfAPI.MCPRouteRule{
+			Name:        "rule",
+			Filters:     filters,
+			BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("svc")},
+		}
+	}
+
+	tests := []struct {
+		name                  string
+		rules                 []ngfAPI.MCPRouteRule
+		authenticationFilters map[types.NamespacedName]*AuthenticationFilter
+		snippetsFilters       map[types.NamespacedName]*SnippetsFilter
+		expectedReasons       []string
+		expectedValid         bool
+		expectedFiltersValid  bool
+		expectedReferenced    bool
+		expectedResolved      bool
+	}{
+		{
+			name:                  "valid AuthenticationFilter",
+			rules:                 []ngfAPI.MCPRouteRule{ruleWith(extRef(kinds.AuthenticationFilter, "af"))},
+			authenticationFilters: map[types.NamespacedName]*AuthenticationFilter{afKey: authFilter(true)},
+			expectedValid:         true,
+			expectedFiltersValid:  true,
+			expectedReferenced:    true,
+			expectedResolved:      true,
+		},
+		{
+			name: "valid SnippetsFilter",
+			rules: []ngfAPI.MCPRouteRule{
+				ruleWith(extRef(kinds.SnippetsFilter, "snippet")),
+			},
+			snippetsFilters: map[types.NamespacedName]*SnippetsFilter{
+				snippetKey: {Valid: true},
+			},
+			expectedValid:        true,
+			expectedFiltersValid: true,
+			expectedResolved:     true,
+		},
+		{
+			name:                  "missing filter keeps the route valid and reports InvalidFilter",
+			rules:                 []ngfAPI.MCPRouteRule{ruleWith(extRef(kinds.AuthenticationFilter, "missing"))},
+			authenticationFilters: map[types.NamespacedName]*AuthenticationFilter{afKey: authFilter(true)},
+			expectedValid:         true,
+			expectedFiltersValid:  false,
+			expectedReasons:       []string{string(conditions.RouteReasonInvalidFilter)},
+		},
+		{
+			name:                  "invalid filter keeps the route valid and reports InvalidFilter",
+			rules:                 []ngfAPI.MCPRouteRule{ruleWith(extRef(kinds.AuthenticationFilter, "af"))},
+			authenticationFilters: map[types.NamespacedName]*AuthenticationFilter{afKey: authFilter(false)},
+			expectedValid:         true,
+			expectedFiltersValid:  false,
+			expectedReferenced:    true,
+			expectedReasons:       []string{string(conditions.RouteReasonInvalidFilter)},
+		},
+		{
+			name: "malformed ExtensionRef invalidates the rule",
+			rules: []ngfAPI.MCPRouteRule{
+				ruleWith(ngfAPI.MCPRouteFilter{Type: ngfAPI.MCPRouteFilterExtensionRef}),
+			},
+			expectedValid:        false,
+			expectedFiltersValid: false,
+			expectedReasons:      []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
+		{
+			name: "unsupported kind invalidates the rule",
+			rules: []ngfAPI.MCPRouteRule{
+				ruleWith(extRef("Other", "af")),
+			},
+			expectedValid:        false,
+			expectedFiltersValid: false,
+			expectedReasons:      []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
+		{
+			name: "two AuthenticationFilters invalidate the rule",
+			rules: []ngfAPI.MCPRouteRule{
+				ruleWith(extRef(kinds.AuthenticationFilter, "af"), extRef(kinds.AuthenticationFilter, "af")),
+			},
+			authenticationFilters: map[types.NamespacedName]*AuthenticationFilter{afKey: authFilter(true)},
+			expectedValid:         false,
+			expectedFiltersValid:  false,
+			expectedReferenced:    true,
+			expectedResolved:      true,
+			expectedReasons:       []string{string(gatewayv1.RouteReasonUnsupportedValue)},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			resolvers := buildExtRefFilterResolvers("test", test.snippetsFilters, test.authenticationFilters)
+
+			rules, valid, conds := processMCPRouteRules(
+				test.rules,
+				routeNsName,
+				createMCPValidator(),
+				resolvers,
+				resolver.NewResourceResolver(nil),
+			)
+
+			g.Expect(valid).To(Equal(test.expectedValid))
+			g.Expect(rules).To(HaveLen(1))
+			g.Expect(rules[0].Filters.Valid).To(Equal(test.expectedFiltersValid))
+
+			if test.expectedResolved {
+				g.Expect(rules[0].Filters.Filters).ToNot(BeEmpty())
+				g.Expect(rules[0].Filters.Filters[0].ResolvedExtensionRef).ToNot(BeNil())
+				g.Expect(rules[0].Filters.Filters[0].RouteType).To(Equal(RouteTypeMCP))
+				g.Expect(rules[0].Filters.Filters[0].FilterType).To(Equal(FilterExtensionRef))
+			}
+
+			if af, ok := test.authenticationFilters[afKey]; ok {
+				g.Expect(af.Referenced).To(Equal(test.expectedReferenced))
+			}
+
+			reasons := make([]string, 0, len(conds))
+			for _, c := range conds {
+				reasons = append(reasons, c.Reason)
+			}
+			g.Expect(reasons).To(ConsistOf(test.expectedReasons))
 		})
 	}
 }

@@ -491,7 +491,15 @@ func buildRoutesForGateways(
 	}
 
 	for _, route := range mcpRoutes {
-		r := buildMCPRoute(validator, route, gateways, resourceResolver, listenerSets)
+		r := buildMCPRoute(
+			validator,
+			route,
+			gateways,
+			snippetsFilters,
+			authenticationFilters,
+			resourceResolver,
+			listenerSets,
+		)
 		if r == nil {
 			continue
 		}

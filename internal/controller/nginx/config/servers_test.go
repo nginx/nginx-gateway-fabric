@@ -10348,6 +10348,17 @@ func locationBlock(rendered, path string) string {
 	return rest
 }
 
+// serverBlock returns the rendered text of the server block with the given server_name, up to the next
+// top-level server block (or end of config). It lets assertions target a single server's directives.
+func serverBlock(rendered, serverName string) string {
+	for _, block := range strings.Split(rendered, "\nserver {") {
+		if strings.Contains(block, "server_name "+serverName+";") {
+			return block
+		}
+	}
+	return ""
+}
+
 // renderServers returns the rendered HTTP servers and the match variables of the configuration.
 func renderServers(conf dataplane.Configuration) (rendered, matches string) {
 	gen := GeneratorImpl{}
@@ -10547,6 +10558,178 @@ func TestExecuteServers_RouteTypesOnSamePath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecuteServers_MCPAuthenticationFilter(t *testing.T) {
+	t.Parallel()
+
+	credentialSecret := types.NamespacedName{Namespace: "test", Name: "token"}
+	credentialHeader := "proxy_set_header Authorization $" + mcpCredentialVar(credentialSecret) + ";"
+	group := dataplane.BackendGroup{
+		Source:   types.NamespacedName{Namespace: "test", Name: "mcp"},
+		Backends: []dataplane.Backend{{UpstreamName: "test_backend_80", Valid: true, Weight: 1}},
+	}
+	basic := &dataplane.AuthenticationFilter{
+		Basic: &dataplane.AuthBasic{SecretNamespace: "test", SecretName: "basic", Realm: "Restricted MCP"},
+	}
+	basicDirectives := []string{
+		`auth_basic "Restricted MCP";`,
+		"auth_basic_user_file " + generateAuthFileName(dataplane.GenerateAuthBasicFileID("test", "basic")) + ";",
+	}
+	claimHeaders := []dataplane.HTTPHeader{
+		{Name: "authorization", Value: "$jwt_claim_token"},
+		{Name: "X-User", Value: "$jwt_claim_sub"},
+		{Name: "Authorization", Value: "$jwt_claim_other"},
+	}
+
+	render := func(matchRules ...dataplane.MatchRule) (string, string) {
+		return renderServers(dataplane.Configuration{
+			HTTPServers: []dataplane.VirtualServer{{
+				Hostname: "mcp.example.com",
+				Port:     8080,
+				PathRules: []dataplane.PathRule{{
+					Path:       "/mcp",
+					PathType:   dataplane.PathTypeExact,
+					MatchRules: matchRules,
+				}},
+			}},
+		})
+	}
+
+	t.Run("Basic directives in the plain MCP location", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		rendered, _ := render(dataplane.MatchRule{
+			MCP:          &dataplane.MCPSettings{},
+			BackendGroup: group,
+			Filters:      dataplane.HTTPFilters{AuthenticationFilter: basic},
+		})
+
+		loc := locationBlock(rendered, "= /mcp")
+		for _, d := range basicDirectives {
+			g.Expect(loc).To(ContainSubstring(d))
+		}
+		g.Expect(loc).To(ContainSubstring("return 405;"))
+		// The transport checks come before the authentication directives.
+		g.Expect(strings.Index(loc, "return 405;")).To(BeNumerically("<", strings.Index(loc, "auth_basic ")))
+		g.Expect(strings.Index(loc, "return 400;")).To(BeNumerically("<", strings.Index(loc, "auth_basic ")))
+	})
+
+	t.Run("Basic directives only in the selected internal MCP location", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		headerMatch := dataplane.Match{Headers: []dataplane.HTTPHeaderMatch{
+			{Name: "X-Tenant", Value: "a", Type: dataplane.MatchTypeExact},
+		}}
+		rendered, _ := render(
+			dataplane.MatchRule{
+				Match:        headerMatch,
+				MCP:          &dataplane.MCPSettings{},
+				BackendGroup: group,
+				Filters:      dataplane.HTTPFilters{AuthenticationFilter: basic},
+			},
+			dataplane.MatchRule{MCP: &dataplane.MCPSettings{}, BackendGroup: group},
+		)
+
+		g.Expect(locationBlock(rendered, "/_ngf-internal-rule0-route0")).To(ContainSubstring("auth_basic "))
+		g.Expect(locationBlock(rendered, "/_ngf-internal-rule0-route1")).ToNot(ContainSubstring("auth_basic"))
+		g.Expect(locationBlock(rendered, "= /mcp")).ToNot(ContainSubstring("auth_basic"))
+	})
+
+	t.Run("credential and claim headers send exactly one Authorization", func(t *testing.T) {
+		t.Parallel()
+
+		jwt := &dataplane.AuthenticationFilter{JWT: &dataplane.AuthJWT{
+			SecretNamespace: "test", SecretName: "jwt", Realm: "r",
+			AuthRequireVariable: "$jwt_status", AuthZProxySetHeaders: claimHeaders,
+		}}
+		oidc := &dataplane.AuthenticationFilter{OIDC: &dataplane.AuthOIDC{
+			Provider:             &dataplane.OIDCProvider{Name: "oidc"},
+			AuthRequireVariable:  "$oidc_status",
+			AuthZProxySetHeaders: claimHeaders,
+		}}
+
+		for name, filter := range map[string]*dataplane.AuthenticationFilter{"JWT": jwt, "OIDC": oidc} {
+			for _, withCredential := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s credential=%t", name, withCredential), func(t *testing.T) {
+					t.Parallel()
+					g := NewWithT(t)
+
+					mcp := &dataplane.MCPSettings{}
+					if withCredential {
+						mcp.CredentialFileID = dataplane.GenerateMCPCredentialFileID("test", "token")
+						mcp.CredentialSecret = credentialSecret
+					}
+
+					rendered, _ := render(dataplane.MatchRule{
+						MCP:          mcp,
+						BackendGroup: group,
+						Filters:      dataplane.HTTPFilters{AuthenticationFilter: filter},
+					})
+					loc := locationBlock(rendered, "= /mcp")
+
+					g.Expect(loc).To(ContainSubstring("proxy_set_header X-User $jwt_claim_sub;"))
+
+					if withCredential {
+						g.Expect(loc).ToNot(ContainSubstring("$jwt_claim_token"))
+						g.Expect(loc).ToNot(ContainSubstring("$jwt_claim_other"))
+						g.Expect(loc).To(ContainSubstring(credentialHeader))
+						// The credential is the only Authorization header the location sets.
+						g.Expect(strings.Count(strings.ToLower(loc), "authorization")).To(Equal(1))
+					} else {
+						// Without a credential the claim headers are left untouched.
+						g.Expect(loc).To(ContainSubstring("proxy_set_header authorization $jwt_claim_token;"))
+					}
+				})
+			}
+		}
+	})
+}
+
+func TestExecuteServers_MCPSnippetsFilter(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	credentialSecret := types.NamespacedName{Namespace: "test", Name: "token"}
+	rendered, _ := renderServers(dataplane.Configuration{
+		HTTPServers: []dataplane.VirtualServer{{
+			Hostname: "mcp.example.com",
+			Port:     8080,
+			PathRules: []dataplane.PathRule{{
+				Path:     "/mcp",
+				PathType: dataplane.PathTypeExact,
+				MatchRules: []dataplane.MatchRule{{
+					MCP: &dataplane.MCPSettings{
+						CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
+						CredentialSecret: credentialSecret,
+					},
+					BackendGroup: dataplane.BackendGroup{
+						Source:   types.NamespacedName{Namespace: "test", Name: "mcp"},
+						Backends: []dataplane.Backend{{UpstreamName: "test_backend_80", Valid: true, Weight: 1}},
+					},
+					Filters: dataplane.HTTPFilters{
+						SnippetsFilters: []dataplane.SnippetsFilter{{
+							LocationSnippet: &dataplane.Snippet{Name: "location-snippet", Contents: "location snippet contents"},
+							ServerSnippet:   &dataplane.Snippet{Name: "server-snippet", Contents: "server snippet contents"},
+						}},
+					},
+				}},
+			}},
+		}},
+	})
+
+	loc := locationBlock(rendered, "= /mcp")
+	g.Expect(loc).To(ContainSubstring("include " + includesFolder + "/location-snippet.conf;"))
+	g.Expect(loc).To(ContainSubstring("proxy_set_header Authorization $" + mcpCredentialVar(credentialSecret) + ";"))
+	g.Expect(loc).To(ContainSubstring("return 405;"))
+	// The server snippet belongs to the server block, not to the location.
+	server := serverBlock(rendered, "mcp.example.com")
+	g.Expect(server).ToNot(BeEmpty())
+	g.Expect(server).To(ContainSubstring("listen 8080;"))
+	g.Expect(server).To(ContainSubstring("include " + includesFolder + "/server-snippet.conf;"))
+	g.Expect(loc).ToNot(ContainSubstring("server-snippet.conf"))
 }
 
 func TestRuleHasGRPC(t *testing.T) {

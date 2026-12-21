@@ -3339,7 +3339,7 @@ func TestUpsertRoute_InferenceBackendIsPerMatchRule(t *testing.T) {
 		newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef),
 	)
 
-	pathRules := pathRulesForHost(hpr, "foo.example.com")
+	pathRules := pathRulesForHost(hpr)
 	g.Expect(pathRules).To(HaveLen(1))
 	g.Expect(pathRules[0].MatchRules).To(HaveLen(2))
 	for _, mr := range pathRules[0].MatchRules {
@@ -14906,10 +14906,10 @@ func upsertTestRoutes(
 	return hpr
 }
 
-// pathRulesForHost builds the servers and returns the path rules of the server for hostname.
-func pathRulesForHost(hpr *hostPathRules, hostname string) []PathRule {
+// pathRulesForHost builds the servers and returns the path rules of the "foo.example.com" server.
+func pathRulesForHost(hpr *hostPathRules) []PathRule {
 	for _, s := range hpr.buildServers() {
-		if s.Hostname == hostname {
+		if s.Hostname == "foo.example.com" {
 			return s.PathRules
 		}
 	}
@@ -14983,6 +14983,133 @@ func TestUpsertRoute_MCPRouteBackends(t *testing.T) {
 		VerifyTLS:        &VerifyTLS{RootCAPath: AlpineSSLRootCAPath, Hostname: "mcp.example.com"},
 		ExternalHostname: "external.example.com",
 	}}))
+}
+
+// An MCPRoute rule carries its AuthenticationFilter like an HTTPRoute rule, and a rule with an invalid
+// filter is programmed as an invalid filter while keeping the MCP settings.
+func TestUpsertRoute_MCPRouteFilters(t *testing.T) {
+	t.Parallel()
+
+	secretNsName := types.NamespacedName{Namespace: "test", Name: "basic"}
+	referencedSecrets := map[types.NamespacedName]*secrets.Secret{
+		secretNsName: {Source: &apiv1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "basic"},
+			Data:       map[string][]byte{secrets.AuthKey: []byte("user:hash")},
+		}},
+	}
+	af := &graph.AuthenticationFilter{
+		Valid: true,
+		Source: &ngfAPIv1alpha1.AuthenticationFilter{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "af"},
+			Spec: ngfAPIv1alpha1.AuthenticationFilterSpec{
+				Type: ngfAPIv1alpha1.AuthTypeBasic,
+				Basic: &ngfAPIv1alpha1.BasicAuth{
+					SecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: "basic"},
+					Realm:     "Restricted MCP",
+				},
+			},
+		},
+	}
+
+	sfNsName := types.NamespacedName{Namespace: "test", Name: "sf"}
+	sf := &graph.SnippetsFilter{
+		Source: &ngfAPIv1alpha1.SnippetsFilter{
+			ObjectMeta: metav1.ObjectMeta{Namespace: sfNsName.Namespace, Name: sfNsName.Name},
+		},
+		Valid:      true,
+		Referenced: true,
+		Snippets: map[ngfAPIv1alpha1.NginxContext]string{
+			ngfAPIv1alpha1.NginxContextHTTPServerLocation: "location snippet",
+			ngfAPIv1alpha1.NginxContextHTTPServer:         "server snippet",
+		},
+	}
+
+	tests := []struct {
+		expAuth     *AuthenticationFilter
+		name        string
+		expSnippets []SnippetsFilter
+		filters     graph.RouteRuleFilters
+		expInvalid  bool
+	}{
+		{
+			name: "valid AuthenticationFilter",
+			filters: graph.RouteRuleFilters{Valid: true, Filters: []graph.Filter{{
+				RouteType:            graph.RouteTypeMCP,
+				FilterType:           graph.FilterExtensionRef,
+				ResolvedExtensionRef: &graph.ExtensionRefFilter{AuthenticationFilter: af, Valid: true},
+			}}},
+			expAuth: &AuthenticationFilter{Basic: &AuthBasic{
+				SecretName:      "basic",
+				SecretNamespace: "test",
+				Data:            []byte("user:hash"),
+				Realm:           "Restricted MCP",
+			}},
+		},
+		{
+			name: "valid SnippetsFilter",
+			filters: graph.RouteRuleFilters{Valid: true, Filters: []graph.Filter{{
+				RouteType:            graph.RouteTypeMCP,
+				FilterType:           graph.FilterExtensionRef,
+				ResolvedExtensionRef: &graph.ExtensionRefFilter{SnippetsFilter: sf, Valid: true},
+			}}},
+			expSnippets: []SnippetsFilter{{
+				LocationSnippet: &Snippet{
+					Name:     createSnippetName(ngfAPIv1alpha1.NginxContextHTTPServerLocation, sfNsName),
+					Contents: "location snippet",
+				},
+				ServerSnippet: &Snippet{
+					Name:     createSnippetName(ngfAPIv1alpha1.NginxContextHTTPServer, sfNsName),
+					Contents: "server snippet",
+				},
+			}},
+		},
+		{
+			name:       "invalid filter",
+			filters:    graph.RouteRuleFilters{Valid: false},
+			expInvalid: true,
+		},
+		{
+			name:    "no filter",
+			filters: graph.RouteRuleFilters{Valid: true},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			route := newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef)
+			route.Spec.Rules[0].Filters = test.filters
+
+			listener := &graph.Listener{
+				Name:        "listener-80-1",
+				GatewayName: gatewayNsName,
+				Source:      listener80,
+				Valid:       true,
+			}
+			gateway := &graph.Gateway{
+				Source: &v1.Gateway{
+					ObjectMeta: metav1.ObjectMeta{Namespace: gatewayNsName.Namespace, Name: gatewayNsName.Name},
+				},
+				Listeners: []*graph.Listener{listener},
+			}
+
+			hpr := newHostPathRules()
+			hpr.upsertRoute(route, listener, gateway, nil, referencedSecrets, nil)
+
+			pathRules := pathRulesForHost(hpr)
+			g.Expect(pathRules).To(HaveLen(1))
+			g.Expect(pathRules[0].MatchRules).To(HaveLen(1))
+
+			mr := pathRules[0].MatchRules[0]
+			g.Expect(mr.MCP).ToNot(BeNil())
+			g.Expect(mr.Filters.AuthenticationFilter).To(Equal(test.expAuth))
+			g.Expect(mr.Filters.SnippetsFilters).To(Equal(test.expSnippets))
+			g.Expect(mr.Filters.InvalidFilter != nil).To(Equal(test.expInvalid))
+			g.Expect(mr.Filters.RequestURLRewrite).ToNot(BeNil())
+		})
+	}
 }
 
 func TestBuildBackendGroups_SameNamedRoutesOfDifferentKinds(t *testing.T) {
@@ -15108,7 +15235,7 @@ func TestBuildServers_MCPRouteOnSharedPath(t *testing.T) {
 
 			// Building twice must not add the match twice.
 			for range 2 {
-				pathRules := pathRulesForHost(hpr, "foo.example.com")
+				pathRules := pathRulesForHost(hpr)
 				g.Expect(pathRules).To(HaveLen(1))
 
 				matchRules := pathRules[0].MatchRules
@@ -15148,7 +15275,7 @@ func TestBuildServers_MCPExactPathWithCoveringRoutes(t *testing.T) {
 		coveringRoute("same", v1.PathMatchPathPrefix, "/mcp"),
 		coveringRoute("regex", v1.PathMatchRegularExpression, "/mcp$"),
 		newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef),
-	), "foo.example.com")
+	))
 
 	g.Expect(pathRules).To(HaveLen(4))
 	for _, pr := range pathRules {
