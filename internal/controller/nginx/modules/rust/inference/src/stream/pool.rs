@@ -29,7 +29,8 @@ use crate::config::types::{LocationConfig, SslContext};
 use crate::error::ModuleError;
 use crate::net::peer_conn::{PeerConnection, SocketHandle};
 
-/// Connections per EPP. A second one opens once the first carries a stream.
+/// Connections per EPP while one still has a free stream slot. A second one
+/// opens once the first carries a stream.
 const MAX_CONNS: usize = 2;
 
 /// Dials are shared by locations with different timeouts; each request still
@@ -37,7 +38,10 @@ const MAX_CONNS: usize = 2;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Sockets per EPP, including dials and retired connections still finishing
-/// streams. Dialing and age rotation wait for room.
+/// streams. Dialing and age rotation wait for room. When every connection is at
+/// the EPP's stream limit, more open up to this, so a worker runs at most
+/// `MAX_LIVE` × that limit requests at once; each Notify report holds its stream
+/// until the upstream response ends.
 const MAX_LIVE: usize = 4;
 
 /// Connections are replaced after this, so new or failed-over EPP pods get traffic.
@@ -415,16 +419,14 @@ fn pick(pool: &Pool, may_dial: bool) -> Pick {
         }
     }
     let (ready, connecting) = (ready.cloned(), connecting.cloned());
-    let (empty, can_grow) = (
-        entries.is_empty(),
-        may_dial && connecting.is_none() && entries.len() < MAX_CONNS,
-    );
+    let (empty, below_conns) = (entries.is_empty(), entries.len() < MAX_CONNS);
     drop(entries);
     // Counted only when another socket is an option.
-    let can_dial = || can_grow && pool.sockets() < MAX_LIVE;
+    let can_dial = || may_dial && connecting.is_none() && pool.sockets() < MAX_LIVE;
     match ready {
         Some(conn) => {
-            let grow = (conn.in_flight.get() > 0 && can_dial()).then(|| push_dial(pool));
+            let grow =
+                (conn.in_flight.get() > 0 && below_conns && can_dial()).then(|| push_dial(pool));
             Pick::Use(conn, grow)
         }
         None if can_dial() => Pick::Connect(push_dial(pool)),
@@ -850,6 +852,7 @@ mod tests {
         assert!(matches!(pick(&pool, true), Pick::Use(_, Some(_))));
         assert!(matches!(pick(&pool, true), Pick::Use(_, None)));
 
+        // Past MAX_CONNS, a connection with a free slot doesn't grow the pool.
         let Pick::Use(conn, None) = pick(&pool_of(vec![ready(3), ready(1), ready(2)]), true) else {
             panic!("expected the least loaded connection");
         };
@@ -933,11 +936,14 @@ mod tests {
         assert!(matches!(pick(&pool, true), Pick::Connect(_)));
         // The rest of the burst waits for that dial rather than queueing on the first.
         assert!(matches!(pick(&pool, true), Pick::Wait(Some(_))));
-        // Both full, or no room for another socket: wait for a slot.
+        // Long Notify reports fill both connections: dial past MAX_CONNS.
         assert!(matches!(
             pick(&pool_of(vec![limited(2), limited(2)]), true),
-            Pick::Wait(None)
+            Pick::Connect(_)
         ));
+        // No room for another socket: wait for a slot.
+        let all = pool_of((0..MAX_LIVE).map(|_| limited(2)).collect());
+        assert!(matches!(pick(&all, true), Pick::Wait(None)));
         let full = pool_of(vec![limited(2)]);
         draining(&full, MAX_LIVE - 1);
         assert!(matches!(pick(&full, true), Pick::Wait(None)));
