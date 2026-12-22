@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -47,6 +48,8 @@ func buildMCPRoute(
 	validator validation.HTTPFieldsValidator,
 	mcp *ngfAPI.MCPRoute,
 	gws map[types.NamespacedName]*Gateway,
+	snippetsFilters map[types.NamespacedName]*SnippetsFilter,
+	authenticationFilters map[types.NamespacedName]*AuthenticationFilter,
 	resourceResolver resolver.Resolver,
 	listenerSets map[types.NamespacedName]*ListenerSet,
 ) *L7Route {
@@ -55,7 +58,15 @@ func buildMCPRoute(
 		return r
 	}
 
-	rules, valid, conds := processMCPRouteRules(mcp.Spec.Rules, mcp.Namespace, validator, resourceResolver)
+	extRefFilterResolvers := buildExtRefFilterResolvers(mcp.Namespace, snippetsFilters, authenticationFilters)
+
+	rules, valid, conds := processMCPRouteRules(
+		mcp.Spec.Rules,
+		types.NamespacedName{Namespace: mcp.Namespace, Name: mcp.Name},
+		validator,
+		extRefFilterResolvers,
+		resourceResolver,
+	)
 
 	r.Spec.Rules = rules
 	r.Valid = valid
@@ -66,8 +77,9 @@ func buildMCPRoute(
 
 func processMCPRouteRules(
 	specRules []ngfAPI.MCPRouteRule,
-	routeNamespace string,
+	routeNsName types.NamespacedName,
 	validator validation.HTTPFieldsValidator,
+	extRefFilterResolvers map[string]resolveExtRefFilter,
 	resourceResolver resolver.Resolver,
 ) (rules []RouteRule, valid bool, conds []conditions.Condition) {
 	rules = make([]RouteRule, len(specRules))
@@ -79,7 +91,14 @@ func processMCPRouteRules(
 	)
 
 	for ruleIdx, specRule := range specRules {
-		rr, errors, ruleConds := processMCPRouteRule(specRule, ruleIdx, routeNamespace, validator, resourceResolver)
+		rr, errors, ruleConds := processMCPRouteRule(
+			specRule,
+			ruleIdx,
+			routeNsName,
+			validator,
+			extRefFilterResolvers,
+			resourceResolver,
+		)
 
 		if rr.ValidMatches && rr.Filters.Valid {
 			atLeastOneValid = true
@@ -93,6 +112,12 @@ func processMCPRouteRules(
 
 	conds, valid = routeConditionsForRuleErrors(allRulesErrors, atLeastOneValid)
 
+	// resolve errors do not invalidate routes
+	if len(allRulesErrors.resolve) > 0 {
+		msg := helpers.CapitalizeString(allRulesErrors.resolve.ToAggregate().Error())
+		conds = append(conds, conditions.NewRouteResolvedRefsInvalidFilter(msg))
+	}
+
 	// credential errors do not invalidate routes
 	conds = append(conds, credentialConds...)
 
@@ -102,22 +127,15 @@ func processMCPRouteRules(
 func processMCPRouteRule(
 	specRule ngfAPI.MCPRouteRule,
 	ruleIdx int,
-	routeNamespace string,
+	routeNsName types.NamespacedName,
 	validator validation.HTTPFieldsValidator,
+	extRefFilterResolvers map[string]resolveExtRefFilter,
 	resourceResolver resolver.Resolver,
 ) (RouteRule, routeRuleErrors, []conditions.Condition) {
 	rulePath := field.NewPath("spec").Child("rules").Index(ruleIdx)
 	validMatches := true
 
 	var errors routeRuleErrors
-
-	// Filters are not supported yet.
-	if len(specRule.Filters) > 0 {
-		errors.warn = append(errors.warn, field.Forbidden(
-			rulePath.Child("filters"),
-			"filters are not supported",
-		))
-	}
 
 	for j, match := range specRule.Matches {
 		matchErrs := validateMCPMatch(validator, match, rulePath.Child("matches").Index(j))
@@ -127,11 +145,20 @@ func processMCPRouteRule(
 		}
 	}
 
+	routeFilters, filterErrors := processRouteRuleFilters(
+		convertMCPRouteFilters(specRule.Filters),
+		rulePath.Child("filters"),
+		validator,
+		extRefFilterResolvers,
+		routeRuleID{ruleIdx: ruleIdx, routeNsName: routeNsName},
+	)
+	errors = errors.append(filterErrors)
+
 	settings := &MCPRuleSettings{Path: defaultMCPPath}
 	rule := RouteRule{
 		ValidMatches: validMatches,
 		Matches:      convertMCPMatches(specRule.Matches),
-		Filters:      RouteRuleFilters{Valid: true},
+		Filters:      routeFilters,
 		MCP:          settings,
 	}
 
@@ -174,7 +201,7 @@ func processMCPRouteRule(
 
 	var conds []conditions.Condition
 	if member.Credentials != nil {
-		secretNsName := types.NamespacedName{Namespace: routeNamespace, Name: member.Credentials.SecretRef.Name}
+		secretNsName := types.NamespacedName{Namespace: routeNsName.Namespace, Name: member.Credentials.SecretRef.Name}
 		settings.CredentialSecret = &secretNsName
 
 		token, cond := resolveMCPCredential(
@@ -186,9 +213,64 @@ func processMCPRouteRule(
 			conds = append(conds, *cond)
 		}
 		settings.Token = token
+
+		// An invalid filter makes the rule return 500, so its Authorization mapping is not worth a warning.
+		if token != "" && rule.Filters.Valid {
+			errors.warn = append(errors.warn, authorizationHeaderWarnings(rule.Filters.Filters, rulePath.Child("filters"))...)
+		}
 	}
 
 	return rule, errors, conds
+}
+
+// authorizationHeaderWarnings warns for each JWT/OIDC filter that maps a claim to Authorization; the data plane
+// drops it for a member with a credential, which is the only Authorization header the member gets.
+func authorizationHeaderWarnings(filters []Filter, path *field.Path) field.ErrorList {
+	var warns field.ErrorList
+
+	for i, f := range filters {
+		if f.ResolvedExtensionRef == nil || f.ResolvedExtensionRef.AuthenticationFilter == nil {
+			continue
+		}
+
+		spec := f.ResolvedExtensionRef.AuthenticationFilter.Source.Spec
+
+		var authz *ngfAPI.Authorization
+
+		switch {
+		case spec.JWT != nil:
+			authz = spec.JWT.Authorization
+		case spec.OIDC != nil:
+			authz = spec.OIDC.Authorization
+		}
+
+		if authz == nil || !mapsAuthorizationHeader(authz) {
+			continue
+		}
+
+		warns = append(warns, field.Forbidden(
+			path.Index(i),
+			fmt.Sprintf(
+				"AuthenticationFilter %q sets the Authorization header, which is not sent to a member with a credential; "+
+					"the member's credential is sent instead",
+				f.ExtensionRef.Name,
+			),
+		))
+	}
+
+	return warns
+}
+
+func mapsAuthorizationHeader(authz *ngfAPI.Authorization) bool {
+	for _, rule := range authz.Rules {
+		for _, claim := range rule.Claims {
+			if claim.ProxySetHeader != nil && strings.EqualFold(*claim.ProxySetHeader, "Authorization") {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // resolveMCPCredential returns the Bearer token held in the credential Secret of a member, or a condition if the
@@ -231,6 +313,21 @@ func resolveMCPCredential(
 	}
 
 	return token, nil
+}
+
+// convertMCPRouteFilters converts the filters of an MCPRoute rule to the shared Filter. Only ExtensionRef exists.
+func convertMCPRouteFilters(filters []ngfAPI.MCPRouteFilter) []Filter {
+	routeFilters := make([]Filter, 0, len(filters))
+
+	for _, filter := range filters {
+		routeFilters = append(routeFilters, Filter{
+			RouteType:    RouteTypeMCP,
+			FilterType:   FilterType(filter.Type),
+			ExtensionRef: filter.ExtensionRef,
+		})
+	}
+
+	return routeFilters
 }
 
 func validateMCPMatch(

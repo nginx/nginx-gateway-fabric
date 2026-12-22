@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
@@ -1655,4 +1656,90 @@ func TestBuildAPIKeyMaps(t *testing.T) {
 			g.Expect(result).To(Equal(test.expected))
 		})
 	}
+}
+
+func TestBuildMCPCredentialMaps(t *testing.T) {
+	t.Parallel()
+
+	rule := func(ns, name string) dataplane.MatchRule {
+		return dataplane.MatchRule{MCP: &dataplane.MCPSettings{
+			CredentialFileID: dataplane.GenerateMCPCredentialFileID(ns, name),
+			CredentialSecret: types.NamespacedName{Namespace: ns, Name: name},
+		}}
+	}
+
+	g := NewWithT(t)
+
+	// No credential: nothing to map.
+	g.Expect(buildMCPCredentialMaps([]dataplane.VirtualServer{{
+		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{
+			{}, {MCP: &dataplane.MCPSettings{}},
+		}}},
+	}})).To(BeEmpty())
+
+	// A match with an invalid filter returns 500 and never sets $mcp_member, so a map keyed on it would
+	// reference an undeclared variable and NGINX would reject the whole configuration.
+	invalid := rule("ns", "mcp-cred")
+	invalid.Filters.InvalidFilter = &dataplane.InvalidHTTPFilter{}
+	g.Expect(buildMCPCredentialMaps([]dataplane.VirtualServer{{
+		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{invalid}}},
+	}})).To(BeEmpty())
+
+	maps := buildMCPCredentialMaps([]dataplane.VirtualServer{
+		{PathRules: []dataplane.PathRule{
+			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp-cred"), rule("ns", "mcp-cred")}},
+		}},
+		{PathRules: []dataplane.PathRule{
+			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp_cred"), rule("ns", "mcp.cred")}},
+		}},
+		{PathRules: []dataplane.PathRule{
+			{MatchRules: []dataplane.MatchRule{rule("a-b", "hc"), rule("a", "hb-c")}},
+		}},
+	})
+
+	// A Secret used by several members gets one map. Names differing only by "-", "_" or "." (which a naive "_"
+	// replacement would merge) and namespace/name splits like a-b/hc vs a/hb-c each get their own map.
+	g.Expect(maps).To(Equal([]shared.Map{
+		{
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_ns__mcp_hcred",
+			Include:    "/etc/nginx/secrets/mcp_credential_ns_mcp-cred",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+		},
+		{
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_ns__mcp_ucred",
+			Include:    "/etc/nginx/secrets/mcp_credential_ns_mcp_cred",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+		},
+		{
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_ns__mcp_dcred",
+			Include:    "/etc/nginx/secrets/mcp_credential_ns_mcp.cred",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+		},
+		{
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_a_hb__hc",
+			Include:    "/etc/nginx/secrets/mcp_credential_a-b_hc",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+		},
+		{
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_a__hb_hc",
+			Include:    "/etc/nginx/secrets/mcp_credential_a_hb-c",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+		},
+	}))
+
+	// The generated configuration only references the file from a map block keyed on $mcp_member (empty by default,
+	// so other locations never see the token), and never holds the token.
+	results := executeMaps(dataplane.Configuration{HTTPServers: []dataplane.VirtualServer{{
+		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{rule("ns", "mcp-cred")}}},
+	}}})
+	g.Expect(results).To(HaveLen(1))
+	g.Expect(string(results[0].data)).To(MatchRegexp(
+		`map \$mcp_member \$mcp_cred_ns__mcp_hcred \{\s+default "";\s+` +
+			`include /etc/nginx/secrets/mcp_credential_ns_mcp-cred;\s+\}`,
+	))
 }

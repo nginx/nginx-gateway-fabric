@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mcp-basic-auth
+type: Opaque
+data:
+  # Base64 of "htpasswd -bn user1 password1"
+  auth: dXNlcjE6JGFwcjEkWEFKeU5yekgkY0Rjdy9YMVBCZTFmTjltQVBweXpxMA==
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: AuthenticationFilter
+metadata:
+  name: mcp-basic-auth
+spec:
+  type: Basic
+  basic:
+    secretRef:
+      name: mcp-basic-auth
+    realm: "Restricted MCP"
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: auth-filter
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - auth-filter.example.com
+  rules:
+  - name: secure
+    matches:
+    - path:
+        type: Exact
+        value: /secure
+    filters:
+    - type: ExtensionRef
+      extensionRef:
+        group: gateway.nginx.org
+        kind: AuthenticationFilter
+        name: mcp-basic-auth
+    backendRefs:
+    - name: mcp-a
+      port: 80
+  - name: open
+    matches:
+    - path:
+        type: Exact
+        value: /open
+    backendRefs:
+    - name: mcp-a
+      port: 80
+  - name: broken
+    matches:
+    - path:
+        type: Exact
+        value: /broken
+    filters:
+    - type: ExtensionRef
+      extensionRef:
+        group: gateway.nginx.org
+        kind: AuthenticationFilter
+        name: does-not-exist
+    backendRefs:
+    - name: mcp-a
+      port: 80

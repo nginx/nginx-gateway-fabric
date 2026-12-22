@@ -1376,13 +1376,49 @@ func updateLocationMCP(location http.Location, mcp *dataplane.MCPSettings) http.
 
 	cfg := &http.MCPConfig{ReadTimeout: mcpReadTimeout}
 	if mcp.CredentialFileID != "" {
-		cfg.CredentialFile = generateAuthFileName(mcp.CredentialFileID)
+		cfg.CredentialVar = mcpCredentialVar(mcp.CredentialSecret)
+		cfg.CredentialKey = dataplane.GenerateMCPCredentialKey(mcp.CredentialSecret.Namespace, mcp.CredentialSecret.Name)
+
+		// The credential is the only Authorization header the member receives.
+		if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil {
+			location.AuthJWT.AuthZConfig.ProxySetHeaders = dropAuthorizationHeaders(
+				location.AuthJWT.AuthZConfig.ProxySetHeaders,
+			)
+		}
+
+		if location.AuthOIDC != nil && location.AuthOIDC.AuthZConfig != nil {
+			location.AuthOIDC.AuthZConfig.ProxySetHeaders = dropAuthorizationHeaders(
+				location.AuthOIDC.AuthZConfig.ProxySetHeaders,
+			)
+		}
+	} else {
+		cfg.ClearAuthorization = !claimSetsAuthorization(location)
 	}
 
 	location.MCP = cfg
 	location.MCPProtocolVersion = mcpProtocolVersion
 
 	return location
+}
+
+// claimSetsAuthorization returns true if a JWT or OIDC claim header on the location is named Authorization.
+func claimSetsAuthorization(location http.Location) bool {
+	isAuthorization := func(h http.Header) bool { return strings.EqualFold(h.Name, extAuthAuthorizationHeader) }
+
+	if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil &&
+		slices.ContainsFunc(location.AuthJWT.AuthZConfig.ProxySetHeaders, isAuthorization) {
+		return true
+	}
+
+	return location.AuthOIDC != nil && location.AuthOIDC.AuthZConfig != nil &&
+		slices.ContainsFunc(location.AuthOIDC.AuthZConfig.ProxySetHeaders, isAuthorization)
+}
+
+// dropAuthorizationHeaders removes the headers named Authorization (case-insensitive).
+func dropAuthorizationHeaders(headers []http.Header) []http.Header {
+	return slices.DeleteFunc(headers, func(h http.Header) bool {
+		return strings.EqualFold(h.Name, extAuthAuthorizationHeader)
+	})
 }
 
 func createHealthCheckServer(upstreams []http.Upstream) http.Server {

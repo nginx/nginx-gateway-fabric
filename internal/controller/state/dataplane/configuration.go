@@ -2605,6 +2605,12 @@ func GenerateMCPCredentialFileID(namespace, name string) AuthFileID {
 	return AuthFileID(fmt.Sprintf("%s%s_%s", mcpCredentialIDPrefix, namespace, name))
 }
 
+// GenerateMCPCredentialKey returns the key of an MCPRoute member credential Secret in its credential map.
+// Kubernetes names cannot contain "/", so distinct Secrets never share a key.
+func GenerateMCPCredentialKey(namespace, name string) string {
+	return namespace + "/" + name
+}
+
 // convertGraphMCP converts the MCP settings of a graph rule into the MCP settings of a MatchRule.
 // The credential is only referenced when it is usable, because that is the only case in which its file exists.
 func convertGraphMCP(mcp *graph.MCPRuleSettings) *MCPSettings {
@@ -2615,15 +2621,14 @@ func convertGraphMCP(mcp *graph.MCPRuleSettings) *MCPSettings {
 	settings := &MCPSettings{}
 	if mcp.Token != "" {
 		settings.CredentialFileID = GenerateMCPCredentialFileID(mcp.CredentialSecret.Namespace, mcp.CredentialSecret.Name)
+		settings.CredentialSecret = *mcp.CredentialSecret
 	}
 
 	return settings
 }
 
-// buildMCPCredentialFiles collects the credential files of the MCPRoute members attached to this gateway's valid
-// listeners, keyed by their AuthFileID so they are written to the NGINX secrets directory.
-// Each file holds the directive that sets the Authorization header of the proxied request, so the token never
-// appears in nginx.conf.
+// buildMCPCredentialFiles returns one file per member credential Secret, holding a map entry, so the token is never
+// in nginx.conf nor in a location include (which the NGINX agent logs).
 func buildMCPCredentialFiles(gateway *graph.Gateway) map[AuthFileID]AuthFileData {
 	files := make(map[AuthFileID]AuthFileData)
 	if gateway == nil {
@@ -2641,13 +2646,15 @@ func buildMCPCredentialFiles(gateway *graph.Gateway) map[AuthFileID]AuthFileData
 			}
 
 			for _, rule := range route.Spec.Rules {
-				if !rule.ValidMatches || rule.MCP == nil || rule.MCP.Token == "" {
+				if !rule.ValidMatches || !rule.Filters.Valid || rule.MCP == nil || rule.MCP.Token == "" {
 					continue
 				}
 
 				secret := rule.MCP.CredentialSecret
 				id := GenerateMCPCredentialFileID(secret.Namespace, secret.Name)
-				files[id] = AuthFileData(fmt.Sprintf("proxy_set_header Authorization \"Bearer %s\";\n", rule.MCP.Token))
+				files[id] = AuthFileData(fmt.Sprintf(
+					"%q \"Bearer %s\";\n", GenerateMCPCredentialKey(secret.Namespace, secret.Name), rule.MCP.Token,
+				))
 			}
 		}
 	}

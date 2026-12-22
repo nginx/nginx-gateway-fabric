@@ -10,6 +10,8 @@ import (
 	"strings"
 	gotemplate "text/template"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
@@ -48,6 +50,7 @@ func executeMaps(conf dataplane.Configuration) []executeResult {
 	maps = append(maps, buildAddHeaderMaps(httpAndSSLServers)...)
 	maps = append(maps, buildCorsMaps(conf.HTTPServers, conf.SSLServers)...)
 	maps = append(maps, buildAPIKeyMaps(httpAndSSLServers)...)
+	maps = append(maps, buildMCPCredentialMaps(httpAndSSLServers)...)
 
 	if !conf.BaseHTTPConfig.DisableSNIHostValidation {
 		maps = append(maps, buildMisdirectedRequestMaps(conf.SSLListenerHostnames)...)
@@ -467,6 +470,48 @@ func buildAPIKeyMaps(servers []dataplane.VirtualServer) []shared.Map {
 	}
 
 	return apiKeyMaps
+}
+
+// buildMCPCredentialMaps keeps tokens in map blocks, as the agent logs location includes but not map contents.
+// Keyed on $mcp_member (set only by the member's location) with an empty default, so other routes cannot read them.
+func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
+	seen := make(map[string]struct{})
+	var credentialMaps []shared.Map
+
+	for _, s := range servers {
+		for _, rule := range s.PathRules {
+			for _, mr := range rule.MatchRules {
+				if mr.MCP == nil || mr.MCP.CredentialFileID == "" || mr.Filters.InvalidFilter != nil {
+					continue
+				}
+
+				variable := mcpCredentialVar(mr.MCP.CredentialSecret)
+				if _, exists := seen[variable]; exists {
+					continue
+				}
+				seen[variable] = struct{}{}
+
+				credentialMaps = append(credentialMaps, shared.Map{
+					Source:     "$" + mcpMemberVar,
+					Variable:   "$" + variable,
+					Include:    generateAuthFileName(mr.MCP.CredentialFileID),
+					Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+				})
+			}
+		}
+	}
+
+	return credentialMaps
+}
+
+// mcpMemberVar is the variable (without $) that MCPRoute member locations with a credential set to the key of their
+// credential Secret. It is the key of the credential maps. Keep in sync with servers_template.go.
+const mcpMemberVar = "mcp_member"
+
+// mcpCredentialVar returns the credential variable name (without $). Components are escaped separately and joined
+// with "__" (never produced by escapeForNginxVar), so distinct Secrets never share a variable.
+func mcpCredentialVar(secret types.NamespacedName) string {
+	return "mcp_cred_" + escapeForNginxVar(secret.Namespace) + "__" + escapeForNginxVar(secret.Name)
 }
 
 // apiKeyCompositeResultVar returns the variable name (without $) for the composite

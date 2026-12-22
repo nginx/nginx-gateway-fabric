@@ -193,6 +193,10 @@ server {
         }
         {{- end }}
 
+        {{- if and $l.MCP $l.MCP.CredentialKey }}
+        set $mcp_member "{{ $l.MCP.CredentialKey }}";
+        {{- end }}
+
         {{- if $l.MCPProtocolVersion }}
         if ($request_method != POST) {
             return 405;
@@ -370,13 +374,15 @@ server {
         {{ $proxyOrGRPC }}_set_header {{ $h.Name }} "{{ $h.Value }}";
             {{- end }}
             {{- if $l.MCP }}
-                {{- if $l.MCP.CredentialFile }}
-        include {{ $l.MCP.CredentialFile }};
-                {{- else }}
+                {{- if $l.MCP.CredentialVar }}
+        proxy_set_header Authorization ${{ $l.MCP.CredentialVar }};
+                {{- else if $l.MCP.ClearAuthorization }}
         proxy_set_header Authorization "";
                 {{- end }}
         proxy_buffering off;
         proxy_read_timeout {{ $l.MCP.ReadTimeout }};
+                {{- /* An internal redirect keeps $mcp_member, so the target location could read the credential. */}}
+        proxy_ignore_headers X-Accel-Redirect;
             {{- end }}
         {{ $proxyOrGRPC }}_pass {{ $l.ProxyPass }};
             {{- if $l.ProxyPassRequestBody }}

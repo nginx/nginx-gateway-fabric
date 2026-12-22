@@ -24,3 +24,7 @@ tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:kubernetes-se
 tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:kubernetes-secret-yaml:75
 tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:generic-api-key:54
 tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:generic-api-key:80
+tests/suite/manifests/mcp-route/auth-filter.yaml:kubernetes-secret-yaml:2
+tests/suite/manifests/mcp-route/auth-filter.yaml:generic-api-key:8
+tests/suite/manifests/mcp-route/auth-filter-credential.yaml:kubernetes-secret-yaml:4
+tests/suite/manifests/mcp-route/auth-filter-credential.yaml:generic-api-key:10

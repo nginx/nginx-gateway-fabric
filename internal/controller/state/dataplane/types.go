@@ -681,9 +681,11 @@ type MatchRule struct {
 // MCPSettings holds the MCPRoute settings of a MatchRule. The path of the member's MCP endpoint is
 // configured through the RequestURLRewrite filter of the MatchRule.
 type MCPSettings struct {
-	// CredentialFileID identifies the file (in AuthSecrets) that sets the Authorization header of requests to the
-	// member. It is empty if the member has no usable credential.
+	// CredentialFileID identifies the file (in AuthSecrets) that holds the value of the Authorization header of
+	// requests to the member, as a map entry. It is empty if the member has no usable credential.
 	CredentialFileID AuthFileID
+	// CredentialSecret is the Secret that holds the credential. It is only set if CredentialFileID is.
+	CredentialSecret types.NamespacedName
 }
 
 // GuardrailsConfig contains the ai-guardrails / ExtProcess configuration that must be emitted into the
