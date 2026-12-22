@@ -24,23 +24,48 @@ const SERVED_HEADER: &str = "x-gateway-destination-endpoint-served";
 /// (llm-d-router) `BodyByteLimit` of 62 000 bytes.
 const RESPONSE_BODY_CHUNK_MAX: usize = 62_000;
 
-/// Build a gRPC-framed `ResponseHeaders` message carrying the served endpoint
-/// in both the headers map and the `envoy.lb` dynamic metadata namespace.
-pub(crate) fn encode_response_headers(served_endpoint: &str) -> Result<Vec<u8>, ModuleError> {
+/// Upstream response fields forwarded to the EPP in `ResponseHeaders`. EPPs
+/// use `:status` and `content-type` (e.g. `text/event-stream`) to classify
+/// the response.
+#[derive(Debug, Default)]
+pub(crate) struct UpstreamResponse {
+    pub status: Option<u16>,
+    /// Empty when the upstream response has no `Content-Type`.
+    pub content_type: Vec<u8>,
+}
+
+/// Build a gRPC-framed `ResponseHeaders` message carrying the upstream
+/// `:status` and `content-type`, plus the served endpoint in both the headers
+/// map and the `envoy.lb` dynamic metadata namespace.
+pub(crate) fn encode_response_headers(
+    served_endpoint: &str,
+    upstream: UpstreamResponse,
+) -> Result<Vec<u8>, ModuleError> {
     let metadata = build_served_metadata(served_endpoint);
+
+    let mut headers = Vec::with_capacity(3);
+    if let Some(status) = upstream.status {
+        headers.push(pb!(HeaderValue {
+            key: ":status".into(),
+            raw_value: status.to_string().into_bytes(),
+        }));
+    }
+    if !upstream.content_type.is_empty() {
+        headers.push(pb!(HeaderValue {
+            key: "content-type".into(),
+            raw_value: upstream.content_type,
+        }));
+    }
+    headers.push(pb!(HeaderValue {
+        key: SERVED_HEADER.into(),
+        raw_value: served_endpoint.as_bytes().to_vec(),
+    }));
 
     let req = pb!(ProcessingRequest {
         request: Some(processing_request::Request::ResponseHeaders(pb!(
             HttpHeaders {
-                headers: Some(pb!(HeaderMap {
-                    headers: vec![pb!(HeaderValue {
-                        key: SERVED_HEADER.into(),
-                        raw_value: served_endpoint.as_bytes().to_vec(),
-                        ..Default::default()
-                    })],
-                })),
+                headers: Some(pb!(HeaderMap { headers })),
                 end_of_stream: false,
-                ..Default::default()
             }
         ))),
         metadata_context: Some(metadata),
@@ -107,24 +132,47 @@ mod tests {
 
     #[test]
     fn response_headers_carries_served_endpoint() {
-        let frame = encode_response_headers("10.0.0.1:8080").unwrap();
-        let req = decode_request(&frame);
-
-        let rh = match req.request.unwrap() {
-            processing_request::Request::ResponseHeaders(h) => h,
-            other => panic!("expected ResponseHeaders, got {other:?}"),
+        let headers = |upstream| {
+            let frame = encode_response_headers("10.0.0.1:8080", upstream).unwrap();
+            let rh = match decode_request(&frame).request.unwrap() {
+                processing_request::Request::ResponseHeaders(h) => h,
+                other => panic!("expected ResponseHeaders, got {other:?}"),
+            };
+            assert!(!rh.end_of_stream);
+            rh.headers
+                .unwrap()
+                .headers
+                .into_iter()
+                .map(|h| (h.key, h.raw_value))
+                .collect::<Vec<_>>()
         };
-        assert!(!rh.end_of_stream);
+        let served = (SERVED_HEADER.to_string(), b"10.0.0.1:8080".to_vec());
 
-        let headers = rh.headers.unwrap().headers;
-        assert_eq!(headers.len(), 1);
-        assert_eq!(headers[0].key, SERVED_HEADER);
-        assert_eq!(headers[0].raw_value, b"10.0.0.1:8080");
+        assert_eq!(
+            headers(UpstreamResponse::default()),
+            std::slice::from_ref(&served)
+        );
+        // The upstream status and content type are forwarded when known.
+        let upstream = UpstreamResponse {
+            status: Some(200),
+            content_type: b"text/event-stream; charset=utf-8".to_vec(),
+        };
+        assert_eq!(
+            headers(upstream),
+            [
+                (":status".to_string(), b"200".to_vec()),
+                (
+                    "content-type".to_string(),
+                    b"text/event-stream; charset=utf-8".to_vec()
+                ),
+                served,
+            ]
+        );
     }
 
     #[test]
     fn response_headers_has_metadata() {
-        let frame = encode_response_headers("10.0.0.1:8080").unwrap();
+        let frame = encode_response_headers("10.0.0.1:8080", UpstreamResponse::default()).unwrap();
         let req = decode_request(&frame);
 
         let meta = req.metadata_context.unwrap();

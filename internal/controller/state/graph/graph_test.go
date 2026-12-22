@@ -2245,6 +2245,7 @@ func TestBuildGraph(t *testing.T) {
 				client.ObjectKeyFromObject(inferenceSvc): {
 					ClusterIP:      "10.96.0.100",
 					GatewayNsNames: map[types.NamespacedName]struct{}{{Namespace: testNs, Name: "gateway-1"}: {}},
+					InferencePool:  true,
 				},
 				client.ObjectKeyFromObject(lsBackendSvc): {
 					GatewayNsNames: map[types.NamespacedName]struct{}{{Namespace: testNs, Name: "gateway-1"}: {}},
@@ -3283,6 +3284,26 @@ func TestIsNGFPolicyRelevant(t *testing.T) {
 			graph:       getGraph(),
 			policy:      getPolicy(createTestRef(kinds.Service, "core", "not-ref-service")),
 			nsname:      types.NamespacedName{Namespace: "test", Name: "policy-for-not-ref-svc"},
+			expRelevant: false,
+		},
+		{
+			name: "relevant; policy references an InferencePool that is referenced by a route",
+			graph: getModifiedGraph(func(g *Graph) *Graph {
+				g.ReferencedInferencePools = map[types.NamespacedName]*ReferencedInferencePool{
+					{Namespace: "test", Name: "ref-pool"}: {},
+				}
+
+				return g
+			}),
+			policy:      getPolicy(createTestRef(kinds.InferencePool, inferenceAPIGroup, "ref-pool")),
+			nsname:      types.NamespacedName{Namespace: "test", Name: "policy-for-pool"},
+			expRelevant: true,
+		},
+		{
+			name:        "irrelevant; policy references an InferencePool that is not referenced by a route",
+			graph:       getGraph(),
+			policy:      getPolicy(createTestRef(kinds.InferencePool, inferenceAPIGroup, "not-ref-pool")),
+			nsname:      types.NamespacedName{Namespace: "test", Name: "policy-for-not-ref-pool"},
 			expRelevant: false,
 		},
 	}
