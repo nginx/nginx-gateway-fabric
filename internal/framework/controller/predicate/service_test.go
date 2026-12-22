@@ -184,14 +184,14 @@ func TestServiceChangedPredicate_Update(t *testing.T) {
 			expUpdate: false,
 		},
 		{
-			msg: "ports changed but service ports and target ports are the same",
+			msg: "port name changed",
 			objectOld: &v1.Service{
 				Spec: v1.ServiceSpec{
 					Ports: []v1.ServicePort{
 						{
 							Port:       80,
 							TargetPort: intstr.FromInt(80),
-							Name:       "port",
+							Name:       "http",
 						},
 					},
 				},
@@ -202,12 +202,12 @@ func TestServiceChangedPredicate_Update(t *testing.T) {
 						{
 							Port:       80,
 							TargetPort: intstr.FromInt(80),
-							Name:       "not-port", // name is different
+							Name:       "https",
 						},
 					},
 				},
 			},
-			expUpdate: false,
+			expUpdate: true,
 		},
 		{
 			msg: "spec changed but ports are the same",
