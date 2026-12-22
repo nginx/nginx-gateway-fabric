@@ -1391,12 +1391,27 @@ func updateLocationMCP(location http.Location, mcp *dataplane.MCPSettings) http.
 				location.AuthOIDC.AuthZConfig.ProxySetHeaders,
 			)
 		}
+	} else {
+		cfg.ClearAuthorization = !claimSetsAuthorization(location)
 	}
 
 	location.MCP = cfg
 	location.MCPProtocolVersion = mcpProtocolVersion
 
 	return location
+}
+
+// claimSetsAuthorization returns true if a JWT or OIDC claim header on the location is named Authorization.
+func claimSetsAuthorization(location http.Location) bool {
+	isAuthorization := func(h http.Header) bool { return strings.EqualFold(h.Name, extAuthAuthorizationHeader) }
+
+	if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil &&
+		slices.ContainsFunc(location.AuthJWT.AuthZConfig.ProxySetHeaders, isAuthorization) {
+		return true
+	}
+
+	return location.AuthOIDC != nil && location.AuthOIDC.AuthZConfig != nil &&
+		slices.ContainsFunc(location.AuthOIDC.AuthZConfig.ProxySetHeaders, isAuthorization)
 }
 
 // dropAuthorizationHeaders removes the headers named Authorization (case-insensitive).

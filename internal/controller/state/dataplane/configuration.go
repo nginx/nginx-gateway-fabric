@@ -2646,7 +2646,7 @@ func buildMCPCredentialFiles(gateway *graph.Gateway) map[AuthFileID]AuthFileData
 			}
 
 			for _, rule := range route.Spec.Rules {
-				if !rule.ValidMatches || rule.MCP == nil || rule.MCP.Token == "" {
+				if !rule.ValidMatches || !rule.Filters.Valid || rule.MCP == nil || rule.MCP.Token == "" {
 					continue
 				}
 

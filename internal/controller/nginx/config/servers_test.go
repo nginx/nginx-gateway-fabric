@@ -10691,9 +10691,43 @@ func TestExecuteServers_MCPAuthenticationFilter(t *testing.T) {
 					} else {
 						// Without a credential the claim headers are left untouched.
 						g.Expect(loc).To(ContainSubstring("proxy_set_header authorization $jwt_claim_token;"))
+						// The claim already replaces the client's Authorization header.
+						g.Expect(loc).ToNot(ContainSubstring(`proxy_set_header Authorization "";`))
 					}
 				})
 			}
+		}
+	})
+
+	t.Run("no credential and no Authorization claim clears the client Authorization", func(t *testing.T) {
+		t.Parallel()
+
+		userOnly := []dataplane.HTTPHeader{{Name: "X-User", Value: "$jwt_claim_sub"}}
+		jwt := &dataplane.AuthenticationFilter{JWT: &dataplane.AuthJWT{
+			SecretNamespace: "test", SecretName: "jwt", Realm: "r",
+			AuthRequireVariable: "$jwt_status", AuthZProxySetHeaders: userOnly,
+		}}
+		oidc := &dataplane.AuthenticationFilter{OIDC: &dataplane.AuthOIDC{
+			Provider:             &dataplane.OIDCProvider{Name: "oidc"},
+			AuthRequireVariable:  "$oidc_status",
+			AuthZProxySetHeaders: userOnly,
+		}}
+
+		for name, filter := range map[string]*dataplane.AuthenticationFilter{"JWT": jwt, "OIDC": oidc} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				g := NewWithT(t)
+
+				rendered, _ := render(dataplane.MatchRule{
+					MCP:          &dataplane.MCPSettings{},
+					BackendGroup: group,
+					Filters:      dataplane.HTTPFilters{AuthenticationFilter: filter},
+				})
+				loc := locationBlock(rendered, "= /mcp")
+
+				g.Expect(loc).To(ContainSubstring("proxy_set_header X-User $jwt_claim_sub;"))
+				g.Expect(loc).To(ContainSubstring(`proxy_set_header Authorization "";`))
+			})
 		}
 	})
 }

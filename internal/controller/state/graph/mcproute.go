@@ -214,7 +214,8 @@ func processMCPRouteRule(
 		}
 		settings.Token = token
 
-		if token != "" {
+		// An invalid filter makes the rule return 500, so its Authorization mapping is not worth a warning.
+		if token != "" && rule.Filters.Valid {
 			errors.warn = append(errors.warn, authorizationHeaderWarnings(rule.Filters.Filters, rulePath.Child("filters"))...)
 		}
 	}

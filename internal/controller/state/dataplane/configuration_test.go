@@ -14882,6 +14882,46 @@ func TestBuildConfiguration_MCPRoute(t *testing.T) {
 	}
 }
 
+func TestBuildMCPCredentialFiles(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	sharedSecret := types.NamespacedName{Namespace: "test", Name: "shared"}
+	invalidOnlySecret := types.NamespacedName{Namespace: "test", Name: "invalid-only"}
+	rule := func(secret types.NamespacedName, filtersValid bool) graph.RouteRule {
+		return graph.RouteRule{
+			ValidMatches: true,
+			Filters:      graph.RouteRuleFilters{Valid: filtersValid},
+			MCP: &graph.MCPRuleSettings{
+				CredentialSecret: &secret,
+				Token:            "test-token",
+			},
+		}
+	}
+
+	route := &graph.L7Route{
+		Valid: true,
+		Spec: graph.L7RouteSpec{Rules: []graph.RouteRule{
+			rule(invalidOnlySecret, false),
+			rule(sharedSecret, false),
+			rule(sharedSecret, true),
+		}},
+	}
+	gw := &graph.Gateway{Listeners: []*graph.Listener{{
+		Valid:  true,
+		Routes: map[graph.RouteKey]*graph.L7Route{{NamespacedName: types.NamespacedName{Name: "mcp"}}: route},
+	}}}
+
+	files := buildMCPCredentialFiles(gw)
+
+	g.Expect(files).To(HaveLen(1))
+	g.Expect(files).To(HaveKeyWithValue(
+		GenerateMCPCredentialFileID(sharedSecret.Namespace, sharedSecret.Name),
+		AuthFileData("\"test/shared\" \"Bearer test-token\";\n"),
+	))
+	g.Expect(files).ToNot(HaveKey(GenerateMCPCredentialFileID(invalidOnlySecret.Namespace, invalidOnlySecret.Name)))
+}
+
 // upsertTestRoutes upserts the routes, in order, into the rules of a single HTTP listener.
 func upsertTestRoutes(
 	referencedServices map[types.NamespacedName]*graph.ReferencedService,

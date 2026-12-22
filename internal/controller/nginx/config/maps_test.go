@@ -1658,27 +1658,6 @@ func TestBuildAPIKeyMaps(t *testing.T) {
 	}
 }
 
-func TestMCPCredentialVarNoCollision(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	a := types.NamespacedName{Namespace: "a-b", Name: "hc"}
-	b := types.NamespacedName{Namespace: "a", Name: "hb-c"}
-	g.Expect(mcpCredentialVar(a)).ToNot(Equal(mcpCredentialVar(b)))
-
-	rule := func(s types.NamespacedName) dataplane.MatchRule {
-		return dataplane.MatchRule{MCP: &dataplane.MCPSettings{
-			CredentialFileID: dataplane.GenerateMCPCredentialFileID(s.Namespace, s.Name),
-			CredentialSecret: s,
-		}}
-	}
-	maps := buildMCPCredentialMaps([]dataplane.VirtualServer{{
-		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{rule(a), rule(b)}}},
-	}})
-	g.Expect(maps).To(HaveLen(2))
-	g.Expect(maps[0].Variable).ToNot(Equal(maps[1].Variable))
-}
-
 func TestBuildMCPCredentialMaps(t *testing.T) {
 	t.Parallel()
 
@@ -1713,10 +1692,13 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 		{PathRules: []dataplane.PathRule{
 			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp_cred"), rule("ns", "mcp.cred")}},
 		}},
+		{PathRules: []dataplane.PathRule{
+			{MatchRules: []dataplane.MatchRule{rule("a-b", "hc"), rule("a", "hb-c")}},
+		}},
 	})
 
-	// A Secret used by several members gets one map. Secrets whose names only differ by "-", "_" or "." (which a
-	// naive replacement with "_" would merge) each get their own map.
+	// A Secret used by several members gets one map. Names differing only by "-", "_" or "." (which a naive "_"
+	// replacement would merge) and namespace/name splits like a-b/hc vs a/hb-c each get their own map.
 	g.Expect(maps).To(Equal([]shared.Map{
 		{
 			Source:     "$mcp_member",
@@ -1734,6 +1716,18 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 			Source:     "$mcp_member",
 			Variable:   "$mcp_cred_ns__mcp_dcred",
 			Include:    "/etc/nginx/secrets/mcp_credential_ns_mcp.cred",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+		},
+		{
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_a_hb__hc",
+			Include:    "/etc/nginx/secrets/mcp_credential_a-b_hc",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+		},
+		{
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_a__hb_hc",
+			Include:    "/etc/nginx/secrets/mcp_credential_a_hb-c",
 			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
 		},
 	}))

@@ -376,7 +376,7 @@ server {
             {{- if $l.MCP }}
                 {{- if $l.MCP.CredentialVar }}
         proxy_set_header Authorization ${{ $l.MCP.CredentialVar }};
-                {{- else }}
+                {{- else if $l.MCP.ClearAuthorization }}
         proxy_set_header Authorization "";
                 {{- end }}
         proxy_buffering off;
