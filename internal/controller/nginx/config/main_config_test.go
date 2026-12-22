@@ -158,6 +158,51 @@ func TestExecuteMainConfig_Guardrails(t *testing.T) {
 	}
 }
 
+func TestExecuteMainConfig_ExtAuthBody(t *testing.T) {
+	t.Parallel()
+
+	extAuthBodyOff := dataplane.Configuration{
+		ExtAuthBodyEnabled: false,
+	}
+	extAuthBodyOn := dataplane.Configuration{
+		ExtAuthBodyEnabled: true,
+	}
+	loadModuleDirective := "load_module modules/libext_auth_body.so;"
+
+	tests := []struct {
+		name                   string
+		conf                   dataplane.Configuration
+		expLoadModuleDirective bool
+	}{
+		{
+			name:                   "extAuthBody off",
+			conf:                   extAuthBodyOff,
+			expLoadModuleDirective: false,
+		},
+		{
+			name:                   "extAuthBody on",
+			conf:                   extAuthBodyOn,
+			expLoadModuleDirective: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			res := executeMainConfig(test.conf, newEmptyMainPolicyGenerator())
+			g.Expect(res).To(HaveLen(1))
+			g.Expect(res[0].dest).To(Equal(mainIncludesConfigFile))
+			if test.expLoadModuleDirective {
+				g.Expect(res[0].data).To(ContainSubstring(loadModuleDirective))
+			} else {
+				g.Expect(res[0].data).ToNot(ContainSubstring(loadModuleDirective))
+			}
+		})
+	}
+}
+
 func TestExecuteMainConfig_Inference(t *testing.T) {
 	t.Parallel()
 
