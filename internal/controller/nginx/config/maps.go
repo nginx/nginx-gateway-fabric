@@ -481,7 +481,7 @@ func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
 	for _, s := range servers {
 		for _, rule := range s.PathRules {
 			for _, mr := range rule.MatchRules {
-				if mr.MCP == nil || mr.MCP.CredentialFileID == "" {
+				if mr.MCP == nil || mr.MCP.CredentialFileID == "" || mr.Filters.InvalidFilter != nil {
 					continue
 				}
 
