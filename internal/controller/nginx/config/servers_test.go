@@ -10385,6 +10385,8 @@ func TestExecuteServers_MCP(t *testing.T) {
 		`if ($http_mcp_protocol_version != "` + mcpProtocolVersion + `") {` + "\n            return 400;",
 		"proxy_buffering off;",
 		"proxy_read_timeout " + mcpReadTimeout + ";",
+		// An internal redirect keeps $mcp_member, so the redirected location could read the member's credential.
+		"proxy_ignore_headers X-Accel-Redirect;",
 	}
 
 	tests := []struct {
@@ -10419,7 +10421,7 @@ func TestExecuteServers_MCP(t *testing.T) {
 			name: "route that is not an MCP route",
 			expAbsent: []string{
 				"return 405;", "$http_mcp_method", "proxy_buffering off;", "proxy_read_timeout", "Authorization",
-				"mcp_member",
+				"mcp_member", "X-Accel-Redirect",
 			},
 		},
 	}

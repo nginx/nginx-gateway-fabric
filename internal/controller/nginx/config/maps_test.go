@@ -1698,6 +1698,14 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 		}}},
 	}})).To(BeEmpty())
 
+	// A match with an invalid filter returns 500 and never sets $mcp_member, so a map keyed on it would
+	// reference an undeclared variable and NGINX would reject the whole configuration.
+	invalid := rule("ns", "mcp-cred")
+	invalid.Filters.InvalidFilter = &dataplane.InvalidHTTPFilter{}
+	g.Expect(buildMCPCredentialMaps([]dataplane.VirtualServer{{
+		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{invalid}}},
+	}})).To(BeEmpty())
+
 	maps := buildMCPCredentialMaps([]dataplane.VirtualServer{
 		{PathRules: []dataplane.PathRule{
 			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp-cred"), rule("ns", "mcp-cred")}},
