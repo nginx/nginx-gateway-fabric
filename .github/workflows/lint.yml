@@ -134,6 +134,7 @@ jobs:
         run: |
           .github/scripts/run-functional-suite_test.sh
           .github/scripts/ginkgo-summary_test.sh
+          .github/scripts/ci-analysis_test.sh
 
       - name: Test the release manifest script
         run: .github/scripts/emit-release-manifest_test.sh
