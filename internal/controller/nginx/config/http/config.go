@@ -393,15 +393,15 @@ type AuthAPIKey struct {
 }
 
 // MCPConfig holds the values for proxying MCP traffic to a member of an MCPRoute.
-type MCPConfig struct {	
+type MCPConfig struct {
 	// CredentialKey is the key of the credential Secret in the credential map. The location sets $mcp_member to it
 	// so that only this location reads the credential. When empty, the member has no credential.
-	CredentialKey      string
+	CredentialKey string
 	// CredentialVar is the name, without $, of the variable that holds the Authorization header value of the
 	// proxied request. When empty, the member has no credential.
-	CredentialVar      string
+	CredentialVar string
 	// ReadTimeout renders proxy_read_timeout, which must be long enough for streamed (SSE) responses.
-	ReadTimeout        string
+	ReadTimeout string
 	// ClearAuthorization clears the Authorization header if it's not needed by MCP or JWT auth.
 	ClearAuthorization bool
 }
