@@ -472,9 +472,8 @@ func buildAPIKeyMaps(servers []dataplane.VirtualServer) []shared.Map {
 	return apiKeyMaps
 }
 
-// buildMCPCredentialMaps creates one NGINX map block per MCPRoute member credential Secret. The block includes the
-// Secret's file, which holds the Authorization header value as the default entry. The token is kept in a map block
-// because the NGINX agent parses and logs included files at the location level, but not map block contents.
+// buildMCPCredentialMaps keeps tokens in map blocks, as the agent logs location includes but not map contents.
+// Keyed on $mcp_member (set only by the member's location) with an empty default, so other routes cannot read them.
 func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
 	seen := make(map[string]struct{})
 	var credentialMaps []shared.Map
@@ -493,9 +492,10 @@ func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
 				seen[variable] = struct{}{}
 
 				credentialMaps = append(credentialMaps, shared.Map{
-					Source:   "$host",
-					Variable: "$" + variable,
-					Include:  generateAuthFileName(mr.MCP.CredentialFileID),
+					Source:     "$" + mcpMemberVar,
+					Variable:   "$" + variable,
+					Include:    generateAuthFileName(mr.MCP.CredentialFileID),
+					Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
 				})
 			}
 		}
@@ -504,9 +504,12 @@ func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
 	return credentialMaps
 }
 
-// mcpCredentialVar returns the variable name (without $) that holds the Authorization header value of an MCPRoute
-// member credential. Each component is escaped individually and joined with "__", which escapeForNginxVar output
-// never contains nor ends with, so distinct Secrets never share a variable.
+// mcpMemberVar is the variable (without $) that MCPRoute member locations with a credential set to the key of their
+// credential Secret. It is the key of the credential maps. Keep in sync with servers_template.go.
+const mcpMemberVar = "mcp_member"
+
+// mcpCredentialVar returns the credential variable name (without $). Components are escaped separately and joined
+// with "__" (never produced by escapeForNginxVar), so distinct Secrets never share a variable.
 func mcpCredentialVar(secret types.NamespacedName) string {
 	return "mcp_cred_" + escapeForNginxVar(secret.Namespace) + "__" + escapeForNginxVar(secret.Name)
 }

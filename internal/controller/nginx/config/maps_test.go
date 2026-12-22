@@ -1707,31 +1707,37 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 		}},
 	})
 
-	// A Secret used by several members gets one map, and names a naive "-" to "_" mapping would merge stay apart.
+	// A Secret used by several members gets one map. Secrets whose names only differ by "-", "_" or "." (which a
+	// naive replacement with "_" would merge) each get their own map.
 	g.Expect(maps).To(Equal([]shared.Map{
 		{
-			Source:   "$host",
-			Variable: "$mcp_cred_ns__mcp_hcred",
-			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp-cred",
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_ns__mcp_hcred",
+			Include:    "/etc/nginx/secrets/mcp_credential_ns_mcp-cred",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
 		},
 		{
-			Source:   "$host",
-			Variable: "$mcp_cred_ns__mcp_ucred",
-			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp_cred",
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_ns__mcp_ucred",
+			Include:    "/etc/nginx/secrets/mcp_credential_ns_mcp_cred",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
 		},
 		{
-			Source:   "$host",
-			Variable: "$mcp_cred_ns__mcp_dcred",
-			Include:  "/etc/nginx/secrets/mcp_credential_ns_mcp.cred",
+			Source:     "$mcp_member",
+			Variable:   "$mcp_cred_ns__mcp_dcred",
+			Include:    "/etc/nginx/secrets/mcp_credential_ns_mcp.cred",
+			Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
 		},
 	}))
 
-	// The generated configuration only references the file from a map block, and never holds the token.
+	// The generated configuration only references the file from a map block keyed on $mcp_member (empty by default,
+	// so other locations never see the token), and never holds the token.
 	results := executeMaps(dataplane.Configuration{HTTPServers: []dataplane.VirtualServer{{
 		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{rule("ns", "mcp-cred")}}},
 	}}})
 	g.Expect(results).To(HaveLen(1))
 	g.Expect(string(results[0].data)).To(MatchRegexp(
-		`map \$host \$mcp_cred_ns__mcp_hcred \{\s+include /etc/nginx/secrets/mcp_credential_ns_mcp-cred;\s+\}`,
+		`map \$mcp_member \$mcp_cred_ns__mcp_hcred \{\s+default "";\s+` +
+			`include /etc/nginx/secrets/mcp_credential_ns_mcp-cred;\s+\}`,
 	))
 }

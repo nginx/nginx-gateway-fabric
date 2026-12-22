@@ -10401,6 +10401,7 @@ func TestExecuteServers_MCP(t *testing.T) {
 			},
 			expPresent: append([]string{
 				"proxy_set_header Authorization $" + credentialVar + ";",
+				`set $mcp_member "test/token";`,
 				"rewrite ^ /member break;",
 				"proxy_pass http://test_backend_80;",
 			}, transportChecks...),
@@ -10412,12 +10413,13 @@ func TestExecuteServers_MCP(t *testing.T) {
 			name:       "MCP route without a credential",
 			mcp:        &dataplane.MCPSettings{},
 			expPresent: append([]string{`proxy_set_header Authorization "";`}, transportChecks...),
-			expAbsent:  []string{"include", "$mcp_cred_"},
+			expAbsent:  []string{"include", "$mcp_cred_", "mcp_member"},
 		},
 		{
 			name: "route that is not an MCP route",
 			expAbsent: []string{
 				"return 405;", "$http_mcp_method", "proxy_buffering off;", "proxy_read_timeout", "Authorization",
+				"mcp_member",
 			},
 		},
 	}
@@ -10455,6 +10457,12 @@ func TestExecuteServers_MCP(t *testing.T) {
 			}
 			for _, s := range test.expAbsent {
 				g.Expect(rendered).ToNot(ContainSubstring(s))
+			}
+
+			// The member key is set before the rewrite, because "rewrite ... break" ends the rewrite directives.
+			if strings.Contains(rendered, "set $mcp_member") {
+				g.Expect(strings.Index(rendered, "set $mcp_member")).
+					To(BeNumerically("<", strings.Index(rendered, "rewrite ^ /member break;")))
 			}
 		})
 	}

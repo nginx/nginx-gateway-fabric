@@ -26,12 +26,13 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/tests/framework"
 )
 
-// The MCP servers are tests/mcp-mock. Each answers with X-Mcp-Server: <name> and records every
-// request it receives; the record is read from the Service's admin port through the API server
-// Service proxy, so it never goes through NGINX or an MCPRoute.
+// The MCP servers are tests/mcp-mock: each answers with X-Mcp-Server: <name> and records requests, read via the
+// API server Service proxy so the record never goes through NGINX.
 var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 	const (
 		mcpProtocolVersion = "2026-07-28"
+		// mcpReadTimeout is the proxy_read_timeout of MCPRoute members, so that idle streams stay open.
+		mcpReadTimeout = "1h"
 		// mcpTestToken is the credential in credentials.yaml. It is unique so that it can be searched for.
 		mcpTestToken = "mcp-test-token-9f3a7c1d" //nolint:gosec // fake test-only credential
 	)
@@ -106,6 +107,44 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			WithTimeout(timeoutConfig.RequestTimeout).
 			WithPolling(500*time.Millisecond).
 			Should(Succeed(), "%s%s should be answered by %s", host, path, server)
+	}
+
+	// sendUntilOK sends an MCP request until it gets 200 and returns the body that was sent with the response.
+	sendUntilOK := func(host, path string, extraHeaders map[string]string) ([]byte, mcpResponse) {
+		GinkgoHelper()
+		var (
+			sent []byte
+			resp mcpResponse
+		)
+		Eventually(func(g Gomega) {
+			sent = newJSONRPCBody("tools/list")
+			resp = send(host, path, "tools/list", sent, extraHeaders)
+			g.Expect(resp.err).ToNot(HaveOccurred())
+			g.Expect(resp.status).To(Equal(http.StatusOK), "body: %s", resp.body)
+		}).
+			WithTimeout(timeoutConfig.RequestTimeout).
+			WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		return sent, resp
+	}
+
+	// openStream opens an MCP stream and returns the 200 response. A response that is not 200 is closed
+	// before the next attempt, so no connection is left open.
+	openStream := func(ctx context.Context, host, path, mcpMethod string) *http.Response {
+		GinkgoHelper()
+		var resp *http.Response
+		Eventually(func(g Gomega) {
+			var err error
+			resp, err = openMCPStream(ctx, host, path, port, mcpMethod)
+			g.Expect(err).ToNot(HaveOccurred())
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+			}
+			g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
+		}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
+
+		return resp
 	}
 
 	expectStatus := func(host, path string, status int) {
@@ -273,29 +312,31 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			defer cancel()
 
 			By("When a client sends tools/call, which the server answers with several SSE events 1s apart")
-			var resp *http.Response
-			Eventually(func(g Gomega) {
-				var err error
-				resp, err = openMCPStream(ctx, host, "/mcp", port, "tools/call")
-				g.Expect(err).ToNot(HaveOccurred())
-				g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
-			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
+			resp := openStream(ctx, host, "/mcp", "tools/call")
 			defer resp.Body.Close()
 
 			By("Then the response is an event stream")
 			Expect(resp.Header.Get("Content-Type")).To(HavePrefix("text/event-stream"))
 
 			By("Then the first event arrives well before the last one")
-			var arrivals []time.Time
+			var (
+				arrivals []time.Time
+				events   []string
+			)
 			scanner := bufio.NewScanner(resp.Body)
 			for scanner.Scan() {
 				if strings.HasPrefix(scanner.Text(), "data:") {
 					arrivals = append(arrivals, time.Now())
+					events = append(events, scanner.Text())
 				}
 			}
 			Expect(scanner.Err()).ToNot(HaveOccurred())
-			Expect(len(arrivals)).To(BeNumerically(">=", 2))
+			Expect(arrivals).To(HaveLen(4))
 			Expect(arrivals[len(arrivals)-1].Sub(arrivals[0])).To(BeNumerically(">=", time.Second))
+
+			By("Then all events arrive: 3 progress events and the result, which is the last")
+			Expect(events).To(HaveLen(4))
+			Expect(events[len(events)-1]).To(ContainSubstring("done from mcp-a"))
 		})
 
 		It("When a client opens subscriptions/listen, "+
@@ -305,14 +346,19 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			defer cancel()
 
 			By("When a client sends subscriptions/listen")
-			var resp *http.Response
-			Eventually(func(g Gomega) {
-				var err error
-				resp, err = openMCPStream(ctx, host, "/mcp", port, "subscriptions/listen")
-				g.Expect(err).ToNot(HaveOccurred())
-				g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
-			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
+			resp := openStream(ctx, host, "/mcp", "subscriptions/listen")
 			defer resp.Body.Close()
+
+			By("Then the MCP location has the long proxy_read_timeout, " +
+				"because the idle check below is shorter than the NGINX default of 60s")
+			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+			Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
+				Directive: "proxy_read_timeout",
+				Value:     mcpReadTimeout,
+				File:      "http.conf",
+				Server:    host,
+				Location:  "/mcp",
+			})).To(Succeed())
 
 			By("Then the first event is delivered")
 			reader := bufio.NewReader(resp.Body)
@@ -443,7 +489,10 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 				g.Expect(resp.status).To(Equal(http.StatusOK), "body: %s", resp.body)
 			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
 
-			Expect(findMCPRecord(namespace, "mcp-a", sent).Authorization).To(Equal([]string{"Bearer " + mcpTestToken}))
+			rec := findMCPRecord(namespace, "mcp-a", sent)
+			Expect(rec.Authorization).To(Equal([]string{"Bearer " + mcpTestToken}))
+			Expect(rec.MCPMethod).To(Equal("tools/list"))
+			Expect(rec.ProtocolVersion).To(Equal(mcpProtocolVersion))
 			expectMCPRouteCondition(routeNsName("credentials"), "", gatewayv1.RouteConditionResolvedRefs,
 				metav1.ConditionTrue, string(gatewayv1.RouteReasonResolvedRefs))
 		})
@@ -647,7 +696,7 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			before := getMCPServerLog(namespace, "mcp-a").Count
 			resp := send("restricted.listeners.test", "/mcp", "tools/list", newJSONRPCBody("tools/list"), nil)
 			Expect(resp.err).ToNot(HaveOccurred())
-			Expect(resp.status).ToNot(Equal(http.StatusOK), "body: %s", resp.body)
+			Expect(resp.status).To(Equal(http.StatusNotFound), "body: %s", resp.body)
 			Expect(getMCPServerLog(namespace, "mcp-a").Count).To(Equal(before))
 
 			By("Then listener mcp reports ResolvedRefs=True and mcp and default list MCPRoute in supportedKinds")
@@ -737,13 +786,17 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
 		})
 
-		It("AC-15: When MCP requests are sent to /secure without and with valid credentials, /open and /broken, "+
+		It("When MCP requests are sent to /secure without and with valid credentials, /open and /broken, "+
 			"then they get 401, 200, 200 and 500, the route reports ResolvedRefs=False/InvalidFilter, "+
 			"and transport checks run before authentication", func() {
 			By("Given the MCPRoute auth-filter")
 
 			By("When an MCP request with valid credentials is sent to /secure, then mcp-a answers with 200")
-			expectServedBy(authHost, "/secure", "mcp-a", map[string]string{"Authorization": validBasic})
+			sent, resp := sendUntilOK(authHost, "/secure", map[string]string{"Authorization": validBasic})
+			Expect(resp.headers.Get("X-Mcp-Server")).To(Equal("mcp-a"))
+
+			By("Then the client's Basic credentials are not sent to mcp-a")
+			Expect(findMCPRecord(namespace, "mcp-a", sent).Authorization).To(BeEmpty())
 
 			By("When an MCP request without credentials is sent to /secure, then the response is 401")
 			expectStatus(authHost, "/secure", http.StatusUnauthorized)
@@ -759,7 +812,7 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 				metav1.ConditionFalse, "InvalidFilter")
 
 			By("When a GET without credentials is sent to /secure, then the response is 405, not 401")
-			resp := sendMCPRequest(http.MethodGet, authHost, "/secure", port, nil,
+			resp = sendMCPRequest(http.MethodGet, authHost, "/secure", port, nil,
 				map[string]string{"MCP-Protocol-Version": mcpProtocolVersion})
 			Expect(resp.err).ToNot(HaveOccurred())
 			Expect(resp.status).To(Equal(http.StatusMethodNotAllowed), "body: %s", resp.body)
@@ -772,8 +825,97 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 		})
 	})
 
-	// Kept last and apart from the checks above: the NGINX container logs depend on the log level
-	// of the NGINX agent, so a failure here must not hide the results of the other specs.
+	Context("Given a rule with a Basic AuthenticationFilter and a member credential", func() {
+		const host = "auth-credential.example.com"
+		files := []string{"mcp-route/auth-filter-credential.yaml"}
+
+		BeforeAll(func() {
+			resourceManager.AddTextReplacement("MCP_TEST_TOKEN", mcpTestToken)
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+			resourceManager.RemoveTextReplacement("MCP_TEST_TOKEN")
+		})
+
+		It("When a client authenticates with Basic, then mcp-a receives only the configured Bearer token, "+
+			"and a client without credentials gets 401", func() {
+			By("When a client sends valid Basic credentials")
+			sent, _ := sendUntilOK(host, "/secure", map[string]string{"Authorization": "Basic dXNlcjE6cGFzc3dvcmQx"})
+
+			By("Then mcp-a receives exactly one Authorization header: the configured Bearer token")
+			Expect(findMCPRecord(namespace, "mcp-a", sent).Authorization).To(Equal([]string{"Bearer " + mcpTestToken}))
+
+			By("When a client sends no credentials, then the response is 401")
+			expectStatus(host, "/secure", http.StatusUnauthorized)
+		})
+	})
+
+	Context("Given a rule with a JWT AuthenticationFilter mapping a claim to Authorization "+
+		"and a member credential (NGINX Plus)", func() {
+		const host = "auth-credential-jwt.example.com"
+
+		var (
+			files     = []string{"mcp-route/auth-filter-jwt-credential.yaml"}
+			jwtHelper *JWTTestHelper
+			jwksCred  *core.Secret
+		)
+
+		BeforeAll(func() {
+			if !*plusEnabled {
+				Skip("Skipping NGINX Plus JWT AuthenticationFilter test on NGINX OSS")
+			}
+
+			var err error
+			jwtHelper, err = NewJWTTestHelper("mcp-test-key-id")
+			Expect(err).ToNot(HaveOccurred())
+
+			jwksCred = &core.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "mcp-jwks", Namespace: namespace},
+				Type:       core.SecretTypeOpaque,
+				StringData: map[string]string{"auth": jwtHelper.JWKS},
+			}
+			Expect(resourceManager.Apply([]client.Object{jwksCred})).To(Succeed())
+
+			resourceManager.AddTextReplacement("MCP_TEST_TOKEN", mcpTestToken)
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+		})
+
+		AfterAll(func() {
+			if jwtHelper == nil {
+				return
+			}
+
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+			resourceManager.RemoveTextReplacement("MCP_TEST_TOKEN")
+
+			ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.DeleteTimeout)
+			defer cancel()
+			Expect(resourceManager.Delete(ctx, jwksCred, nil)).To(Succeed())
+
+			jwtHelper.Cleanup()
+		})
+
+		It("When a client sends a valid JWT, then mcp-a receives only the configured Bearer token "+
+			"and the route warns that the filter's Authorization header is not sent", func() {
+			By("When a client sends a valid JWT")
+			sent, _ := sendUntilOK(host, "/secure", map[string]string{"Authorization": "Bearer " + jwtHelper.Token})
+
+			By("Then mcp-a receives exactly one Authorization header: the configured Bearer token")
+			Expect(findMCPRecord(namespace, "mcp-a", sent).Authorization).To(Equal([]string{"Bearer " + mcpTestToken}))
+
+			By("Then the route is Accepted with an UnsupportedField warning")
+			expectMCPRouteCondition(routeNsName("auth-credential-jwt"), "", gatewayv1.RouteConditionAccepted,
+				metav1.ConditionTrue, "UnsupportedField")
+
+			By("When a client sends no JWT, then the response is 401")
+			expectStatus(host, "/secure", http.StatusUnauthorized)
+		})
+	})
+
+	// Kept last: the NGINX container logs depend on the log level of the NGINX agent, and this Describe is Ordered,
+	// so a failure skips every spec after it. Only being last keeps it from hiding the results of the other specs.
 	Context("Given a member with a credential Secret", func() {
 		files := []string{"mcp-route/credentials.yaml"}
 
@@ -811,6 +953,7 @@ type mcpResponse struct {
 type mcpServerRecord struct {
 	Method              string   `json:"method"`
 	MCPMethod           string   `json:"mcpMethod"`
+	ProtocolVersion     string   `json:"protocolVersion"`
 	Path                string   `json:"path"`
 	ResponseContentType string   `json:"responseContentType"`
 	Authorization       []string `json:"authorization"`

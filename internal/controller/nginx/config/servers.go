@@ -1377,6 +1377,7 @@ func updateLocationMCP(location http.Location, mcp *dataplane.MCPSettings) http.
 	cfg := &http.MCPConfig{ReadTimeout: mcpReadTimeout}
 	if mcp.CredentialFileID != "" {
 		cfg.CredentialVar = mcpCredentialVar(mcp.CredentialSecret)
+		cfg.CredentialKey = dataplane.GenerateMCPCredentialKey(mcp.CredentialSecret.Namespace, mcp.CredentialSecret.Name)
 
 		// The credential is the only Authorization header the member receives.
 		if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil {

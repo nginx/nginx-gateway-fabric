@@ -583,6 +583,124 @@ func TestProcessMCPRouteRules_Filters(t *testing.T) {
 	}
 }
 
+func TestProcessMCPRouteRules_AuthorizationHeaderWarning(t *testing.T) {
+	t.Parallel()
+
+	tokenKey, tokenSecret := createMCPTokenSecret("valid-token", map[string][]byte{
+		secrets.MCPTokenKey: []byte("test-token"),
+	})
+	resourceResolver := resolver.NewResourceResolver(map[resolver.ResourceKey]client.Object{tokenKey: tokenSecret})
+	afKey := types.NamespacedName{Namespace: "test", Name: "af"}
+
+	authz := func(header string) *ngfAPI.Authorization {
+		return &ngfAPI.Authorization{Rules: []ngfAPI.Rule{{
+			Claims: []ngfAPI.Claim{
+				{Name: "sub", ProxySetHeader: helpers.GetPointer("X-User")},
+				{Name: "tok", ProxySetHeader: helpers.GetPointer(header)},
+			},
+		}}}
+	}
+	jwt := func(header string) ngfAPI.AuthenticationFilterSpec {
+		return ngfAPI.AuthenticationFilterSpec{Type: ngfAPI.AuthTypeJWT, JWT: &ngfAPI.JWTAuth{Authorization: authz(header)}}
+	}
+	oidc := func(header string) ngfAPI.AuthenticationFilterSpec {
+		return ngfAPI.AuthenticationFilterSpec{
+			Type: ngfAPI.AuthTypeOIDC, OIDC: &ngfAPI.OIDCAuth{Authorization: authz(header)},
+		}
+	}
+
+	tests := []struct {
+		name          string
+		spec          ngfAPI.AuthenticationFilterSpec
+		credential    string
+		expectWarning bool
+	}{
+		{
+			name:          "JWT Authorization claim header with credential",
+			spec:          jwt("authorization"),
+			credential:    "valid-token",
+			expectWarning: true,
+		},
+		{
+			name:          "OIDC Authorization claim header with credential",
+			spec:          oidc("Authorization"),
+			credential:    "valid-token",
+			expectWarning: true,
+		},
+		{name: "other claim header with credential", spec: jwt("X-Other"), credential: "valid-token"},
+		{name: "Authorization claim header without credential", spec: jwt("Authorization")},
+		{
+			name:       "Authorization claim header with unusable credential",
+			spec:       jwt("Authorization"),
+			credential: "missing",
+		},
+		{
+			name:       "Basic filter with credential",
+			spec:       ngfAPI.AuthenticationFilterSpec{Type: ngfAPI.AuthTypeBasic},
+			credential: "valid-token",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			backend := createMCPBackendRef("svc")
+			if test.credential != "" {
+				backend.Credentials = &ngfAPI.MemberCredentials{SecretRef: ngfAPI.LocalObjectReference{Name: test.credential}}
+			}
+
+			rules, valid, conds := processMCPRouteRules(
+				[]ngfAPI.MCPRouteRule{{
+					Name: "rule",
+					Filters: []ngfAPI.MCPRouteFilter{{
+						Type: ngfAPI.MCPRouteFilterExtensionRef,
+						ExtensionRef: &gatewayv1.LocalObjectReference{
+							Group: ngfAPI.GroupName, Kind: kinds.AuthenticationFilter, Name: "af",
+						},
+					}},
+					BackendRefs: []ngfAPI.MCPRouteBackendRef{backend},
+				}},
+				types.NamespacedName{Namespace: "test", Name: "mcp"},
+				createMCPValidator(),
+				buildExtRefFilterResolvers("test", nil, map[types.NamespacedName]*AuthenticationFilter{
+					afKey: {
+						Source: &ngfAPI.AuthenticationFilter{
+							ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "af"},
+							Spec:       test.spec,
+						},
+						Valid: true,
+					},
+				}),
+				resourceResolver,
+			)
+
+			// The warning never invalidates the rule.
+			g.Expect(valid).To(BeTrue())
+			g.Expect(rules[0].ValidMatches).To(BeTrue())
+			g.Expect(rules[0].Filters.Valid).To(BeTrue())
+
+			var warnings []conditions.Condition
+			for _, c := range conds {
+				if c.Reason == string(conditions.RouteReasonUnsupportedField) {
+					warnings = append(warnings, c)
+				}
+			}
+
+			if !test.expectWarning {
+				g.Expect(warnings).To(BeEmpty())
+				return
+			}
+
+			g.Expect(warnings).To(HaveLen(1))
+			g.Expect(warnings[0].Message).To(ContainSubstring("spec.rules[0].filters[0]"))
+			g.Expect(warnings[0].Message).To(ContainSubstring(`AuthenticationFilter "af"`))
+			g.Expect(warnings[0].Message).ToNot(ContainSubstring("test-token"))
+		})
+	}
+}
+
 func TestBuildGraph_MCPRoute(t *testing.T) {
 	t.Parallel()
 

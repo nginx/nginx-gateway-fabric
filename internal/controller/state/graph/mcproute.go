@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -212,9 +213,63 @@ func processMCPRouteRule(
 			conds = append(conds, *cond)
 		}
 		settings.Token = token
+
+		if token != "" {
+			errors.warn = append(errors.warn, authorizationHeaderWarnings(rule.Filters.Filters, rulePath.Child("filters"))...)
+		}
 	}
 
 	return rule, errors, conds
+}
+
+// authorizationHeaderWarnings warns for each JWT/OIDC filter that maps a claim to Authorization; the data plane
+// drops it for a member with a credential, which is the only Authorization header the member gets.
+func authorizationHeaderWarnings(filters []Filter, path *field.Path) field.ErrorList {
+	var warns field.ErrorList
+
+	for i, f := range filters {
+		if f.ResolvedExtensionRef == nil || f.ResolvedExtensionRef.AuthenticationFilter == nil {
+			continue
+		}
+
+		spec := f.ResolvedExtensionRef.AuthenticationFilter.Source.Spec
+
+		var authz *ngfAPI.Authorization
+
+		switch {
+		case spec.JWT != nil:
+			authz = spec.JWT.Authorization
+		case spec.OIDC != nil:
+			authz = spec.OIDC.Authorization
+		}
+
+		if authz == nil || !mapsAuthorizationHeader(authz) {
+			continue
+		}
+
+		warns = append(warns, field.Forbidden(
+			path.Index(i),
+			fmt.Sprintf(
+				"AuthenticationFilter %q sets the Authorization header, which is not sent to a member with a credential; "+
+					"the member's credential is sent instead",
+				f.ExtensionRef.Name,
+			),
+		))
+	}
+
+	return warns
+}
+
+func mapsAuthorizationHeader(authz *ngfAPI.Authorization) bool {
+	for _, rule := range authz.Rules {
+		for _, claim := range rule.Claims {
+			if claim.ProxySetHeader != nil && strings.EqualFold(*claim.ProxySetHeader, "Authorization") {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // resolveMCPCredential returns the Bearer token held in the credential Secret of a member, or a condition if the

@@ -193,6 +193,10 @@ server {
         }
         {{- end }}
 
+        {{- if and $l.MCP $l.MCP.CredentialKey }}
+        set $mcp_member "{{ $l.MCP.CredentialKey }}";
+        {{- end }}
+
         {{- if $l.MCPProtocolVersion }}
         if ($request_method != POST) {
             return 405;

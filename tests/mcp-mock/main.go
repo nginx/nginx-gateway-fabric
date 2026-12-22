@@ -1,10 +1,10 @@
 // Command mcp-mock is a minimal MCP server used by the MCPRoute functional tests.
 //
 // MCP port (LISTEN_ADDR, default :8080), any path, any method:
-//   - Every request is counted and recorded (method, Mcp-Method, path+query, every Authorization
-//     header, the raw body and, for JSON responses, the exact response body and Content-Type).
-//   - Every response carries X-Mcp-Server: <SERVER_NAME> and echoes the request in
-//     X-Echo-Method, X-Echo-Path and one X-Echo-Authorization per received Authorization header.
+//   - Every request is counted and recorded (method, Mcp-Method, MCP-Protocol-Version, path+query,
+//     every Authorization header, the raw body and, for JSON responses, the exact response body and
+//     Content-Type).
+//   - Every response carries X-Mcp-Server: <SERVER_NAME>.
 //   - The body is a fixed JSON-RPC response per Mcp-Method (tools/list, server/discover,
 //     resources/read, anything else), with the request's JSON-RPC id and the server name.
 //   - tools/call answers with an SSE stream: SSE_EVENT_COUNT progress events SSE_EVENT_INTERVAL
@@ -34,6 +34,7 @@ const maxRecords = 256
 type record struct {
 	Method              string   `json:"method"`
 	MCPMethod           string   `json:"mcpMethod"`
+	ProtocolVersion     string   `json:"protocolVersion"`
 	Path                string   `json:"path"`
 	ResponseContentType string   `json:"responseContentType,omitempty"`
 	Authorization       []string `json:"authorization"`
@@ -96,20 +97,16 @@ func main() {
 		body, _ := io.ReadAll(r.Body)
 		mcpMethod := r.Header.Get("Mcp-Method")
 		seq := rec.add(record{
-			Method:        r.Method,
-			MCPMethod:     mcpMethod,
-			Path:          r.URL.RequestURI(),
-			Authorization: r.Header.Values("Authorization"),
-			Body:          body,
+			Method:          r.Method,
+			MCPMethod:       mcpMethod,
+			ProtocolVersion: r.Header.Get("MCP-Protocol-Version"),
+			Path:            r.URL.RequestURI(),
+			Authorization:   r.Header.Values("Authorization"),
+			Body:            body,
 		})
 
 		h := w.Header()
 		h.Set("X-Mcp-Server", name)
-		h.Set("X-Echo-Method", r.Method)
-		h.Set("X-Echo-Path", r.URL.RequestURI())
-		for _, a := range r.Header.Values("Authorization") {
-			h.Add("X-Echo-Authorization", a)
-		}
 
 		var rpc struct {
 			ID json.RawMessage `json:"id"`
