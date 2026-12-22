@@ -55,7 +55,7 @@ repos:
   # Rules are in .markdownlint-cli2.yaml file
   # See https://github.com/DavidAnson/markdownlint/blob/main/doc/Rules.md for rule descriptions
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.24.2
+    rev: v0.25.0
     hooks:
       - id: markdownlint-cli2
 
@@ -73,7 +73,7 @@ repos:
         args: [--update-only, --title, "## Table of Contents"]
 
   - repo: https://github.com/norwoodj/helm-docs
-    rev: v1.15.1
+    rev: v1.16.1
     hooks:
       - id: helm-docs-built
         args:
