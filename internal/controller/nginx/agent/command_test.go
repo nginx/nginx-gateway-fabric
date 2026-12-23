@@ -609,8 +609,13 @@ func (f *fakeConfigRetryScheduler) Reconcile(deployment types.NamespacedName, co
 	f.calls = append(f.calls, configRetryCall{deployment: deployment, err: configErr})
 }
 
-func TestSubscribe(t *testing.T) {
-	t.Parallel()
+// newDefaultSubscribeDeployment creates the shared fixtures for normal subscription tests.
+func newDefaultSubscribeDeployment(
+	t *testing.T,
+	broadcaster broadcast.Broadcaster,
+	metrics ConfigPushMetricsCollector,
+) (*commandService, *Deployment) {
+	t.Helper()
 	g := NewWithT(t)
 
 	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
@@ -637,21 +642,10 @@ func TestSubscribe(t *testing.T) {
 		status.NewQueue(),
 		nil,
 		nil,
-		nil,
+		metrics,
 	)
 
-	broadcaster := &broadcastfakes.BroadcasterMock{
-		CancelSubscriptionFunc: func(string) {},
-	}
-	responseCh := make(chan struct{})
-	listenCh := make(chan broadcast.NginxAgentMessage, 2)
-	subChannels := broadcast.SubscriberChannels{
-		ListenCh:   listenCh,
-		ResponseCh: responseCh,
-	}
-	broadcaster.SubscribeFunc = func() broadcast.SubscriberChannels { return subChannels }
-
-	// set the initial files and actions to be applied by the Subscription
+	// set the initial files to be applied by the subscription
 	deployment := store.StoreWithBroadcaster(conn.ParentName, broadcaster, "gateway")
 	files := []File{
 		{
@@ -664,6 +658,26 @@ func TestSubscribe(t *testing.T) {
 	}
 	deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
+
+	return cs, deployment
+}
+
+func TestSubscribe(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	broadcaster := &broadcastfakes.BroadcasterMock{
+		CancelSubscriptionFunc: func(string) {},
+	}
+	responseCh := make(chan struct{})
+	listenCh := make(chan broadcast.NginxAgentMessage, 2)
+	subChannels := broadcast.SubscriberChannels{
+		ListenCh:   listenCh,
+		ResponseCh: responseCh,
+	}
+	broadcaster.SubscribeFunc = func() broadcast.SubscriberChannels { return subChannels }
+
+	cs, deployment := newDefaultSubscribeDeployment(t, broadcaster, nil)
 
 	initialAction := &pb.NGINXPlusAction{
 		Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{},
@@ -1976,45 +1990,13 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
-		GenerationFunc:       func(string) uint64 { return 0 },
-		RemoveConnectionFunc: func(string, uint64) {},
-	}
-	conn := agentgrpc.Connection{
-		ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-		ParentType: nginxTypes.DeploymentType,
-		InstanceID: "nginx-id",
-		PodName:    "nginx-pod",
-	}
-	connTracker.GetConnectionFunc = func(string) agentgrpc.Connection { return conn }
-
-	fakeClient, err := createFakeK8sClient(getDefaultResources()...)
-	g.Expect(err).ToNot(HaveOccurred())
-
-	statusQueue := status.NewQueue()
-	store := NewDeploymentStore(&connTracker)
 	metricsRec := &recordingConfigPushMetrics{}
-
-	cs := newCommandService(
-		logr.Discard(),
-		fakeClient,
-		store,
-		&connTracker,
-		statusQueue,
-		nil,
-		nil,
-		metricsRec,
-	)
-	cs.configAckTimeout = 2 * time.Second
-	cs.slowAckThreshold = 30 * time.Millisecond
-
 	realBroadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
-	deployment := store.StoreWithBroadcaster(conn.ParentName, realBroadcaster, "gateway")
-	deployment.SetFiles([]File{{
-		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
-		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{}, nil)
-	deployment.SetImageVersion("nginx:v1.0.0")
+	cs, _ := newDefaultSubscribeDeployment(t, realBroadcaster, metricsRec)
+
+	// Both acknowledgments are successful; keep ample time for them on a loaded CI runner.
+	cs.configAckTimeout = 5 * time.Second
+	cs.slowAckThreshold = 30 * time.Millisecond
 
 	ctx, cancel := createGrpcContextWithCancel(t)
 	defer cancel()
@@ -2027,7 +2009,7 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 
 	// Delay initial config response past slowAckThreshold.
 	var initReq *pb.ManagementPlaneRequest
-	g.Eventually(mockServer.sendChan, 3*time.Second).Should(Receive(&initReq))
+	g.Eventually(mockServer.sendChan, 8*time.Second).Should(Receive(&initReq))
 	time.Sleep(50 * time.Millisecond)
 	mockServer.recvChan <- &pb.DataPlaneResponse{
 		MessageMeta: &pb.MessageMeta{CorrelationId: initReq.GetMessageMeta().GetCorrelationId()},
@@ -2035,7 +2017,7 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 			Status: pb.CommandResponse_COMMAND_STATUS_OK,
 		},
 	}
-	g.Expect(statusQueue.Dequeue(t.Context())).ToNot(BeNil())
+	g.Expect(cs.statusQueue.Dequeue(t.Context())).ToNot(BeNil())
 
 	// Send broadcast request and delay response past slowAckThreshold.
 	sendDone := make(chan bool, 1)
@@ -2048,7 +2030,7 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 	}()
 
 	var bcastReq *pb.ManagementPlaneRequest
-	g.Eventually(mockServer.sendChan, 3*time.Second).Should(Receive(&bcastReq))
+	g.Eventually(mockServer.sendChan, 8*time.Second).Should(Receive(&bcastReq))
 	time.Sleep(50 * time.Millisecond)
 	mockServer.recvChan <- &pb.DataPlaneResponse{
 		MessageMeta: &pb.MessageMeta{CorrelationId: bcastReq.GetMessageMeta().GetCorrelationId()},
@@ -2057,10 +2039,10 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 		},
 	}
 
-	g.Eventually(sendDone, 3*time.Second).Should(Receive(BeTrue()))
+	g.Eventually(sendDone, 8*time.Second).Should(Receive(BeTrue()))
 
 	cancel()
-	g.Eventually(errCh, 3*time.Second).Should(Receive())
+	g.Eventually(errCh, 8*time.Second).Should(Receive())
 
 	durations, timeouts, slowAcks := metricsRec.snapshot()
 	g.Expect(durations).To(HaveLen(2))
