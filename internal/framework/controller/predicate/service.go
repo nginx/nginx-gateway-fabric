@@ -14,7 +14,9 @@ type ServiceChangedPredicate struct {
 
 // portInfo contains the information that the Gateway cares about.
 type portInfo struct {
-	targetPort  intstr.IntOrString
+	targetPort intstr.IntOrString
+	// name is used to match a Service port to the ports of its EndpointSlices.
+	name        string
 	appProtocol string
 	servicePort int32
 }
@@ -69,11 +71,13 @@ func (ServiceChangedPredicate) Update(e event.UpdateEvent) bool {
 		}
 
 		oldPortSet[portInfo{
+			name:        oldPorts[i].Name,
 			servicePort: oldPorts[i].Port,
 			targetPort:  oldPorts[i].TargetPort,
 			appProtocol: oldAppProtocol,
 		}] = struct{}{}
 		newPortSet[portInfo{
+			name:        newPorts[i].Name,
 			servicePort: newPorts[i].Port,
 			targetPort:  newPorts[i].TargetPort,
 			appProtocol: newAppProtocol,
