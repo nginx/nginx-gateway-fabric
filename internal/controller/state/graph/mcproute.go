@@ -1,6 +1,9 @@
 package graph
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -28,20 +31,33 @@ const (
 var mcpMemberPathRegexp = regexp.MustCompile(`^(/[A-Za-z0-9\-._~!&'()*+,/:@=]*)$`)
 
 // MCPRuleSettings holds the MCPRoute-specific settings of a RouteRule.
-// Single member support: the settings belong to the first backendRef of the rule.
 type MCPRuleSettings struct {
+	// Generation changes whenever the rule's members change, so cursors of a merged list can't outlive them.
+	Generation string
+	// Members holds one entry per backendRef of the rule, in order.
+	Members []MCPMember
+}
+
+// MCPMember holds the settings of one member (backendRef) of an MCPRoute rule.
+type MCPMember struct {
 	// CredentialSecret is the Secret holding the Bearer token of the member. It is nil if the member has no credential.
 	CredentialSecret *types.NamespacedName
+	// Prefix is the member's prefix, or its backend name when unset.
+	Prefix string
 	// Path is the path of the member's MCP endpoint. Requests are rewritten to it.
 	Path string
 	// Token is the Bearer token of the member. It is empty if the member has no credential or it is unusable.
 	Token string
 }
 
-// hasInvalidCredential reports whether the member has a credential that is missing or unusable, so it must not be
-// programmed. It is safe to call on rules of other route types, which have no MCP settings.
-func (s *MCPRuleSettings) hasInvalidCredential() bool {
-	return s != nil && s.CredentialSecret != nil && s.Token == ""
+// hasInvalidCredential reports whether the member at idx has a credential that is missing or unusable, so it must
+// not be programmed. It is safe to call on rules of other route types, which have no MCP settings.
+func (s *MCPRuleSettings) hasInvalidCredential(idx int) bool {
+	if s == nil || idx >= len(s.Members) {
+		return false
+	}
+
+	return s.Members[idx].CredentialSecret != nil && s.Members[idx].Token == ""
 }
 
 func buildMCPRoute(
@@ -154,73 +170,108 @@ func processMCPRouteRule(
 	)
 	errors = errors.append(filterErrors)
 
-	settings := &MCPRuleSettings{Path: defaultMCPPath}
+	settings := &MCPRuleSettings{
+		Generation: mcpGeneration(routeNsName, specRule),
+		Members:    make([]MCPMember, 0, len(specRule.BackendRefs)),
+	}
 	rule := RouteRule{
-		ValidMatches: validMatches,
-		Matches:      convertMCPMatches(specRule.Matches),
-		Filters:      routeFilters,
-		MCP:          settings,
+		ValidMatches:     validMatches,
+		Matches:          convertMCPMatches(specRule.Matches),
+		Filters:          routeFilters,
+		MCP:              settings,
+		RouteBackendRefs: make([]RouteBackendRef, 0, len(specRule.BackendRefs)),
 	}
 
-	// A rule has a single member for now: the first backendRef. The others are ignored.
-	if len(specRule.BackendRefs) == 0 {
-		return rule, errors, nil
-	}
+	var (
+		conds         []conditions.Condition
+		anyCredential bool
+	)
 
-	for i := 1; i < len(specRule.BackendRefs); i++ {
-		errors.warn = append(errors.warn, field.Forbidden(
+	for i, ref := range specRule.BackendRefs {
+		member, pathErr, cond := processMCPMember(
+			ref,
 			rulePath.Child("backendRefs").Index(i),
-			"only the first backendRef is supported; this backendRef is ignored",
-		))
+			routeNsName.Namespace,
+			validator,
+			resourceResolver,
+		)
+		if pathErr != nil {
+			// A path that can't be rendered into the NGINX configuration invalidates the rule.
+			rule.ValidMatches = false
+			errors.invalid = append(errors.invalid, pathErr)
+		}
+		if cond != nil {
+			conds = append(conds, *cond)
+		}
+		anyCredential = anyCredential || member.Token != ""
+
+		settings.Members = append(settings.Members, member)
+		rule.RouteBackendRefs = append(rule.RouteBackendRefs, RouteBackendRef{
+			BackendRef: v1.BackendRef{BackendObjectReference: ref.BackendObjectReference},
+		})
 	}
 
-	member := specRule.BackendRefs[0]
-	memberPath := rulePath.Child("backendRefs").Index(0)
-
-	rule.RouteBackendRefs = []RouteBackendRef{
-		{BackendRef: v1.BackendRef{BackendObjectReference: member.BackendObjectReference}},
+	// An invalid filter makes the rule return 500, so its Authorization mapping is not worth a warning.
+	if anyCredential && rule.Filters.Valid {
+		errors.warn = append(errors.warn, authorizationHeaderWarnings(rule.Filters.Filters, rulePath.Child("filters"))...)
 	}
 
-	if member.Path != nil {
-		settings.Path = *member.Path
+	return rule, errors, conds
+}
 
-		err := validator.ValidatePath(settings.Path)
-		if err == nil && !mcpMemberPathRegexp.MatchString(settings.Path) {
+func processMCPMember(
+	ref ngfAPI.MCPRouteBackendRef,
+	memberPath *field.Path,
+	routeNamespace string,
+	validator validation.HTTPFieldsValidator,
+	resourceResolver resolver.Resolver,
+) (MCPMember, *field.Error, *conditions.Condition) {
+	member := MCPMember{Prefix: string(ref.Name), Path: defaultMCPPath}
+	if ref.Prefix != nil {
+		member.Prefix = *ref.Prefix
+	}
+
+	var pathErr *field.Error
+	if ref.Path != nil {
+		member.Path = *ref.Path
+
+		err := validator.ValidatePath(member.Path)
+		if err == nil && !mcpMemberPathRegexp.MatchString(member.Path) {
 			err = fmt.Errorf("must match %s", mcpMemberPathRegexp.String())
 		}
 
 		if err != nil {
-			// A path that can't be rendered into the NGINX configuration invalidates the rule.
-			rule.ValidMatches = false
-			errors.invalid = append(
-				errors.invalid,
-				field.Invalid(memberPath.Child("path"), settings.Path, err.Error()),
-			)
+			pathErr = field.Invalid(memberPath.Child("path"), member.Path, err.Error())
 		}
 	}
 
-	var conds []conditions.Condition
-	if member.Credentials != nil {
-		secretNsName := types.NamespacedName{Namespace: routeNsName.Namespace, Name: member.Credentials.SecretRef.Name}
-		settings.CredentialSecret = &secretNsName
-
-		token, cond := resolveMCPCredential(
-			secretNsName,
-			resourceResolver,
-			memberPath.Child("credentials", "secretRef", "name"),
-		)
-		if cond != nil {
-			conds = append(conds, *cond)
-		}
-		settings.Token = token
-
-		// An invalid filter makes the rule return 500, so its Authorization mapping is not worth a warning.
-		if token != "" && rule.Filters.Valid {
-			errors.warn = append(errors.warn, authorizationHeaderWarnings(rule.Filters.Filters, rulePath.Child("filters"))...)
-		}
+	if ref.Credentials == nil {
+		return member, pathErr, nil
 	}
 
-	return rule, errors, conds
+	secretNsName := types.NamespacedName{Namespace: routeNamespace, Name: ref.Credentials.SecretRef.Name}
+	member.CredentialSecret = &secretNsName
+
+	var cond *conditions.Condition
+	member.Token, cond = resolveMCPCredential(
+		secretNsName,
+		resourceResolver,
+		memberPath.Child("credentials", "secretRef", "name"),
+	)
+
+	return member, pathErr, cond
+}
+
+// mcpGeneration hashes the identity of a rule and its members.
+func mcpGeneration(routeNsName types.NamespacedName, rule ngfAPI.MCPRouteRule) string {
+	data, err := json.Marshal([]any{routeNsName.String(), rule.Name, rule.BackendRefs})
+	if err != nil {
+		panic(fmt.Errorf("marshaling MCPRoute rule: %w", err))
+	}
+
+	sum := sha256.Sum256(data)
+
+	return hex.EncodeToString(sum[:8])
 }
 
 // authorizationHeaderWarnings warns for each JWT/OIDC filter that maps a claim to Authorization; the data plane

@@ -1,0 +1,22 @@
+[package]
+name = "mcp_aggregator"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "NGINX module that serves several MCP servers through one endpoint"
+
+[lib]
+name = "mcp_aggregator"
+# cdylib produces the .so for nginx; rlib is needed for `cargo test` to link the test harness
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ngx = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

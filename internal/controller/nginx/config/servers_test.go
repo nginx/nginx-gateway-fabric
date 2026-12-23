@@ -10361,7 +10361,7 @@ func serverBlock(rendered, serverName string) string {
 
 // renderServers returns the rendered HTTP servers and the match variables of the configuration.
 func renderServers(conf dataplane.Configuration) (rendered, matches string) {
-	gen := GeneratorImpl{}
+	gen := GeneratorImpl{version: "1.2.3"}
 	for _, res := range gen.executeServers(conf, newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, nil) {
 		switch res.dest {
 		case httpConfigFile:
@@ -10388,19 +10388,27 @@ func TestExecuteServers_MCP(t *testing.T) {
 		// An internal redirect keeps $mcp_member, so the redirected location could read the member's credential.
 		"proxy_ignore_headers X-Accel-Redirect;",
 	}
+	group := dataplane.BackendGroup{
+		Source:    types.NamespacedName{Namespace: "test", Name: "mcp"},
+		RouteType: graph.RouteTypeMCP,
+		Backends:  []dataplane.Backend{{UpstreamName: "test_backend_80", Valid: true, Weight: 1}},
+	}
+	memberPath := func(idx int, suffix string) string { return createInternalMCPMemberPath(group.Name(), idx, suffix) }
 
 	tests := []struct {
 		mcp        *dataplane.MCPSettings
+		locations  map[string]OmegaMatcher
 		name       string
+		backends   []dataplane.Backend
 		expPresent []string
 		expAbsent  []string
 	}{
 		{
 			name: "MCP route with a credential",
-			mcp: &dataplane.MCPSettings{
+			mcp: &dataplane.MCPSettings{Members: []dataplane.MCPMember{{
 				CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
 				CredentialSecret: credentialSecret,
-			},
+			}}},
 			expPresent: append([]string{
 				"proxy_set_header Authorization $" + credentialVar + ";",
 				`set $mcp_member "test/token";`,
@@ -10415,13 +10423,79 @@ func TestExecuteServers_MCP(t *testing.T) {
 			name:       "MCP route without a credential",
 			mcp:        &dataplane.MCPSettings{},
 			expPresent: append([]string{`proxy_set_header Authorization "";`}, transportChecks...),
-			expAbsent:  []string{"include", "$mcp_cred_", "mcp_member"},
+			expAbsent:  []string{"include", "$mcp_cred_", "mcp_member", "mcp_aggregator"},
+		},
+		{
+			name: "MCP route with multiple members",
+			mcp: &dataplane.MCPSettings{Generation: "gen", Members: []dataplane.MCPMember{
+				{
+					Prefix:           "a",
+					Path:             "/a",
+					CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
+					CredentialSecret: credentialSecret,
+				},
+				{Prefix: "b", Path: "/b"},
+			}},
+			backends: []dataplane.Backend{
+				{UpstreamName: "a_80", Valid: true, Weight: 1},
+				{UpstreamName: "b_80", Valid: true, Weight: 1},
+			},
+			locations: map[string]OmegaMatcher{
+				"= /mcp": And(
+					ContainSubstring(transportChecks[0]),
+					ContainSubstring(transportChecks[1]),
+					ContainSubstring(transportChecks[2]),
+					ContainSubstring("client_body_buffer_size 1m;"),
+					ContainSubstring("mcp_aggregator_generation gen;"),
+					ContainSubstring("mcp_aggregator_server_version 1.2.3;"),
+					ContainSubstring("mcp_aggregator_member a "+memberPath(0, "list")+" "+memberPath(0, "call")+";"),
+					ContainSubstring("mcp_aggregator_member b "+memberPath(1, "list")+" "+memberPath(1, "call")+";"),
+					Not(ContainSubstring("proxy_")),
+					Not(ContainSubstring("rewrite")),
+					Not(ContainSubstring("Authorization")),
+					Not(ContainSubstring("mcp_member")),
+				),
+				memberPath(0, "list"): And(
+					ContainSubstring("internal;"),
+					ContainSubstring(`set $mcp_member "test/token";`),
+					ContainSubstring("proxy_set_header Authorization $"+credentialVar+";"),
+					ContainSubstring("rewrite ^ /a break;"),
+					ContainSubstring(`proxy_set_header Accept-Encoding "";`),
+					ContainSubstring("proxy_buffering off;"),
+					ContainSubstring("proxy_read_timeout "+mcpListReadTimeout+";"),
+					ContainSubstring("proxy_connect_timeout "+mcpListReadTimeout+";"),
+					ContainSubstring("proxy_send_timeout "+mcpListReadTimeout+";"),
+					ContainSubstring("proxy_pass http://a_80;"),
+					Not(ContainSubstring("return 40")),
+				),
+				memberPath(0, "call"): And(
+					ContainSubstring("internal;"),
+					ContainSubstring(`set $mcp_member "test/token";`),
+					ContainSubstring("rewrite ^ /a break;"),
+					ContainSubstring("proxy_read_timeout "+mcpReadTimeout+";"),
+					ContainSubstring("proxy_ignore_headers X-Accel-Redirect;"),
+					ContainSubstring("proxy_pass http://a_80;"),
+					Not(ContainSubstring("Accept-Encoding")),
+					Not(ContainSubstring("proxy_connect_timeout")),
+				),
+				memberPath(1, "list"): And(
+					ContainSubstring(`proxy_set_header Authorization "";`),
+					ContainSubstring("rewrite ^ /b break;"),
+					ContainSubstring("proxy_pass http://b_80;"),
+					Not(ContainSubstring("mcp_member")),
+				),
+				memberPath(1, "call"): And(
+					ContainSubstring(`proxy_set_header Authorization "";`),
+					ContainSubstring("proxy_pass http://b_80;"),
+				),
+			},
+			expAbsent: []string{"Bearer", "include", "$group_mcp"},
 		},
 		{
 			name: "route that is not an MCP route",
 			expAbsent: []string{
 				"return 405;", "$http_mcp_method", "proxy_buffering off;", "proxy_read_timeout", "Authorization",
-				"mcp_member", "X-Accel-Redirect",
+				"mcp_member", "X-Accel-Redirect", "mcp_aggregator",
 			},
 		},
 	}
@@ -10431,6 +10505,11 @@ func TestExecuteServers_MCP(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
+			backendGroup := group
+			if test.backends != nil {
+				backendGroup.Backends = test.backends
+			}
+
 			rendered, _ := renderServers(dataplane.Configuration{
 				HTTPServers: []dataplane.VirtualServer{{
 					Hostname: "mcp.example.com",
@@ -10439,11 +10518,8 @@ func TestExecuteServers_MCP(t *testing.T) {
 						Path:     "/mcp",
 						PathType: dataplane.PathTypeExact,
 						MatchRules: []dataplane.MatchRule{{
-							MCP: test.mcp,
-							BackendGroup: dataplane.BackendGroup{
-								Source:   types.NamespacedName{Namespace: "test", Name: "mcp"},
-								Backends: []dataplane.Backend{{UpstreamName: "test_backend_80", Valid: true, Weight: 1}},
-							},
+							MCP:          test.mcp,
+							BackendGroup: backendGroup,
 							Filters: dataplane.HTTPFilters{
 								RequestURLRewrite: &dataplane.HTTPURLRewriteFilter{
 									Path: &dataplane.HTTPPathModifier{Type: dataplane.ReplaceFullPath, Replacement: "/member"},
@@ -10460,11 +10536,16 @@ func TestExecuteServers_MCP(t *testing.T) {
 			for _, s := range test.expAbsent {
 				g.Expect(rendered).ToNot(ContainSubstring(s))
 			}
+			for path, matcher := range test.locations {
+				g.Expect(locationBlock(rendered, path)).To(matcher, path)
+			}
 
 			// The member key is set before the rewrite, because "rewrite ... break" ends the rewrite directives.
-			if strings.Contains(rendered, "set $mcp_member") {
-				g.Expect(strings.Index(rendered, "set $mcp_member")).
-					To(BeNumerically("<", strings.Index(rendered, "rewrite ^ /member break;")))
+			for _, loc := range []string{rendered, locationBlock(rendered, memberPath(0, "call"))} {
+				if strings.Contains(loc, "set $mcp_member") {
+					g.Expect(strings.Index(loc, "set $mcp_member")).
+						To(BeNumerically("<", strings.Index(loc, " break;")))
+				}
 			}
 		})
 	}
@@ -10669,8 +10750,10 @@ func TestExecuteServers_MCPAuthenticationFilter(t *testing.T) {
 
 					mcp := &dataplane.MCPSettings{}
 					if withCredential {
-						mcp.CredentialFileID = dataplane.GenerateMCPCredentialFileID("test", "token")
-						mcp.CredentialSecret = credentialSecret
+						mcp.Members = []dataplane.MCPMember{{
+							CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
+							CredentialSecret: credentialSecret,
+						}}
 					}
 
 					rendered, _ := render(dataplane.MatchRule{
@@ -10730,6 +10813,64 @@ func TestExecuteServers_MCPAuthenticationFilter(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("the aggregator sets the auth headers on member requests", func(t *testing.T) {
+		t.Parallel()
+
+		jwt := &dataplane.AuthJWT{
+			SecretNamespace: "test", SecretName: "jwt", Realm: "r", AuthZProxySetHeaders: claimHeaders[:2],
+		}
+		extAuth := &dataplane.HTTPExternalAuthFilter{
+			InternalPath:           "/_ngf-internal-ext-auth",
+			UpstreamName:           "auth_80",
+			AllowedResponseHeaders: []string{"X-Ext"},
+		}
+		members := &dataplane.MCPSettings{Generation: "gen", Members: []dataplane.MCPMember{
+			{
+				Prefix:           "a",
+				CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
+				CredentialSecret: credentialSecret,
+			},
+			{Prefix: "b"},
+		}}
+		aggregated := group
+		aggregated.Backends = []dataplane.Backend{group.Backends[0], group.Backends[0]}
+		memberPath := func(idx int) string { return createInternalMCPMemberPath(aggregated.Name(), idx, mcpCallSuffix) }
+
+		for _, claimAuthorization := range []bool{true, false} {
+			t.Run(fmt.Sprintf("Authorization claim=%t", claimAuthorization), func(t *testing.T) {
+				t.Parallel()
+				g := NewWithT(t)
+
+				filter := *jwt
+				if !claimAuthorization {
+					filter.AuthZProxySetHeaders = claimHeaders[1:2]
+				}
+				rendered, _ := render(dataplane.MatchRule{
+					MCP:          members,
+					BackendGroup: aggregated,
+					Filters: dataplane.HTTPFilters{
+						AuthenticationFilter: &dataplane.AuthenticationFilter{JWT: &filter},
+						ExternalAuthFilter:   extAuth,
+					},
+				})
+				loc := locationBlock(rendered, "= /mcp")
+
+				g.Expect(loc).To(ContainSubstring("auth_request_set $ext_auth_response_x_ext $upstream_http_x_ext;"))
+				g.Expect(loc).To(ContainSubstring("mcp_aggregator_header X-Ext $ext_auth_response_x_ext;"))
+				g.Expect(loc).To(ContainSubstring("mcp_aggregator_header X-User $jwt_claim_sub;"))
+				g.Expect(loc).ToNot(ContainSubstring("proxy_set_header"))
+				// The member credential replaces the claim, and the claim replaces the client's Authorization header.
+				g.Expect(locationBlock(rendered, memberPath(0))).To(ContainSubstring(credentialHeader))
+				if claimAuthorization {
+					g.Expect(loc).To(ContainSubstring("mcp_aggregator_header authorization $jwt_claim_token;"))
+					g.Expect(locationBlock(rendered, memberPath(1))).ToNot(ContainSubstring("Authorization"))
+				} else {
+					g.Expect(locationBlock(rendered, memberPath(1))).To(ContainSubstring(`proxy_set_header Authorization "";`))
+				}
+			})
+		}
+	})
 }
 
 func TestExecuteServers_MCPSnippetsFilter(t *testing.T) {
@@ -10745,10 +10886,10 @@ func TestExecuteServers_MCPSnippetsFilter(t *testing.T) {
 				Path:     "/mcp",
 				PathType: dataplane.PathTypeExact,
 				MatchRules: []dataplane.MatchRule{{
-					MCP: &dataplane.MCPSettings{
+					MCP: &dataplane.MCPSettings{Members: []dataplane.MCPMember{{
 						CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
 						CredentialSecret: credentialSecret,
-					},
+					}}},
 					BackendGroup: dataplane.BackendGroup{
 						Source:   types.NamespacedName{Namespace: "test", Name: "mcp"},
 						Backends: []dataplane.Backend{{UpstreamName: "test_backend_80", Valid: true, Weight: 1}},

@@ -254,6 +254,7 @@ func StartManager(cfg config.Config) error {
 		serviceResolver:  resolver.NewServiceResolverImpl(mgr.GetClient(), endpointSliceOwnership),
 		generator: ngxcfg.NewGeneratorImpl(
 			cfg.Plus,
+			cfg.GatewayPodConfig.Version,
 			&cfg.UsageReportConfig,
 			&config.EndpointPickerConfig{
 				DisableTLS:    cfg.EndpointPickerDisableTLS,

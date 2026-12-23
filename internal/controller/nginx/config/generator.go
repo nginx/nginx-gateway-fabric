@@ -121,17 +121,20 @@ type Generator interface {
 type GeneratorImpl struct {
 	usageReportConfig    *ngfConfig.UsageReportConfig
 	endpointPickerConfig *ngfConfig.EndpointPickerConfig
+	version              string
 	plus                 bool
 }
 
 // NewGeneratorImpl creates a new GeneratorImpl.
 func NewGeneratorImpl(
 	plus bool,
+	version string,
 	usageReportConfig *ngfConfig.UsageReportConfig,
 	endpointPickerConfig *ngfConfig.EndpointPickerConfig,
 ) GeneratorImpl {
 	return GeneratorImpl{
 		plus:                 plus,
+		version:              version,
 		usageReportConfig:    usageReportConfig,
 		endpointPickerConfig: endpointPickerConfig,
 	}

@@ -481,22 +481,28 @@ func buildMCPCredentialMaps(servers []dataplane.VirtualServer) []shared.Map {
 	for _, s := range servers {
 		for _, rule := range s.PathRules {
 			for _, mr := range rule.MatchRules {
-				if mr.MCP == nil || mr.MCP.CredentialFileID == "" || mr.Filters.InvalidFilter != nil {
+				if mr.MCP == nil || mr.Filters.InvalidFilter != nil {
 					continue
 				}
 
-				variable := mcpCredentialVar(mr.MCP.CredentialSecret)
-				if _, exists := seen[variable]; exists {
-					continue
-				}
-				seen[variable] = struct{}{}
+				for _, m := range mr.MCP.Members {
+					if m.CredentialFileID == "" {
+						continue
+					}
 
-				credentialMaps = append(credentialMaps, shared.Map{
-					Source:     "$" + mcpMemberVar,
-					Variable:   "$" + variable,
-					Include:    generateAuthFileName(mr.MCP.CredentialFileID),
-					Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
-				})
+					variable := mcpCredentialVar(m.CredentialSecret)
+					if _, exists := seen[variable]; exists {
+						continue
+					}
+					seen[variable] = struct{}{}
+
+					credentialMaps = append(credentialMaps, shared.Map{
+						Source:     "$" + mcpMemberVar,
+						Variable:   "$" + variable,
+						Include:    generateAuthFileName(m.CredentialFileID),
+						Parameters: []shared.MapParameter{{Value: "default", Result: `""`}},
+					})
+				}
 			}
 		}
 	}

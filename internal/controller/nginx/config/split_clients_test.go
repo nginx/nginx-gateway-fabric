@@ -10,6 +10,7 @@ import (
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
@@ -983,10 +984,20 @@ func TestPercentOf(t *testing.T) {
 func TestBackendGroupNeedsSplit(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		msg      string
-		backends []dataplane.Backend
-		expSplit bool
+		msg       string
+		routeType graph.RouteType
+		backends  []dataplane.Backend
+		expSplit  bool
 	}{
+		{
+			msg:       "multiple MCPRoute members",
+			routeType: graph.RouteTypeMCP,
+			backends: []dataplane.Backend{
+				{UpstreamName: "backend1", Valid: true, Weight: 1},
+				{UpstreamName: "backend2", Valid: true, Weight: 1},
+			},
+			expSplit: false,
+		},
 		{
 			msg:      "empty backends",
 			backends: []dataplane.Backend{},
@@ -1058,8 +1069,9 @@ func TestBackendGroupNeedsSplit(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 			bg := dataplane.BackendGroup{
-				Source:   types.NamespacedName{Namespace: "test", Name: "hr"},
-				Backends: test.backends,
+				Source:    types.NamespacedName{Namespace: "test", Name: "hr"},
+				RouteType: test.routeType,
+				Backends:  test.backends,
 			}
 			result := backendGroupNeedsSplit(bg)
 			g.Expect(result).To(Equal(test.expSplit))

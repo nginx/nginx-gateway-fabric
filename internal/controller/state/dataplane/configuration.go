@@ -231,6 +231,7 @@ func BuildConfiguration(
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
 		InferenceEnabled:     modFlags.InferenceEnabled,
+		MCPEnabled:           modFlags.MCPEnabled,
 		BaseHTTPConfig:       baseHTTPConfig,
 		BaseStreamConfig:     baseStreamConfig,
 		Logging:              buildLogging(gateway),
@@ -1764,12 +1765,12 @@ func (hpr *hostPathRules) upsertRoute(
 			}
 		}
 
-		if rule.MCP != nil {
+		if rule.MCP != nil && len(rule.MCP.Members) == 1 {
 			// Requests are rewritten to the path of the member's MCP endpoint.
 			filters.RequestURLRewrite = &HTTPURLRewriteFilter{
 				Path: &HTTPPathModifier{
 					Type:        ReplaceFullPath,
-					Replacement: rule.MCP.Path,
+					Replacement: rule.MCP.Members[0].Path,
 				},
 			}
 		}
@@ -2612,16 +2613,25 @@ func GenerateMCPCredentialKey(namespace, name string) string {
 }
 
 // convertGraphMCP converts the MCP settings of a graph rule into the MCP settings of a MatchRule.
-// The credential is only referenced when it is usable, because that is the only case in which its file exists.
+// A credential is only referenced when it is usable, because that is the only case in which its file exists.
 func convertGraphMCP(mcp *graph.MCPRuleSettings) *MCPSettings {
 	if mcp == nil {
 		return nil
 	}
 
-	settings := &MCPSettings{}
-	if mcp.Token != "" {
-		settings.CredentialFileID = GenerateMCPCredentialFileID(mcp.CredentialSecret.Namespace, mcp.CredentialSecret.Name)
-		settings.CredentialSecret = *mcp.CredentialSecret
+	settings := &MCPSettings{
+		Generation: mcp.Generation,
+		Members:    make([]MCPMember, 0, len(mcp.Members)),
+	}
+
+	for _, m := range mcp.Members {
+		member := MCPMember{Prefix: m.Prefix, Path: m.Path}
+		if m.Token != "" {
+			member.CredentialFileID = GenerateMCPCredentialFileID(m.CredentialSecret.Namespace, m.CredentialSecret.Name)
+			member.CredentialSecret = *m.CredentialSecret
+		}
+
+		settings.Members = append(settings.Members, member)
 	}
 
 	return settings
@@ -2646,15 +2656,21 @@ func buildMCPCredentialFiles(gateway *graph.Gateway) map[AuthFileID]AuthFileData
 			}
 
 			for _, rule := range route.Spec.Rules {
-				if !rule.ValidMatches || !rule.Filters.Valid || rule.MCP == nil || rule.MCP.Token == "" {
+				if !rule.ValidMatches || !rule.Filters.Valid || rule.MCP == nil {
 					continue
 				}
 
-				secret := rule.MCP.CredentialSecret
-				id := GenerateMCPCredentialFileID(secret.Namespace, secret.Name)
-				files[id] = AuthFileData(fmt.Sprintf(
-					"%q \"Bearer %s\";\n", GenerateMCPCredentialKey(secret.Namespace, secret.Name), rule.MCP.Token,
-				))
+				for _, m := range rule.MCP.Members {
+					if m.Token == "" {
+						continue
+					}
+
+					secret := m.CredentialSecret
+					id := GenerateMCPCredentialFileID(secret.Namespace, secret.Name)
+					files[id] = AuthFileData(fmt.Sprintf(
+						"%q \"Bearer %s\";\n", GenerateMCPCredentialKey(secret.Namespace, secret.Name), m.Token,
+					))
+				}
 			}
 		}
 	}
@@ -2668,6 +2684,8 @@ type moduleFlags struct {
 	GuardrailsEnabled bool
 	// InferenceEnabled is true when at least one location has inference backends.
 	InferenceEnabled bool
+	// MCPEnabled is true when at least one MCPRoute rule has more than one member.
+	MCPEnabled bool
 }
 
 // detectModuleFlags iterates the given server groups once and returns which optional
@@ -2684,10 +2702,13 @@ func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
 					if mr.Guardrails != nil {
 						flags.GuardrailsEnabled = true
 					}
+					if mr.MCP != nil && len(mr.MCP.Members) > 1 {
+						flags.MCPEnabled = true
+					}
 				}
 			}
 		}
-		if flags.GuardrailsEnabled && flags.InferenceEnabled {
+		if flags.GuardrailsEnabled && flags.InferenceEnabled && flags.MCPEnabled {
 			return flags
 		}
 	}

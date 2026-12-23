@@ -17,6 +17,10 @@ load_module modules/libai_guardrails.so;
 load_module modules/libinference.so;
 {{ end -}}
 
+{{ if .Conf.MCPEnabled -}}
+load_module modules/libmcp_aggregator.so;
+{{ end -}}
+
 error_log stderr {{ .Conf.Logging.ErrorLevel }}{{ if eq .Conf.Logging.ErrorLogFormat "json" }} json{{ end }};
 
 worker_processes {{ .Conf.WorkerProcesses }};

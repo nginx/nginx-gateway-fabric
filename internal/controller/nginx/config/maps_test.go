@@ -1662,10 +1662,10 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 	t.Parallel()
 
 	rule := func(ns, name string) dataplane.MatchRule {
-		return dataplane.MatchRule{MCP: &dataplane.MCPSettings{
+		return dataplane.MatchRule{MCP: &dataplane.MCPSettings{Members: []dataplane.MCPMember{{
 			CredentialFileID: dataplane.GenerateMCPCredentialFileID(ns, name),
 			CredentialSecret: types.NamespacedName{Namespace: ns, Name: name},
-		}}
+		}}}}
 	}
 
 	g := NewWithT(t)
@@ -1673,7 +1673,7 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 	// No credential: nothing to map.
 	g.Expect(buildMCPCredentialMaps([]dataplane.VirtualServer{{
 		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{
-			{}, {MCP: &dataplane.MCPSettings{}},
+			{}, {MCP: &dataplane.MCPSettings{}}, {MCP: &dataplane.MCPSettings{Members: []dataplane.MCPMember{{}}}},
 		}}},
 	}})).To(BeEmpty())
 
@@ -1685,12 +1685,16 @@ func TestBuildMCPCredentialMaps(t *testing.T) {
 		PathRules: []dataplane.PathRule{{MatchRules: []dataplane.MatchRule{invalid}}},
 	}})).To(BeEmpty())
 
+	// One rule whose members have different credentials.
+	multiMember := rule("ns", "mcp_cred")
+	multiMember.MCP.Members = append(multiMember.MCP.Members, dataplane.MCPMember{}, rule("ns", "mcp.cred").MCP.Members[0])
+
 	maps := buildMCPCredentialMaps([]dataplane.VirtualServer{
 		{PathRules: []dataplane.PathRule{
 			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp-cred"), rule("ns", "mcp-cred")}},
 		}},
 		{PathRules: []dataplane.PathRule{
-			{MatchRules: []dataplane.MatchRule{rule("ns", "mcp_cred"), rule("ns", "mcp.cred")}},
+			{MatchRules: []dataplane.MatchRule{multiMember}},
 		}},
 		{PathRules: []dataplane.PathRule{
 			{MatchRules: []dataplane.MatchRule{rule("a-b", "hc"), rule("a", "hb-c")}},

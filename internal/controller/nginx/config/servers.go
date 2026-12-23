@@ -32,7 +32,7 @@ var serversTemplate = gotemplate.Must(
 		},
 		"isTrue":             func(value *bool) bool { return value != nil && *value },
 		"headerToNginxVar":   headerToNginxVar,
-		"extAuthResponseVar": func(h string) string { return extAuthResponseVarPrefix + headerToNginxVar(h) },
+		"extAuthResponseVar": extAuthResponseVar,
 		"upstreamHTTPVar":    func(h string) string { return upstreamHTTPVarPrefix + headerToNginxVar(h) },
 	}).Parse(serversTemplateText),
 )
@@ -40,6 +40,11 @@ var serversTemplate = gotemplate.Must(
 // headerToNginxVar converts an HTTP header name to its NGINX variable form.
 func headerToNginxVar(h string) string {
 	return strings.ToLower(strings.ReplaceAll(h, "-", "_"))
+}
+
+// extAuthResponseVar returns the NGINX variable that stores an auth response header.
+func extAuthResponseVar(h string) string {
+	return extAuthResponseVarPrefix + headerToNginxVar(h)
 }
 
 const (
@@ -82,6 +87,11 @@ const (
 	mcpProtocolVersion = "2026-07-28"
 	// mcpReadTimeout is the proxy_read_timeout of MCPRoute members. It is long enough for streamed (SSE) responses.
 	mcpReadTimeout = "1h"
+	// mcpListReadTimeout is the proxy_read_timeout of the list requests that the aggregator sends to members.
+	mcpListReadTimeout = "10s"
+	// mcpListSuffix and mcpCallSuffix name the internal list and call locations of a member.
+	mcpListSuffix = "list"
+	mcpCallSuffix = "call"
 )
 
 // misdirectedRequestSNIVar returns the NGINX variable name for the SNI-derived listener ID for a given port.
@@ -156,6 +166,7 @@ func (g GeneratorImpl) executeServers(
 		APIKeySafeLogPath:        apiKeySafeLogPath,
 		APIKeySafeLogFormatName:  dataplane.APIKeySafeLogFormatName,
 		APIKeySafeLogDisable:     apiKeySafeLogDisable,
+		Version:                  g.version,
 		IPFamily:                 getIPFamily(conf.BaseHTTPConfig),
 		Plus:                     g.plus,
 		RewriteClientIP:          getRewriteClientIPSettings(conf.BaseHTTPConfig.RewriteClientIPSettings),
@@ -622,6 +633,8 @@ func createLocations(
 				eppTLS)...,
 			)
 		}
+
+		locs = append(locs, createMCPMemberLocations(rule, keepAliveCheck, disableBaseProxySetHeaders)...)
 	}
 
 	locs = append(locs, createOIDCLocations(server.PathRules)...)
@@ -1270,7 +1283,12 @@ func updateLocation(
 	location = updateLocationExternalAuthFilter(location, filters.ExternalAuthFilter)
 	location = updateLocationCORSFilter(location, filters.CORSFilter, serverID, pathRuleIndex, matchRuleIndex)
 	location = updateLocationGuardrails(location, matchRule.Guardrails)
-	location = updateLocationMCP(location, matchRule.MCP)
+	location = updateLocationMCP(location, matchRule)
+
+	if location.MCP != nil && location.MCP.Aggregator != nil {
+		// The member locations proxy the requests.
+		return location
+	}
 
 	if filters.RequestRedirect != nil {
 		return updateLocationRedirectFilter(location, filters.RequestRedirect, listenerPort, pathRule)
@@ -1368,57 +1386,175 @@ func updateLocationGuardrails(
 	return location
 }
 
-// updateLocationMCP applies the settings for proxying MCP traffic to a member of an MCPRoute, if present.
-func updateLocationMCP(location http.Location, mcp *dataplane.MCPSettings) http.Location {
+// updateLocationMCP applies the settings for the MCP traffic of an MCPRoute rule, if present.
+func updateLocationMCP(location http.Location, matchRule dataplane.MatchRule) http.Location {
+	mcp := matchRule.MCP
 	if mcp == nil {
 		return location
 	}
 
-	cfg := &http.MCPConfig{ReadTimeout: mcpReadTimeout}
-	if mcp.CredentialFileID != "" {
-		cfg.CredentialVar = mcpCredentialVar(mcp.CredentialSecret)
-		cfg.CredentialKey = dataplane.GenerateMCPCredentialKey(mcp.CredentialSecret.Namespace, mcp.CredentialSecret.Name)
+	location.MCPProtocolVersion = mcpProtocolVersion
 
-		// The credential is the only Authorization header the member receives.
-		if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil {
-			location.AuthJWT.AuthZConfig.ProxySetHeaders = dropAuthorizationHeaders(
-				location.AuthJWT.AuthZConfig.ProxySetHeaders,
-			)
-		}
-
-		if location.AuthOIDC != nil && location.AuthOIDC.AuthZConfig != nil {
-			location.AuthOIDC.AuthZConfig.ProxySetHeaders = dropAuthorizationHeaders(
-				location.AuthOIDC.AuthZConfig.ProxySetHeaders,
-			)
-		}
-	} else {
-		cfg.ClearAuthorization = !claimSetsAuthorization(location)
+	if len(mcp.Members) > 1 {
+		location.MCP = &http.MCPConfig{Aggregator: createMCPAggregator(location, matchRule)}
+		return location
 	}
 
-	location.MCP = cfg
-	location.MCPProtocolVersion = mcpProtocolVersion
+	var member dataplane.MCPMember
+	if len(mcp.Members) == 1 {
+		member = mcp.Members[0]
+	}
+
+	location.MCP = createMCPMemberConfig(member, mcpReadTimeout, !claimSetsAuthorization(location))
+	if location.MCP.CredentialVar != "" {
+		// The credential is the only Authorization header the member receives.
+		for _, authZ := range authZConfigs(location) {
+			authZ.ProxySetHeaders = slices.DeleteFunc(authZ.ProxySetHeaders, isAuthorizationHeader)
+		}
+	}
 
 	return location
 }
 
-// claimSetsAuthorization returns true if a JWT or OIDC claim header on the location is named Authorization.
-func claimSetsAuthorization(location http.Location) bool {
-	isAuthorization := func(h http.Header) bool { return strings.EqualFold(h.Name, extAuthAuthorizationHeader) }
-
-	if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil &&
-		slices.ContainsFunc(location.AuthJWT.AuthZConfig.ProxySetHeaders, isAuthorization) {
-		return true
+// createMCPMemberConfig returns the settings for proxying to a member. A member without a credential gets no
+// Authorization header if clearAuthorization is set.
+func createMCPMemberConfig(member dataplane.MCPMember, readTimeout string, clearAuthorization bool) *http.MCPConfig {
+	cfg := &http.MCPConfig{ReadTimeout: readTimeout}
+	if member.CredentialFileID == "" {
+		cfg.ClearAuthorization = clearAuthorization
+		return cfg
 	}
 
-	return location.AuthOIDC != nil && location.AuthOIDC.AuthZConfig != nil &&
-		slices.ContainsFunc(location.AuthOIDC.AuthZConfig.ProxySetHeaders, isAuthorization)
+	secret := member.CredentialSecret
+	cfg.CredentialVar = mcpCredentialVar(secret)
+	cfg.CredentialKey = dataplane.GenerateMCPCredentialKey(secret.Namespace, secret.Name)
+
+	return cfg
 }
 
-// dropAuthorizationHeaders removes the headers named Authorization (case-insensitive).
-func dropAuthorizationHeaders(headers []http.Header) []http.Header {
-	return slices.DeleteFunc(headers, func(h http.Header) bool {
-		return strings.EqualFold(h.Name, extAuthAuthorizationHeader)
+// createMCPAggregator returns the aggregator settings of a rule with multiple members. The aggregator sets the
+// headers of the auth filters on the member requests, as the location doesn't proxy.
+func createMCPAggregator(location http.Location, matchRule dataplane.MatchRule) *http.MCPAggregator {
+	group := matchRule.BackendGroup.Name()
+	aggregator := &http.MCPAggregator{
+		Generation: matchRule.MCP.Generation,
+		Members:    make([]http.MCPAggregatorMember, 0, len(matchRule.MCP.Members)),
+		Headers:    authProxySetHeaders(location),
+	}
+
+	for _, authZ := range authZConfigs(location) {
+		authZ.ProxySetHeaders = nil
+	}
+
+	for i, m := range matchRule.MCP.Members {
+		aggregator.Members = append(aggregator.Members, http.MCPAggregatorMember{
+			Prefix:   m.Prefix,
+			ListPath: createInternalMCPMemberPath(group, i, mcpListSuffix),
+			CallPath: createInternalMCPMemberPath(group, i, mcpCallSuffix),
+		})
+	}
+
+	return aggregator
+}
+
+// createMCPMemberLocations creates the internal locations that the aggregator sends the list requests and redirects
+// the other requests of each member to, for the rules with multiple members.
+func createMCPMemberLocations(
+	rule dataplane.PathRule,
+	keepAliveCheck keepAliveChecker,
+	disableBaseProxySetHeaders []string,
+) []http.Location {
+	var locs []http.Location
+	seen := make(map[string]struct{})
+
+	for _, r := range rule.MatchRules {
+		group := r.BackendGroup.Name()
+		if _, ok := seen[group]; ok || r.MCP == nil || len(r.MCP.Members) < 2 || r.Filters.InvalidFilter != nil {
+			continue
+		}
+		seen[group] = struct{}{}
+
+		auth := updateLocationExternalAuthFilter(
+			updateLocationAuthenticationFilter(http.Location{}, r.Filters.AuthenticationFilter),
+			r.Filters.ExternalAuthFilter,
+		)
+		clearAuthorization := !slices.ContainsFunc(authProxySetHeaders(auth), isAuthorizationHeader)
+
+		for i, m := range r.MCP.Members {
+			member := dataplane.MatchRule{
+				BackendGroup: r.BackendGroup,
+				Filters: dataplane.HTTPFilters{RequestURLRewrite: &dataplane.HTTPURLRewriteFilter{
+					Path: &dataplane.HTTPPathModifier{Type: dataplane.ReplaceFullPath, Replacement: m.Path},
+				}},
+			}
+			member.BackendGroup.Backends = []dataplane.Backend{r.BackendGroup.Backends[i]}
+
+			for _, suffix := range []string{mcpListSuffix, mcpCallSuffix} {
+				loc := http.Location{Path: createInternalMCPMemberPath(group, i, suffix), Type: http.InternalLocationType}
+				loc = updateLocationRewriteFilter(loc, member.Filters.RequestURLRewrite, rule)
+				loc = updateLocationProxySettings(loc, member, false, false, keepAliveCheck, disableBaseProxySetHeaders)
+				loc.MCP = createMCPMemberConfig(m, mcpReadTimeout, clearAuthorization)
+				if suffix == mcpListSuffix {
+					// The aggregator parses list responses, so they must not be compressed.
+					loc.ProxySetHeaders = forceStripAcceptEncoding(loc.ProxySetHeaders)
+					// The member request must not outlive the aggregator's list deadline.
+					loc.MCP.ReadTimeout = mcpListReadTimeout
+					loc.MCP.ConnectTimeout = mcpListReadTimeout
+				}
+
+				locs = append(locs, loc)
+			}
+		}
+	}
+
+	return locs
+}
+
+// createInternalMCPMemberPath returns the path of an internal location of a member. Hex encoding preserves the
+// globally unique backend group name without introducing URI or NGINX configuration metacharacters.
+func createInternalMCPMemberPath(groupName string, memberIdx int, suffix string) string {
+	return fmt.Sprintf("%s-mcp-%x-member%d-%s", http.InternalRoutePathPrefix, groupName, memberIdx, suffix)
+}
+
+// authProxySetHeaders returns the headers that the auth filters of the location set on proxied requests.
+func authProxySetHeaders(location http.Location) []http.Header {
+	var headers []http.Header
+	for _, authZ := range authZConfigs(location) {
+		headers = append(headers, authZ.ProxySetHeaders...)
+	}
+
+	if location.AuthExternalRequest != nil {
+		for _, h := range location.AuthExternalRequest.AllowedResponseHeaders {
+			headers = append(headers, http.Header{Name: h, Value: extAuthResponseVar(h)})
+		}
+	}
+
+	return headers
+}
+
+// authZConfigs returns the JWT and OIDC claim settings of the location.
+func authZConfigs(location http.Location) []*http.AuthZConfig {
+	var configs []*http.AuthZConfig
+	if location.AuthJWT != nil && location.AuthJWT.AuthZConfig != nil {
+		configs = append(configs, location.AuthJWT.AuthZConfig)
+	}
+
+	if location.AuthOIDC != nil && location.AuthOIDC.AuthZConfig != nil {
+		configs = append(configs, location.AuthOIDC.AuthZConfig)
+	}
+
+	return configs
+}
+
+// claimSetsAuthorization returns true if a JWT or OIDC claim header on the location is named Authorization.
+func claimSetsAuthorization(location http.Location) bool {
+	return slices.ContainsFunc(authZConfigs(location), func(authZ *http.AuthZConfig) bool {
+		return slices.ContainsFunc(authZ.ProxySetHeaders, isAuthorizationHeader)
 	})
+}
+
+func isAuthorizationHeader(h http.Header) bool {
+	return strings.EqualFold(h.Name, extAuthAuthorizationHeader)
 }
 
 func createHealthCheckServer(upstreams []http.Upstream) http.Server {

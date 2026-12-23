@@ -182,7 +182,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 	tests := []struct {
 		validator       *validationfakes.HTTPFieldsValidatorMock
 		name            string
-		expectedMCP     *MCPRuleSettings
+		expectedMembers []MCPMember
 		expectedReasons []string
 		expectedMatches []gatewayv1.HTTPRouteMatch
 		rules           []ngfAPI.MCPRouteRule
@@ -198,7 +198,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   true,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedMembers: []MCPMember{{Prefix: "svc", Path: "/"}},
 		},
 		{
 			name: "match path and member path",
@@ -212,7 +212,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   true,
 			expectedMatches: exactMatches("/mcp"),
 			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: "/member"},
+			expectedMembers: []MCPMember{{Prefix: "svc", Path: "/member"}},
 		},
 		{
 			name: "valid credential",
@@ -225,11 +225,12 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   true,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP: &MCPRuleSettings{
+			expectedMembers: []MCPMember{{
+				Prefix:           "svc",
 				Path:             "/",
 				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "valid-token"},
 				Token:            "test-token",
-			},
+			}},
 		},
 		{
 			name: "credential Secret does not exist",
@@ -242,10 +243,11 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   true,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP: &MCPRuleSettings{
+			expectedMembers: []MCPMember{{
+				Prefix:           "svc",
 				Path:             "/",
 				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "missing"},
-			},
+			}},
 			expectedReasons: []string{string(conditions.RouteReasonSecretNotFound)},
 		},
 		{
@@ -259,10 +261,11 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   true,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP: &MCPRuleSettings{
+			expectedMembers: []MCPMember{{
+				Prefix:           "svc",
 				Path:             "/",
 				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "missing-key"},
-			},
+			}},
 			expectedReasons: []string{string(conditions.RouteReasonInvalidSecret)},
 		},
 		{
@@ -276,35 +279,56 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   true,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP: &MCPRuleSettings{
+			expectedMembers: []MCPMember{{
+				Prefix:           "svc",
 				Path:             "/",
 				CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "bad-token"},
-			},
+			}},
 			expectedReasons: []string{string(conditions.RouteReasonInvalidSecret)},
 		},
 		{
-			name: "only the first backendRef is used",
+			name: "every backendRef is a member with its own prefix, path and credential",
 			rules: []ngfAPI.MCPRouteRule{
 				{
 					Name: "rule",
 					BackendRefs: []ngfAPI.MCPRouteBackendRef{
 						createMCPBackendRef("first"),
-						createMCPBackendRef("second"),
+						func() ngfAPI.MCPRouteBackendRef {
+							ref := withCredential("valid-token")
+							ref.Name = "second"
+							ref.Prefix = helpers.GetPointer("two")
+							ref.Path = helpers.GetPointer("/mcp")
+							return ref
+						}(),
+						withCredential("missing"),
 					},
 				},
 			},
 			expectedValid:   true,
 			expectedMatches: defaultMatches,
-			expectedBackend: []string{"first"},
-			expectedMCP:     &MCPRuleSettings{Path: "/"},
-			expectedReasons: []string{string(conditions.RouteReasonUnsupportedField)},
+			expectedBackend: []string{"first", "second", "svc"},
+			expectedMembers: []MCPMember{
+				{Prefix: "first", Path: "/"},
+				{
+					Prefix:           "two",
+					Path:             "/mcp",
+					CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "valid-token"},
+					Token:            "test-token",
+				},
+				{
+					Prefix:           "svc",
+					Path:             "/",
+					CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "missing"},
+				},
+			},
+			expectedReasons: []string{string(conditions.RouteReasonSecretNotFound)},
 		},
 		{
 			name:            "rule without backendRefs",
 			rules:           []ngfAPI.MCPRouteRule{{Name: "rule"}},
 			expectedValid:   true,
 			expectedMatches: defaultMatches,
-			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedMembers: []MCPMember{},
 		},
 		{
 			name: "path match type other than Exact is invalid",
@@ -325,7 +349,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   false,
 			expectedMatches: exactMatches("/mcp"),
 			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedMembers: []MCPMember{{Prefix: "svc", Path: "/"}},
 			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
 		},
 		{
@@ -340,7 +364,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   false,
 			expectedMatches: exactMatches("/_ngf-internal-mcp"),
 			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: "/"},
+			expectedMembers: []MCPMember{{Prefix: "svc", Path: "/"}},
 			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
 		},
 		{
@@ -357,7 +381,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   false,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: "/bad"},
+			expectedMembers: []MCPMember{{Prefix: "svc", Path: "/bad"}},
 			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
 		},
 		{
@@ -368,7 +392,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   false,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: `/bad"path`},
+			expectedMembers: []MCPMember{{Prefix: "svc", Path: `/bad"path`}},
 			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
 		},
 		{
@@ -379,7 +403,7 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			expectedValid:   false,
 			expectedMatches: defaultMatches,
 			expectedBackend: []string{"svc"},
-			expectedMCP:     &MCPRuleSettings{Path: "/my%20tool"},
+			expectedMembers: []MCPMember{{Prefix: "svc", Path: "/my%20tool"}},
 			expectedReasons: []string{string(gatewayv1.RouteReasonUnsupportedValue)},
 		},
 	}
@@ -409,7 +433,8 @@ func TestProcessMCPRouteRules(t *testing.T) {
 			g.Expect(rule.ValidMatches).To(Equal(test.expectedValid))
 			g.Expect(rule.Filters.Valid).To(BeTrue())
 			g.Expect(rule.Matches).To(Equal(test.expectedMatches))
-			g.Expect(rule.MCP).To(Equal(test.expectedMCP))
+			g.Expect(rule.MCP.Members).To(Equal(test.expectedMembers))
+			g.Expect(rule.MCP.Generation).To(HaveLen(16))
 
 			backends := make([]string, 0, len(rule.RouteBackendRefs))
 			for _, ref := range rule.RouteBackendRefs {
@@ -812,9 +837,54 @@ func TestBuildGraph_MCPRoute(t *testing.T) {
 	g.Expect(route.Spec.Rules[0].BackendRefs).To(HaveLen(1))
 	g.Expect(route.Spec.Rules[0].BackendRefs[0].Valid).To(BeTrue())
 	g.Expect(route.Spec.Rules[0].BackendRefs[0].SvcNsName).To(Equal(client.ObjectKeyFromObject(svc)))
-	g.Expect(route.Spec.Rules[0].MCP.Token).To(Equal("abc"))
+	g.Expect(route.Spec.Rules[0].MCP.Members[0].Token).To(Equal("abc"))
 	g.Expect(gr.ReferencedSecrets).To(HaveKey(client.ObjectKeyFromObject(tokenSecret)))
 	g.Expect(gr.ReferencedServices).To(HaveKey(client.ObjectKeyFromObject(svc)))
+}
+
+func TestMCPGeneration(t *testing.T) {
+	t.Parallel()
+
+	routeNsName := types.NamespacedName{Namespace: "test", Name: "mcp"}
+	rule := func(mutate func(*ngfAPI.MCPRouteRule)) ngfAPI.MCPRouteRule {
+		r := ngfAPI.MCPRouteRule{
+			Name:        "rule",
+			BackendRefs: []ngfAPI.MCPRouteBackendRef{createMCPBackendRef("a"), createMCPBackendRef("b")},
+		}
+		if mutate != nil {
+			mutate(&r)
+		}
+		return r
+	}
+
+	g := NewWithT(t)
+
+	base := mcpGeneration(routeNsName, rule(nil))
+	g.Expect(mcpGeneration(routeNsName, rule(nil))).To(Equal(base))
+
+	changes := map[string]string{
+		"route": mcpGeneration(types.NamespacedName{Namespace: "test", Name: "other"}, rule(nil)),
+		"rule":  mcpGeneration(routeNsName, rule(func(r *ngfAPI.MCPRouteRule) { r.Name = "other" })),
+		"prefix": mcpGeneration(routeNsName, rule(func(r *ngfAPI.MCPRouteRule) {
+			r.BackendRefs[0].Prefix = helpers.GetPointer("x")
+		})),
+		"path": mcpGeneration(routeNsName, rule(func(r *ngfAPI.MCPRouteRule) {
+			r.BackendRefs[0].Path = helpers.GetPointer("/x")
+		})),
+		"port": mcpGeneration(routeNsName, rule(func(r *ngfAPI.MCPRouteRule) {
+			r.BackendRefs[1].Port = helpers.GetPointer[gatewayv1.PortNumber](81)
+		})),
+		"order": mcpGeneration(routeNsName, rule(func(r *ngfAPI.MCPRouteRule) {
+			r.BackendRefs[0], r.BackendRefs[1] = r.BackendRefs[1], r.BackendRefs[0]
+		})),
+		"member removed": mcpGeneration(routeNsName, rule(func(r *ngfAPI.MCPRouteRule) {
+			r.BackendRefs = r.BackendRefs[:1]
+		})),
+	}
+
+	for name, gen := range changes {
+		g.Expect(gen).ToNot(Equal(base), name)
+	}
 }
 
 func TestParseBearerToken(t *testing.T) {
