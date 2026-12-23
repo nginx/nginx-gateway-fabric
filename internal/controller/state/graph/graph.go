@@ -511,12 +511,15 @@ func BuildGraph(
 		listenerSets,
 	)
 
+	// buildReferencedBackends must run before addBackendRefsToRouteRules so that Valid and
+	// SessionPersistenceConfig are set on each ReferencedBackend before backend refs are resolved.
 	referencedBackends := buildReferencedBackends(
 		routes,
 		gws,
 		state.Backends,
 		listenerSets,
 		resourceResolver,
+		validators.HTTPFieldsValidator,
 		logger,
 	)
 

@@ -1504,11 +1504,6 @@ func newBackendGroup(
 		// Check if this backend is an ExternalName service
 		externalHostname := getExternalHostname(ref.SvcNsName, referencedServices)
 
-		var appProtocol string
-		if ref.ServicePort.AppProtocol != nil {
-			appProtocol = *ref.ServicePort.AppProtocol
-		}
-
 		var verifyTLS *VerifyTLS
 		if ref.BackendTLS != nil {
 			verifyTLS = convertBackendTLSConfig(ref.BackendTLS)
@@ -1523,7 +1518,7 @@ func newBackendGroup(
 			VerifyTLS:            verifyTLS,
 			EndpointPickerConfig: eppRef,
 			ExternalHostname:     externalHostname,
-			AppProtocol:          appProtocol,
+			AppProtocol:          ref.AppProtocol,
 		})
 	}
 

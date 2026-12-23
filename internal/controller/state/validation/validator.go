@@ -35,6 +35,7 @@ type HTTPFieldsValidator interface {
 	ValidateFilterHeaderName(name string) error
 	ValidateFilterHeaderValue(value string) error
 	ValidatePath(path string) error
+	ValidateCookieName(name string) error
 	ValidateDuration(duration string) (string, error)
 }
 
@@ -101,4 +102,5 @@ func (SkipValidator) ValidateHostname(string) error                  { return ni
 func (SkipValidator) ValidateFilterHeaderName(string) error          { return nil }
 func (SkipValidator) ValidateFilterHeaderValue(string) error         { return nil }
 func (SkipValidator) ValidatePath(string) error                      { return nil }
+func (SkipValidator) ValidateCookieName(string) error                { return nil }
 func (SkipValidator) ValidateDuration(string) (string, error)        { return "", nil }

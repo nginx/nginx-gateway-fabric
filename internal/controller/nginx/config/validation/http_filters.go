@@ -14,6 +14,9 @@ type HTTPHeaderValidator struct{}
 // HTTPPathValidator validates values for path used in filters.
 type HTTPPathValidator struct{}
 
+// HTTPCookieNameValidator validates cookie names for session persistence.
+type HTTPCookieNameValidator struct{}
+
 var supportedRedirectSchemes = map[string]struct{}{
 	"http":  {},
 	"https": {},
@@ -60,4 +63,9 @@ var requestHeaderValueExamples = []string{"my-header-value", "$remote_addr", "ex
 
 func (HTTPHeaderValidator) ValidateFilterHeaderValue(value string) error {
 	return validateEscapedStringWithNginxVars(value, requestHeaderValueExamples)
+}
+
+// ValidateCookieName validates a session persistence cookie name for use in an NGINX sticky directive.
+func (HTTPCookieNameValidator) ValidateCookieName(name string) error {
+	return validateCookieName(name)
 }

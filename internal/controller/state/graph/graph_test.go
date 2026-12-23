@@ -2597,6 +2597,7 @@ func TestBuildGraph(t *testing.T) {
 					ValidateFilterHeaderNameFunc:       func(string) error { return nil },
 					ValidateFilterHeaderValueFunc:      func(string) error { return nil },
 					ValidatePathFunc:                   func(string) error { return nil },
+					ValidateCookieNameFunc:             func(string) error { return nil },
 					ValidateDurationFunc:               func(string) (string, error) { return "30m", nil },
 				}
 			}
