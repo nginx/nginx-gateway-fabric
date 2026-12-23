@@ -46,6 +46,38 @@ func TestUpstreamSettingsPolicyTargetRefKind(t *testing.T) {
 			},
 		},
 		{
+			name: "Validate TargetRefs of kind Service and InferencePool are allowed with keepAlive and zoneSize",
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  serviceKind,
+						Group: coreGroup,
+					},
+					{
+						Kind:  infPoolKind,
+						Group: inferenceGroup,
+					},
+				},
+				ZoneSize: helpers.GetPointer[ngfAPIv1alpha1.ZoneSize]("1m"),
+				KeepAlive: &ngfAPIv1alpha1.UpstreamKeepAlive{
+					Connections: helpers.GetPointer[int32](512),
+				},
+			},
+		},
+		{
+			name:       "Validate TargetRef of kind InferencePool with useClusterIP is not allowed",
+			wantErrors: []string{expectedInferencePoolUnsupportedFieldsError},
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  infPoolKind,
+						Group: inferenceGroup,
+					},
+				},
+				UseClusterIP: helpers.GetPointer(true),
+			},
+		},
+		{
 			name:       "Validate TargetRef of kind Gateway is not allowed",
 			wantErrors: []string{expectedTargetRefKindServiceError},
 			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
@@ -190,7 +222,8 @@ func TestUpstreamSettingsPolicyTargetRefGroup(t *testing.T) {
 			},
 		},
 		{
-			name: "Validate mixed TargetRef groups with valid core group passes due to current CEL rule",
+			name:       "Validate mixed TargetRef groups with one invalid group is not allowed",
+			wantErrors: []string{expectedTargetRefGroupCoreError},
 			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -200,6 +233,41 @@ func TestUpstreamSettingsPolicyTargetRefGroup(t *testing.T) {
 					{
 						Kind:  serviceKind,
 						Group: gatewayGroup,
+					},
+				},
+			},
+		},
+		{
+			name: "Validate InferencePool TargetRef with inference group is allowed",
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  infPoolKind,
+						Group: inferenceGroup,
+					},
+				},
+			},
+		},
+		{
+			name:       "Validate InferencePool TargetRef with core group is not allowed",
+			wantErrors: []string{expectedTargetRefGroupCoreError},
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  infPoolKind,
+						Group: coreGroup,
+					},
+				},
+			},
+		},
+		{
+			name:       "Validate Service TargetRef with inference group is not allowed",
+			wantErrors: []string{expectedTargetRefGroupCoreError},
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  serviceKind,
+						Group: inferenceGroup,
 					},
 				},
 			},
@@ -277,6 +345,23 @@ func TestUpstreamSettingsPolicyTargetRefNameUniqueness(t *testing.T) {
 					{
 						Kind:  serviceKind,
 						Group: emptyGroup,
+					},
+				},
+			},
+		},
+		{
+			name: "Validate a Service and an InferencePool with the same name are allowed",
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  serviceKind,
+						Group: coreGroup,
+						Name:  "shared-name",
+					},
+					{
+						Kind:  infPoolKind,
+						Group: inferenceGroup,
+						Name:  "shared-name",
 					},
 				},
 			},
@@ -435,6 +520,32 @@ func TestUpstreamSettingsPolicy_LoadBalancing(t *testing.T) {
 				HashMethodKey:       helpers.GetPointer(ngfAPIv1alpha1.HashMethodKey("$upstream_bytes_sent")),
 			},
 		},
+		{
+			name: "load balancing method with an InferencePool target, error expected",
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  infPoolKind,
+						Group: inferenceGroup,
+					},
+				},
+				LoadBalancingMethod: helpers.GetPointer(ngfAPIv1alpha1.LoadBalancingTypeRoundRobin),
+			},
+			wantErrors: []string{expectedInferencePoolUnsupportedFieldsError},
+		},
+		{
+			name: "hash key with an InferencePool target, error expected",
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  infPoolKind,
+						Group: inferenceGroup,
+					},
+				},
+				HashMethodKey: helpers.GetPointer(ngfAPIv1alpha1.HashMethodKey("$upstream_addr")),
+			},
+			wantErrors: []string{expectedInferencePoolUnsupportedFieldsError},
+		},
 	}
 
 	for _, tt := range tests {
@@ -585,6 +696,19 @@ func TestUpstreamSettingsPolicy_HealthChecks(t *testing.T) {
 				},
 			},
 			wantErrors: []string{expectedMandatoryPersistentError},
+		},
+		{
+			name: "health check with an InferencePool target, error expected",
+			spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
+					{
+						Kind:  infPoolKind,
+						Group: inferenceGroup,
+					},
+				},
+				HealthCheck: &ngfAPIv1alpha1.HealthCheck{},
+			},
+			wantErrors: []string{expectedInferencePoolUnsupportedFieldsError},
 		},
 	}
 

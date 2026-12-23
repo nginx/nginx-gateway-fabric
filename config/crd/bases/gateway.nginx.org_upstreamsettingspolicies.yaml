@@ -354,9 +354,13 @@ spec:
                 description: |-
                   TargetRefs identifies API object(s) to apply the policy to.
                   Objects must be in the same namespace as the policy.
-                  Support: Service
+                  Support: Service, InferencePool
 
-                  TargetRefs must be _distinct_. The `name` field must be unique for all targetRef entries in the UpstreamSettingsPolicy.
+                  When targeting an InferencePool, only ZoneSize and KeepAlive are supported, because the
+                  EndpointPicker selects the endpoint for each request.
+
+                  TargetRefs must be _distinct_. The `name` field must be unique for all targetRef entries of the same kind
+                  in the UpstreamSettingsPolicy.
                 items:
                   description: |-
                     LocalPolicyTargetReference identifies an API object to apply a direct or
@@ -390,12 +394,15 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-validations:
-                - message: 'TargetRefs Kind must be: Service'
-                  rule: self.all(t, t.kind=='Service')
-                - message: TargetRefs Group must be core
-                  rule: self.exists(t, t.group=='') || self.exists(t, t.group=='core')
+                - message: 'TargetRefs Kind must be one of: Service, InferencePool'
+                  rule: self.all(t, t.kind=='Service' || t.kind=='InferencePool')
+                - message: TargetRefs Group must be core for Service and inference.networking.k8s.io
+                    for InferencePool
+                  rule: 'self.all(t, t.kind==''InferencePool'' ? t.group==''inference.networking.k8s.io''
+                    : (t.group=='''' || t.group==''core''))'
                 - message: TargetRef Name must be unique
-                  rule: self.all(p1, self.exists_one(p2, p1.name == p2.name))
+                  rule: self.all(p1, self.exists_one(p2, p1.kind == p2.kind && p1.name
+                    == p2.name))
               useClusterIP:
                 description: |-
                   UseClusterIP configures NGINX to route to the Service ClusterIP and port instead of individual
@@ -429,6 +436,10 @@ spec:
               rule: '!(has(self.loadBalancingMethod) && (self.loadBalancingMethod
                 == ''hash'' || self.loadBalancingMethod == ''hash consistent'')) ||
                 has(self.hashMethodKey)'
+            - message: loadBalancingMethod, hashMethodKey, useClusterIP, and healthCheck
+                are not supported when targeting an InferencePool
+              rule: '!self.targetRefs.exists(t, t.kind == ''InferencePool'') || !(has(self.loadBalancingMethod)
+                || has(self.hashMethodKey) || has(self.useClusterIP) || has(self.healthCheck))'
           status:
             description: Status defines the state of the UpstreamSettingsPolicy.
             properties:

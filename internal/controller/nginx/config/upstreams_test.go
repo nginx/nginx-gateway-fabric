@@ -722,9 +722,9 @@ func TestCreateUpstream(t *testing.T) {
 	t.Parallel()
 	gen := GeneratorImpl{}
 	tests := []struct {
-		stateUpstream    dataplane.Upstream
 		msg              string
 		expectedUpstream http.Upstream
+		stateUpstream    dataplane.Upstream
 	}{
 		{
 			stateUpstream: dataplane.Upstream{
@@ -1212,6 +1212,44 @@ func TestCreateUpstream(t *testing.T) {
 			},
 			msg: "zone size override",
 		},
+		{
+			stateUpstream: dataplane.Upstream{
+				Name:          "inference-pool",
+				InferencePool: true,
+				Endpoints: []resolver.Endpoint{
+					{
+						Address: "10.0.0.1",
+						Port:    8000,
+					},
+				},
+				UpstreamSettings: upstreamsettings.UpstreamSettings{
+					KeepAlive: http.UpstreamKeepAlive{
+						Connections: helpers.GetPointer[int32](64),
+						Timeout:     "300s",
+					},
+					LoadBalancingMethod: string(ngfAPI.LoadBalancingTypeIPHash),
+				},
+				SessionPersistence: dataplane.SessionPersistenceConfig{
+					Name:        "session",
+					SessionType: dataplane.CookieBasedSessionPersistence,
+				},
+			},
+			expectedUpstream: http.Upstream{
+				Name:     "inference-pool",
+				ZoneSize: minCalculatedZoneSize,
+				Servers: []http.UpstreamServer{
+					{
+						Address: "10.0.0.1:8000",
+					},
+				},
+				KeepAlive: http.UpstreamKeepAlive{
+					Connections: helpers.GetPointer[int32](64),
+					Timeout:     "300s",
+				},
+				LoadBalancingMethod: inferenceLBMethod,
+			},
+			msg: "inference pool uses inference_peer and keeps keepalive settings",
+		},
 	}
 
 	for _, test := range tests {
@@ -1229,9 +1267,9 @@ func TestCreateUpstreamPlus(t *testing.T) {
 	gen := GeneratorImpl{plus: true}
 
 	tests := []struct {
-		stateUpstream    dataplane.Upstream
 		msg              string
 		expectedUpstream http.Upstream
+		stateUpstream    dataplane.Upstream
 	}{
 		{
 			msg: "with endpoints",
@@ -1625,9 +1663,9 @@ func TestCreateStreamUpstream(t *testing.T) {
 	gen := GeneratorImpl{}
 
 	tests := []struct {
-		stateUpstream    dataplane.Upstream
 		msg              string
 		expectedUpstream stream.Upstream
+		stateUpstream    dataplane.Upstream
 	}{
 		{
 			stateUpstream: dataplane.Upstream{

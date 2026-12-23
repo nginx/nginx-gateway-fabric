@@ -393,6 +393,13 @@ func (g *Graph) IsNGFPolicyRelevant(
 					return true
 				}
 			}
+		case inferenceAPIGroup:
+			if ref.Kind == kinds.InferencePool {
+				poolNsName := types.NamespacedName{Namespace: policy.GetNamespace(), Name: string(ref.Name)}
+				if g.inferencePoolIsReferenced(poolNsName) {
+					return true
+				}
+			}
 		}
 	}
 

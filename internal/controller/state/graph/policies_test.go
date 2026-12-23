@@ -39,6 +39,7 @@ func TestAttachPolicies(t *testing.T) {
 	t.Parallel()
 
 	policyGVK := schema.GroupVersionKind{Group: "Group", Version: "Version", Kind: "Policy"}
+	poolPolicyKey := createTestPolicyKey(policyGVK, "pool-policy")
 
 	createPolicy := func(targetRefsNames []string, refKind v1.Kind) *Policy {
 		targetRefs := make([]PolicyTargetRef, 0, len(targetRefsNames))
@@ -132,6 +133,7 @@ func TestAttachPolicies(t *testing.T) {
 		for _, r := range graph.ReferencedServices {
 			g.Expect(r.Policies).To(HaveLen(1))
 		}
+		g.Expect(graph.NGFPolicies[poolPolicyKey].Ancestors).To(HaveLen(1))
 	}
 
 	expectNoAttachmentList := []func(g *WithT, graph *Graph){
@@ -147,6 +149,13 @@ func TestAttachPolicies(t *testing.T) {
 	}
 
 	getPolicies := func() map[PolicyKey]*Policy {
+		// Targeting both the pool and its Service still attaches once.
+		poolPolicy := createPolicy([]string{"pool"}, kinds.InferencePool)
+		poolPolicy.TargetRefs = append(poolPolicy.TargetRefs, PolicyTargetRef{
+			Kind:   kinds.Service,
+			Group:  "core",
+			Nsname: types.NamespacedName{Namespace: testNs, Name: "pool-pool-svc"},
+		})
 		return map[PolicyKey]*Policy{
 			createTestPolicyKey(policyGVK, "gw-policy1"): createPolicy([]string{"gateway", "gateway1"}, kinds.Gateway),
 			createTestPolicyKey(policyGVK, "route-policy1"): createPolicy(
@@ -155,6 +164,7 @@ func TestAttachPolicies(t *testing.T) {
 			),
 			createTestPolicyKey(policyGVK, "grpc-route-policy1"): createPolicy([]string{"grpc-route"}, kinds.GRPCRoute),
 			createTestPolicyKey(policyGVK, "svc-policy"):         createPolicy([]string{"svc-1"}, kinds.Service),
+			poolPolicyKey: poolPolicy,
 		}
 	}
 
@@ -201,6 +211,12 @@ func TestAttachPolicies(t *testing.T) {
 					{Namespace: testNs, Name: "gateway1"}: {},
 				},
 				Policies: nil,
+			},
+			{Namespace: testNs, Name: "pool-pool-svc"}: {
+				GatewayNsNames: map[types.NamespacedName]struct{}{
+					{Namespace: testNs, Name: "gateway"}: {},
+				},
+				InferencePool: true,
 			},
 		}
 	}
@@ -1373,6 +1389,154 @@ func TestProcessPolicies(t *testing.T) {
 				nil,
 			)
 			g.Expect(processed).To(BeEquivalentTo(test.expProcessedPolicies))
+		})
+	}
+}
+
+func TestProcessPolicies_UpstreamSettingsInferencePool(t *testing.T) {
+	t.Parallel()
+
+	uspGVK := schema.GroupVersionKind{
+		Group:   ngfAPIv1alpha1.GroupName,
+		Version: "v1alpha1",
+		Kind:    kinds.UpstreamSettingsPolicy,
+	}
+	poolRef := createTestRef(kinds.InferencePool, inferenceAPIGroup, "pool")
+	poolSvcRef := createTestRef(kinds.Service, "core", "pool-pool-svc")
+	svcRef := createTestRef(kinds.Service, "core", "svc")
+	missingPoolRef := createTestRef(kinds.InferencePool, inferenceAPIGroup, "dne")
+
+	createUSP := func(
+		name string,
+		created int64,
+		lb *ngfAPIv1alpha1.LoadBalancingType,
+		refs ...v1.LocalPolicyTargetReference,
+	) *ngfAPIv1alpha1.UpstreamSettingsPolicy {
+		return &ngfAPIv1alpha1.UpstreamSettingsPolicy{
+			TypeMeta: metav1.TypeMeta{Kind: kinds.UpstreamSettingsPolicy},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         testNs,
+				CreationTimestamp: metav1.Unix(created, 0),
+			},
+			Spec: ngfAPIv1alpha1.UpstreamSettingsPolicySpec{
+				KeepAlive:           &ngfAPIv1alpha1.UpstreamKeepAlive{Connections: helpers.GetPointer[int32](512)},
+				LoadBalancingMethod: lb,
+				TargetRefs:          refs,
+			},
+		}
+	}
+
+	roundRobin := helpers.GetPointer(ngfAPIv1alpha1.LoadBalancingTypeRoundRobin)
+	unsupportedCond := conditions.NewPolicyInvalid(
+		"loadBalancingMethod, hashMethodKey, useClusterIP, and healthCheck are not supported " +
+			"when targeting an InferencePool",
+	)
+
+	services := map[types.NamespacedName]*ReferencedService{
+		{Namespace: testNs, Name: "pool-pool-svc"}: {InferencePool: true},
+		{Namespace: testNs, Name: "svc"}:           {},
+	}
+	gateways := map[types.NamespacedName]*Gateway{
+		{Namespace: testNs, Name: "gw"}: {
+			Source: &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: testNs}},
+			Valid:  true,
+		},
+	}
+
+	type expPolicy struct {
+		conds []conditions.Condition
+		valid bool
+	}
+
+	tests := []struct {
+		expected  map[string]expPolicy
+		name      string
+		policies  []*ngfAPIv1alpha1.UpstreamSettingsPolicy
+		conflicts bool
+	}{
+		{
+			name:     "keepAlive targeting InferencePool is valid",
+			policies: []*ngfAPIv1alpha1.UpstreamSettingsPolicy{createUSP("usp", 1, nil, poolRef)},
+			expected: map[string]expPolicy{"usp": {valid: true}},
+		},
+		{
+			name:     "unsupported field targeting InferencePool is left to CEL",
+			policies: []*ngfAPIv1alpha1.UpstreamSettingsPolicy{createUSP("usp", 1, roundRobin, poolRef)},
+			expected: map[string]expPolicy{"usp": {valid: true}},
+		},
+		{
+			name:     "unsupported field targeting the InferencePool Service is invalid",
+			policies: []*ngfAPIv1alpha1.UpstreamSettingsPolicy{createUSP("usp", 1, roundRobin, poolSvcRef)},
+			expected: map[string]expPolicy{"usp": {conds: []conditions.Condition{unsupportedCond}}},
+		},
+		{
+			name:     "unsupported field targeting a regular Service is valid",
+			policies: []*ngfAPIv1alpha1.UpstreamSettingsPolicy{createUSP("usp", 1, roundRobin, svcRef)},
+			expected: map[string]expPolicy{"usp": {valid: true}},
+		},
+		{
+			name:     "unreferenced InferencePool is ignored",
+			policies: []*ngfAPIv1alpha1.UpstreamSettingsPolicy{createUSP("usp", 1, nil, missingPoolRef)},
+			expected: map[string]expPolicy{},
+		},
+		{
+			name: "InferencePool and its Service targets conflict",
+			policies: []*ngfAPIv1alpha1.UpstreamSettingsPolicy{
+				createUSP("usp-pool", 1, nil, poolRef),
+				createUSP("usp-svc", 2, nil, poolSvcRef),
+			},
+			conflicts: true,
+			expected: map[string]expPolicy{
+				"usp-pool": {valid: true},
+				"usp-svc": {conds: []conditions.Condition{
+					conditions.NewPolicyConflicted("Conflicts with another UpstreamSettingsPolicy"),
+				}},
+			},
+		},
+		{
+			name: "policy targeting an InferencePool and its Service does not conflict with itself",
+			policies: []*ngfAPIv1alpha1.UpstreamSettingsPolicy{
+				createUSP("usp", 1, nil, poolRef, poolSvcRef),
+			},
+			conflicts: true,
+			expected:  map[string]expPolicy{"usp": {valid: true}},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			pols := make(map[PolicyKey]policies.Policy, len(test.policies))
+			for _, p := range test.policies {
+				pols[createTestPolicyKey(uspGVK, p.Name)] = p
+			}
+
+			validator := &policiesfakes.FakeValidator{
+				ConflictsStub: func(_, _ policies.Policy) bool { return test.conflicts },
+			}
+
+			processed, _ := processPolicies(
+				t.Context(),
+				logr.Discard(),
+				pols,
+				validator,
+				nil,
+				services,
+				gateways,
+				nil,
+				nil,
+			)
+
+			g.Expect(processed).To(HaveLen(len(test.expected)))
+			for name, exp := range test.expected {
+				pol := processed[createTestPolicyKey(uspGVK, name)]
+				g.Expect(pol).ToNot(BeNil())
+				g.Expect(pol.Valid).To(Equal(exp.valid))
+				g.Expect(pol.Conditions).To(Equal(exp.conds))
+			}
 		})
 	}
 }

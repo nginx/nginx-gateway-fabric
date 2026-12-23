@@ -224,6 +224,8 @@ type Upstream struct {
 	Endpoints []resolver.Endpoint
 	// Policies holds all the valid policies that apply to the Upstream.
 	Policies []policies.Policy
+	// InferencePool indicates that a route references this Upstream as an InferencePool backend.
+	InferencePool bool
 }
 
 // SessionPersistenceConfig holds the session persistence configuration for an upstream.

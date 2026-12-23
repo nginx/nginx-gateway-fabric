@@ -23,10 +23,12 @@ const (
 	tcpRouteKind  = "TCPRoute"
 	invalidKind   = "InvalidKind"
 	serviceKind   = "Service"
+	infPoolKind   = "InferencePool"
 )
 
 const (
 	gatewayGroup   = "gateway.networking.k8s.io"
+	inferenceGroup = "inference.networking.k8s.io"
 	invalidGroup   = "invalid.networking.k8s.io"
 	discoveryGroup = "discovery.k8s.io/v1"
 	coreGroup      = "core"
@@ -60,14 +62,15 @@ const (
 	expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError = "TargetRef Kind must be one of: " +
 		"Gateway, HTTPRoute, or GRPCRoute"
 	expectedTargetRefKindMustBeHTTPRouteOrGrpcRouteError = "TargetRef Kind must be: HTTPRoute or GRPCRoute"
-	expectedTargetRefKindServiceError                    = "TargetRefs Kind must be: Service"
+	expectedTargetRefKindServiceError                    = "TargetRefs Kind must be one of: Service, InferencePool"
 	expectedTargetRefKindGatewayError                    = "TargetRef Kind must be: Gateway"
 	expectedTargetRefAllSameKindError                    = "All TargetRefs must be the same Kind"
 	expectedTargetRefKindGatewayOrHTTPRouteError         = "TargetRef Kind must be Gateway or HTTPRoute"
 
 	// Group validation errors.
 	expectedTargetRefGroupError     = "TargetRef Group must be gateway.networking.k8s.io"
-	expectedTargetRefGroupCoreError = "TargetRefs Group must be core"
+	expectedTargetRefGroupCoreError = "TargetRefs Group must be core for Service and " +
+		"inference.networking.k8s.io for InferencePool"
 
 	// Name uniqueness validation errors.
 	expectedTargetRefNameUniqueError              = "TargetRef Name must be unique"
@@ -122,6 +125,10 @@ const (
 	// HashMethodKey validation error.
 	expectedHashKeyLoadBalancingTypeError = `hashMethodKey is required when loadBalancingMethod ` +
 		`is 'hash' or 'hash consistent'`
+
+	// UpstreamSettingsPolicy InferencePool validation error.
+	expectedInferencePoolUnsupportedFieldsError = "loadBalancingMethod, hashMethodKey, useClusterIP, " +
+		"and healthCheck are not supported when targeting an InferencePool"
 
 	// ActiveHealthCheck validation errors.
 	expectedPathNotSetError          = "path must not be set when grpc is set"
