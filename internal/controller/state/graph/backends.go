@@ -324,13 +324,13 @@ func validateBackendTLS(
 
 // validateBackendCACerts validates the CA certificate configuration and populates cfg accordingly.
 func validateBackendCACerts(
-	validation *apiv1.BackendTLSPolicyValidation,
+	policyValidation *apiv1.BackendTLSPolicyValidation,
 	namespace string,
 	resourceResolver resolver.Resolver,
 	cfg *BackendTLSConfig,
 ) string {
-	caCertRefs := validation.CACertificateRefs
-	wellKnownCerts := validation.WellKnownCACertificates
+	caCertRefs := policyValidation.CACertificateRefs
+	wellKnownCerts := policyValidation.WellKnownCACertificates
 
 	switch {
 	case len(caCertRefs) > 0:
