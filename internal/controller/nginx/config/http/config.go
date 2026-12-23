@@ -305,6 +305,10 @@ type SplitClientDistribution struct {
 type ProxySSLVerify struct {
 	TrustedCertificate string
 	Name               string
+	// ClientCertificate is the path to the client certificate used by the proxy_ssl_certificate directive.
+	ClientCertificate string
+	// ClientCertificateKey is the path to the client certificate key used by the proxy_ssl_certificate_key directive.
+	ClientCertificateKey string
 }
 
 // AuthBasic holds the values for the auth_basic and auth_basic_user_file directives.

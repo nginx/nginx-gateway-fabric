@@ -378,6 +378,10 @@ server {
                 {{- if $l.ProxySSLVerify.TrustedCertificate }}
         {{ $proxyOrGRPC }}_ssl_trusted_certificate {{ $l.ProxySSLVerify.TrustedCertificate }};
                 {{- end }}
+                {{- if $l.ProxySSLVerify.ClientCertificate }}
+        {{ $proxyOrGRPC }}_ssl_certificate {{ $l.ProxySSLVerify.ClientCertificate }};
+        {{ $proxyOrGRPC }}_ssl_certificate_key {{ $l.ProxySSLVerify.ClientCertificateKey }};
+                {{- end }}
             {{- end }}
         {{- end }}
         {{- if $l.HealthCheck }}

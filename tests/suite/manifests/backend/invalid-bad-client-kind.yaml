@@ -1,0 +1,23 @@
+apiVersion: gateway.networking.x-k8s.io/v1alpha1
+kind: XBackend
+metadata:
+  name: backend-tls-bad-client-kind
+spec:
+  type: EndpointSelector
+  port:
+    number: 443
+  endpointSelector:
+    matchLabels:
+      app: coffee
+  tls:
+    mode: ClientAndServer
+    validation:
+      hostname: bad-mtls.example.com
+      caCertificateRefs:
+        - group: ""
+          kind: Secret
+          name: backend-tls-ca-secret
+    clientCertificateRef:
+      group: ""
+      kind: ConfigMap
+      name: backend-ca-configmap

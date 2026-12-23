@@ -4655,7 +4655,82 @@ func TestConvertBackendTLS(t *testing.T) {
 		t.Run(tc.msg, func(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
-			g.Expect(convertBackendTLS(tc.btp, tc.gwNsName)).To(Equal(tc.expected))
+			g.Expect(convertBackendTLSPolicyConfig(tc.btp, tc.gwNsName)).To(Equal(tc.expected))
+		})
+	}
+}
+
+func TestConvertBackendTLSConfig(t *testing.T) {
+	t.Parallel()
+
+	caCertRef := types.NamespacedName{Namespace: "test", Name: "ca-cert"}
+	clientCertRef := types.NamespacedName{Namespace: "test", Name: "client-cert"}
+
+	tests := []struct {
+		tlsCfg   *graph.BackendTLSConfig
+		expected *VerifyTLS
+		msg      string
+	}{
+		{
+			tlsCfg:   nil,
+			expected: nil,
+			msg:      "nil config",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:         "backend.example.com",
+				WellKnownCACerts: true,
+			},
+			expected: &VerifyTLS{
+				Hostname:   "backend.example.com",
+				RootCAPath: AlpineSSLRootCAPath,
+			},
+			msg: "well-known CA certs",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:  "backend.example.com",
+				CaCertRef: caCertRef,
+			},
+			expected: &VerifyTLS{
+				Hostname:     "backend.example.com",
+				CertBundleID: generateCertBundleID(caCertRef),
+			},
+			msg: "CA cert ref",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:      "backend.example.com",
+				CaCertRef:     caCertRef,
+				ClientCertRef: clientCertRef,
+			},
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				CertBundleID:       generateCertBundleID(caCertRef),
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+			msg: "CA cert ref with client cert (mTLS)",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:         "backend.example.com",
+				WellKnownCACerts: true,
+				ClientCertRef:    clientCertRef,
+			},
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				RootCAPath:         AlpineSSLRootCAPath,
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+			msg: "well-known CA certs with client cert (mTLS)",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.msg, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(convertBackendTLSConfig(tc.tlsCfg)).To(Equal(tc.expected))
 		})
 	}
 }

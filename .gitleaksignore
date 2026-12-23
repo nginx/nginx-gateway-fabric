@@ -24,3 +24,4 @@ tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:kubernetes-se
 tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:kubernetes-secret-yaml:75
 tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:generic-api-key:54
 tests/suite/manifests/authentication-filter/apikey-valid-auth.yaml:generic-api-key:80
+internal/controller/state/graph/backends_test.go:private-key:1168

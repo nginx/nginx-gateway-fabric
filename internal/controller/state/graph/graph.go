@@ -518,6 +518,7 @@ func BuildGraph(
 		gws,
 		state.Backends,
 		listenerSets,
+		resourceResolver,
 		validators.HTTPFieldsValidator,
 		logger,
 	)

@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -14,6 +15,7 @@ import (
 	apisx "sigs.k8s.io/gateway-api/apisx/v1alpha1"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
@@ -22,6 +24,20 @@ import (
 // MaxBackendAncestors is the number of ancestors a Backend status can hold, from the CRD's MaxItems.
 // It is exported because the status setter enforces it across all controllers' ancestors together.
 const MaxBackendAncestors = 32
+
+// BackendTLSConfig holds the TLS configuration extracted from an XBackend's spec.tls field.
+// It is set when the Backend's TLS mode is ServerOnly or ClientAndServer and the TLS config is valid.
+type BackendTLSConfig struct {
+	// CaCertRef is the resolved ConfigMap or Secret that contains the CA certificate for server verification.
+	// Empty when WellKnownCACerts is set.
+	CaCertRef types.NamespacedName
+	// ClientCertRef is the resolved Secret that contains the client certificate (ClientAndServer only).
+	ClientCertRef types.NamespacedName
+	// Hostname is the SNI hostname used for server certificate verification.
+	Hostname string
+	// WellKnownCACerts indicates that the system trust store should be used instead of CaCertRef.
+	WellKnownCACerts bool
+}
 
 // BackendAncestor represents a Gateway ancestor of a Backend.
 type BackendAncestor struct {
@@ -34,6 +50,8 @@ type BackendAncestor struct {
 type ReferencedBackend struct {
 	// Source is the referenced Backend, or nil when it does not exist in the cluster.
 	Source *apisx.XBackend
+	// TLS holds the TLS configuration for the Backend, or nil when TLS mode is None or absent.
+	TLS *BackendTLSConfig
 	// PodSelector holds spec.endpointSelector.matchLabels, or nil when the backend selects no pods.
 	PodSelector map[string]string
 	// SessionPersistenceConfig is the processed session persistence configuration from the Backend spec
@@ -56,6 +74,7 @@ func buildReferencedBackends(
 	gws map[types.NamespacedName]*Gateway,
 	backends map[types.NamespacedName]*apisx.XBackend,
 	listenerSets map[types.NamespacedName]*ListenerSet,
+	resourceResolver resolver.Resolver,
 	validator validation.HTTPFieldsValidator,
 	logger logr.Logger,
 ) map[types.NamespacedName]*ReferencedBackend {
@@ -73,7 +92,7 @@ func buildReferencedBackends(
 		return nil
 	}
 
-	finalizeReferencedBackends(gws, referencedBackends, validator, logger)
+	finalizeReferencedBackends(gws, referencedBackends, resourceResolver, validator, logger)
 
 	return referencedBackends
 }
@@ -83,14 +102,25 @@ func buildReferencedBackends(
 func finalizeReferencedBackends(
 	gws map[types.NamespacedName]*Gateway,
 	referencedBackends map[types.NamespacedName]*ReferencedBackend,
+	resourceResolver resolver.Resolver,
 	validator validation.HTTPFieldsValidator,
 	logger logr.Logger,
 ) {
 	for nsname, refBackend := range referencedBackends {
 		refBackend.Gateways = uniqueGatewayAncestors(refBackend.Gateways, gws, nsname, logger)
-		refBackend.Valid = refBackend.PodSelector != nil && len(unsupportedBackendFields(refBackend.Source)) == 0
+
+		valid := refBackend.PodSelector != nil && len(unsupportedBackendFields(refBackend.Source)) == 0
+		if valid {
+			tlsCfg, errMsg := validateBackendTLS(refBackend.Source, resourceResolver)
+			if errMsg != "" {
+				valid = false
+				refBackend.Conditions = []conditions.Condition{conditions.NewBackendNotAccepted(errMsg)}
+			}
+			refBackend.TLS = tlsCfg
+		}
+
 		var spInvalidMsg string
-		if refBackend.Valid && refBackend.Source != nil && refBackend.Source.Spec.SessionPersistence != nil {
+		if valid && refBackend.Source != nil && refBackend.Source.Spec.SessionPersistence != nil {
 			spConfig, invalidMsg := processBackendSessionPersistence(
 				nsname,
 				refBackend.Source.Spec.SessionPersistence,
@@ -100,7 +130,11 @@ func finalizeReferencedBackends(
 			spInvalidMsg = invalidMsg
 		}
 
-		refBackend.Conditions = backendConditions(refBackend)
+		refBackend.Valid = valid
+
+		if refBackend.Conditions == nil {
+			refBackend.Conditions = backendConditions(refBackend)
+		}
 		if spInvalidMsg != "" {
 			refBackend.Valid = false
 			refBackend.Conditions = conditions.DeduplicateConditions(append(
@@ -200,12 +234,14 @@ func backendConditions(refBackend *ReferencedBackend) []conditions.Condition {
 	}
 
 	return []conditions.Condition{
-		conditions.NewBackendNotAccepted(backendNotAcceptedMessage(refBackend.Source)),
+		conditions.NewBackendNotAccepted(backendNotAcceptedMessage(refBackend)),
 	}
 }
 
 // backendNotAcceptedMessage describes why NGF cannot route traffic to the Backend.
-func backendNotAcceptedMessage(backend *apisx.XBackend) string {
+func backendNotAcceptedMessage(refBackend *ReferencedBackend) string {
+	backend := refBackend.Source
+
 	if backend.Spec.Type != apisx.BackendTypeEndpointSelector {
 		return fmt.Sprintf(
 			"The %q Backend type is not supported; only the EndpointSelector type is supported",
@@ -232,10 +268,6 @@ var supportedBackendProtocols = map[apisx.BackendProtocol]struct{}{
 func unsupportedBackendFields(backend *apisx.XBackend) []string {
 	var fields []string
 
-	if backend.Spec.TLS != nil && backend.Spec.TLS.Mode != apisx.BackendTLSModeNone {
-		fields = append(fields, "spec.tls")
-	}
-
 	if backend.Spec.Protocol != nil {
 		if _, ok := supportedBackendProtocols[*backend.Spec.Protocol]; !ok {
 			fields = append(fields, "spec.protocol")
@@ -248,6 +280,169 @@ func unsupportedBackendFields(backend *apisx.XBackend) []string {
 	}
 
 	return fields
+}
+
+// validateBackendTLS validates the TLS configuration of a Backend and returns the resolved config
+// and an error message. When the Backend has no TLS or mode is None, both return values are zero/nil.
+// When TLS is configured and valid, the BackendTLSConfig is returned with an empty error message.
+// When TLS is configured but invalid, a non-empty error message is returned.
+func validateBackendTLS(
+	backend *apisx.XBackend,
+	resourceResolver resolver.Resolver,
+) (*BackendTLSConfig, string) {
+	if backend.Spec.TLS == nil || backend.Spec.TLS.Mode == apisx.BackendTLSModeNone {
+		return nil, ""
+	}
+
+	tls := backend.Spec.TLS
+
+	if tls.Validation == nil {
+		return nil, "spec.tls.validation must be set when TLS mode is ServerOnly or ClientAndServer"
+	}
+
+	hostname := string(tls.Validation.Hostname)
+	if err := validateHostname(hostname); err != nil {
+		path := field.NewPath("spec", "tls", "validation", "hostname")
+		valErr := field.Invalid(path, tls.Validation.Hostname, err.Error())
+		return nil, fmt.Sprintf("Invalid Backend TLS hostname: %s", valErr.Error())
+	}
+
+	cfg := &BackendTLSConfig{
+		Hostname: hostname,
+	}
+
+	if errMsg := validateBackendCACerts(tls.Validation, backend.Namespace, resourceResolver, cfg); errMsg != "" {
+		return nil, errMsg
+	}
+
+	if errMsg := validateBackendClientCert(tls, backend.Namespace, resourceResolver, cfg); errMsg != "" {
+		return nil, errMsg
+	}
+
+	return cfg, ""
+}
+
+// validateBackendCACerts validates the CA certificate configuration and populates cfg accordingly.
+func validateBackendCACerts(
+	policyValidation *apiv1.BackendTLSPolicyValidation,
+	namespace string,
+	resourceResolver resolver.Resolver,
+	cfg *BackendTLSConfig,
+) string {
+	caCertRefs := policyValidation.CACertificateRefs
+	wellKnownCerts := policyValidation.WellKnownCACertificates
+
+	switch {
+	case len(caCertRefs) > 0:
+		return validateCACertificateRefs(caCertRefs, namespace, resourceResolver, cfg)
+
+	case wellKnownCerts != nil:
+		if *wellKnownCerts != apiv1.WellKnownCACertificatesSystem {
+			path := field.NewPath("spec", "tls", "validation", "wellKnownCACertificates")
+			valErr := field.NotSupported(
+				path,
+				*wellKnownCerts,
+				[]string{string(apiv1.WellKnownCACertificatesSystem)},
+			)
+			return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
+		}
+		cfg.WellKnownCACerts = true
+
+	default:
+		return "spec.tls.validation: Either CACertificateRefs or WellKnownCACertificates must be specified"
+	}
+
+	return ""
+}
+
+// validateCACertificateRefs validates the CA certificate references and populates cfg.CaCertRef.
+func validateCACertificateRefs(
+	caCertRefs []apiv1.LocalObjectReference,
+	namespace string,
+	resourceResolver resolver.Resolver,
+	cfg *BackendTLSConfig,
+) string {
+	if len(caCertRefs) != 1 {
+		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs")
+		valErr := field.TooMany(path, len(caCertRefs), 1)
+		return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
+	}
+
+	certRef := caCertRefs[0]
+	allowedKinds := []apiv1.Kind{"ConfigMap", "Secret"}
+	if !slices.Contains(allowedKinds, certRef.Kind) {
+		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs[0]", "kind")
+		valErr := field.NotSupported(path, certRef.Kind, allowedKinds)
+		return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
+	}
+	if certRef.Group != "" && certRef.Group != "core" {
+		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs[0]", "group")
+		valErr := field.NotSupported(path, certRef.Group, []string{"", "core"})
+		return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
+	}
+
+	nsName := types.NamespacedName{
+		Namespace: namespace,
+		Name:      string(certRef.Name),
+	}
+
+	var resolveOpts []resolver.ResolveOption
+	if certRef.Kind == "Secret" {
+		resolveOpts = append(resolveOpts, resolver.WithExpectedSecretKey(secrets.CAKey))
+	}
+
+	if err := resourceResolver.Resolve(resolver.ResourceType(certRef.Kind), nsName, resolveOpts...); err != nil {
+		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs[0]")
+		valErr := field.Invalid(path, certRef, err.Error())
+		return fmt.Sprintf("Invalid Backend TLS CA certificate: %s", valErr.Error())
+	}
+
+	cfg.CaCertRef = nsName
+
+	return ""
+}
+
+// validateBackendClientCert validates the client certificate reference for ClientAndServer mode.
+func validateBackendClientCert(
+	tls *apisx.BackendTLS,
+	namespace string,
+	resourceResolver resolver.Resolver,
+	cfg *BackendTLSConfig,
+) string {
+	if tls.Mode != apisx.BackendTLSModeClientAndServer {
+		return ""
+	}
+
+	if tls.ClientCertificateRef == nil {
+		return "spec.tls.clientCertificateRef must be set when TLS mode is ClientAndServer"
+	}
+
+	clientCertRef := tls.ClientCertificateRef
+	if clientCertRef.Kind != nil && *clientCertRef.Kind != "Secret" {
+		path := field.NewPath("spec", "tls", "clientCertificateRef", "kind")
+		valErr := field.NotSupported(path, *clientCertRef.Kind, []string{"Secret"})
+		return fmt.Sprintf("Invalid Backend TLS client certificate: %s", valErr.Error())
+	}
+	if clientCertRef.Group != nil && *clientCertRef.Group != "" && *clientCertRef.Group != "core" {
+		path := field.NewPath("spec", "tls", "clientCertificateRef", "group")
+		valErr := field.NotSupported(path, *clientCertRef.Group, []string{"", "core"})
+		return fmt.Sprintf("Invalid Backend TLS client certificate: %s", valErr.Error())
+	}
+
+	clientNsName := types.NamespacedName{
+		Namespace: namespace,
+		Name:      string(clientCertRef.Name),
+	}
+
+	if err := resourceResolver.Resolve(resolver.ResourceTypeSecret, clientNsName); err != nil {
+		path := field.NewPath("spec", "tls", "clientCertificateRef")
+		valErr := field.Invalid(path, clientCertRef, err.Error())
+		return fmt.Sprintf("Invalid Backend TLS client certificate: %s", valErr.Error())
+	}
+
+	cfg.ClientCertRef = clientNsName
+
+	return ""
 }
 
 // processBackendsForGateway processes all Backends that belong to the given gateway.

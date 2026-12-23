@@ -28,6 +28,8 @@ const (
 type BackendRef struct {
 	// AppProtocol is the application protocol for this backend.
 	AppProtocol string
+	// BackendTLS holds the TLS configuration from the Backend resource's spec.tls field, if any.
+	BackendTLS *BackendTLSConfig
 	// BackendTLSPolicy is the BackendTLSPolicy of the Service which is referenced by the backendRef.
 	BackendTLSPolicy *BackendTLSPolicy
 	// InvalidForGateways is a map of Gateways for which this BackendRef is invalid, with the
@@ -375,6 +377,7 @@ func createBackendRefForBackend(
 
 	backendRef.PodSelector = refBackend.PodSelector
 	backendRef.BackendPort = int32(refBackend.Source.Spec.Port.Number)
+	backendRef.BackendTLS = refBackend.TLS
 	backendRef.Valid = true
 
 	if refBackend.Source.Spec.Protocol != nil {
