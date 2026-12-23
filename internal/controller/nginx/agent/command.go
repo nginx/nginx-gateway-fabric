@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -22,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/metrics/collectors"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/broadcast"
 	agentgrpc "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/grpc"
 	grpcContext "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/grpc/context"
@@ -60,7 +60,6 @@ type commandService struct {
 	connectionTimeout time.Duration
 	configAckTimeout  time.Duration
 	slowAckThreshold  time.Duration
-	metricsMu         sync.RWMutex
 }
 
 func newCommandService(
@@ -71,7 +70,11 @@ func newCommandService(
 	statusQueue *status.Queue,
 	configRetry ConfigRetryScheduler,
 	resetConnChan <-chan struct{},
+	metrics ConfigPushMetricsCollector,
 ) *commandService {
+	if metrics == nil {
+		metrics = collectors.NewControllerNoopCollector()
+	}
 	return &commandService{
 		connectionTimeout: connectionWaitTimeout,
 		configAckTimeout:  defaultConfigAckTimeout,
@@ -82,25 +85,9 @@ func newCommandService(
 		nginxDeployments:  depStore,
 		statusQueue:       statusQueue,
 		configRetry:       configRetry,
-		metrics:           noopConfigPushMetricsCollector{},
+		metrics:           metrics,
 		resetConnChan:     resetConnChan,
 	}
-}
-
-func (cs *commandService) setMetricsCollector(collector ConfigPushMetricsCollector) {
-	if collector == nil {
-		collector = noopConfigPushMetricsCollector{}
-	}
-	cs.metricsMu.Lock()
-	cs.metrics = collector
-	cs.metricsMu.Unlock()
-}
-
-func (cs *commandService) getMetricsCollector() ConfigPushMetricsCollector {
-	cs.metricsMu.RLock()
-	m := cs.metrics
-	cs.metricsMu.RUnlock()
-	return m
 }
 
 func (cs *commandService) Register(server *grpc.Server) {
@@ -192,7 +179,6 @@ func (cs *commandService) CreateConnection(
 // If any connection or unrecoverable errors occur, return and agent should re-establish a subscription.
 // If errors occur with applying the config, log and put those errors into the status queue to be written
 // to the Gateway status.
-
 func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error {
 	ctx := in.Context()
 
@@ -580,8 +566,8 @@ func (cs *commandService) handleBroadcastTimeout(
 		"timeout", cs.configAckTimeout.String(),
 	)
 
-	cs.getMetricsCollector().ObserveConfigAckDuration(elapsed)
-	cs.getMetricsCollector().IncConfigPushTimeout(configPushPhaseBroadcast)
+	cs.metrics.ObserveConfigAckDuration(elapsed)
+	cs.metrics.IncConfigPushTimeout(configPushPhaseBroadcast)
 	cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
 
 	// Cancel the subscription without signaling ResponseCh so the broadcaster unblocks
@@ -612,8 +598,8 @@ func (cs *commandService) handleBroadcasterEvictionTimeout(
 		"elapsed", elapsed.String(),
 	)
 
-	cs.getMetricsCollector().ObserveConfigAckDuration(elapsed)
-	cs.getMetricsCollector().IncConfigPushTimeout(configPushPhaseBroadcast)
+	cs.metrics.ObserveConfigAckDuration(elapsed)
+	cs.metrics.IncConfigPushTimeout(configPushPhaseBroadcast)
 	deployment.RecordBroadcasterEvictionTimeout(subscriptionID, grpcInfo.ConnectionKey(), timeoutErr)
 
 	if configErr := deployment.GetConfigurationStatus(); configErr != nil {
@@ -662,8 +648,8 @@ func (cs *commandService) handleInitialConfigTimeout(
 		"timeout", cs.configAckTimeout.String(),
 	)
 
-	cs.getMetricsCollector().ObserveConfigAckDuration(elapsed)
-	cs.getMetricsCollector().IncConfigPushTimeout(configPushPhaseInitial)
+	cs.metrics.ObserveConfigAckDuration(elapsed)
+	cs.metrics.IncConfigPushTimeout(configPushPhaseInitial)
 	cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
 
 	return grpcStatus.Error(codes.DeadlineExceeded, timeoutErr.Error())
@@ -704,9 +690,9 @@ func (cs *commandService) observeConfigAck(
 	correlationID string,
 	elapsed time.Duration,
 ) {
-	cs.getMetricsCollector().ObserveConfigAckDuration(elapsed)
+	cs.metrics.ObserveConfigAckDuration(elapsed)
 	if cs.slowAckThreshold > 0 && elapsed >= cs.slowAckThreshold {
-		cs.getMetricsCollector().IncSlowConfigAck(phase)
+		cs.metrics.IncSlowConfigAck(phase)
 		cs.logger.Info(
 			"Slow nginx agent configuration acknowledgment",
 			"phase", phase,

@@ -53,7 +53,7 @@ func TestUpdateConfig(t *testing.T) {
 			fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return true }
 
 			plus := false
-			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, plus)
+			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, plus, nil)
 			deployment := &Deployment{
 				broadcaster: fakeBroadcaster,
 				podStatuses: make(map[string]error),
@@ -102,7 +102,7 @@ func TestUpdateConfig_ContentUpdateRequest(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -158,7 +158,7 @@ func TestUpdateConfig_NoChange(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -199,7 +199,7 @@ func TestUpdateConfig_RetriesAfterFailedApply(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -251,7 +251,7 @@ func TestUpdateConfig_ResendsAfterInitialApplyFailure(t *testing.T) {
 	g := NewWithT(t)
 
 	fakeBroadcaster := newFakeBroadcaster()
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -330,7 +330,7 @@ func TestUpdateUpstreamServers(t *testing.T) {
 
 			fakeBroadcaster := newFakeBroadcaster()
 
-			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, test.plus)
+			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, test.plus, nil)
 			updater.retryTimeout = 0
 
 			deployment := &Deployment{
@@ -478,7 +478,7 @@ func TestUpdateUpstreamServers_NoListenersCachesActions(t *testing.T) {
 	// DeploymentBroadcaster.Send's real behavior when there are no listeners.
 	fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return false }
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true, nil)
 	updater.retryTimeout = 0
 
 	deployment := &Deployment{
@@ -516,7 +516,7 @@ func TestUpdateUpstreamServers_NoChange(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true, nil)
 	updater.retryTimeout = 0
 
 	deployment := &Deployment{
@@ -680,7 +680,7 @@ func TestUpdateConfig_NotAppliedDoesNotRecordVersion(t *testing.T) {
 		SendFunc: func(broadcast.NginxAgentMessage) bool { return false },
 	}
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
 		podStatuses: make(map[string]error),
@@ -713,7 +713,7 @@ func TestUpdateConfig_RevertAfterUnsuccessfulDelivery(t *testing.T) {
 			g := NewWithT(t)
 
 			broadcaster := newFakeBroadcaster()
-			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 			d := newDeployment(broadcaster, "gateway")
 			fileA := File{Meta: &pb.FileMeta{Name: "test.conf", Hash: "hash-a"}, Contents: []byte("a")}
 			fileB := File{Meta: &pb.FileMeta{Name: "test.conf", Hash: "hash-b"}, Contents: []byte("b")}
@@ -752,12 +752,20 @@ func TestUpdateConfig_RevertAfterUnsuccessfulDelivery(t *testing.T) {
 	}
 }
 
-func TestSetMetricsCollector_NilFallsBackToNoop(t *testing.T) {
+func TestNewNginxUpdater_UsesInjectedMetricsCollector(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
-	updater.SetMetricsCollector(nil)
+	collector := &recordingConfigPushMetrics{}
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, collector)
+	g.Expect(updater.CommandService.metrics).To(BeIdenticalTo(collector))
+}
+
+func TestNewNginxUpdater_NilMetricsFallsBackToNoop(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 	g.Expect(updater.CommandService.metrics).ToNot(BeNil())
 	updater.CommandService.metrics.ObserveConfigAckDuration(time.Millisecond)
 	updater.CommandService.metrics.IncConfigPushTimeout("broadcast")
@@ -785,7 +793,7 @@ func TestUpdateConfig_PreservesTimeoutErrorAfterPodDisconnect(t *testing.T) {
 		},
 	}
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 	file := File{
 		Meta:     &pb.FileMeta{Name: "test.conf", Hash: "12345"},
 		Contents: []byte("test content"),
@@ -828,7 +836,7 @@ func TestUpdateUpstreamServers_RetainedConfigTimeoutDoesNotBlockAPIRetries(t *te
 		},
 	}
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true, nil)
 	updater.retryTimeout = 2 * time.Second
 
 	conf := dataplane.Configuration{
@@ -871,7 +879,7 @@ func TestUpdateUpstreamServers_APITimeoutDuringSendIsDetected(t *testing.T) {
 		},
 	}
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true, nil)
 	updater.retryTimeout = 100 * time.Millisecond
 
 	conf := dataplane.Configuration{
@@ -906,7 +914,7 @@ func TestUpdateUpstreamServers_APIBusinessErrorWithRetainedConfigTimeout(t *test
 		},
 	}
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true, nil)
 	updater.retryTimeout = 100 * time.Millisecond
 
 	conf := dataplane.Configuration{

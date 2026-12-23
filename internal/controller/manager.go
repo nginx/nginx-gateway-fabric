@@ -223,7 +223,8 @@ func StartManager(cfg config.Config) error {
 	statusQueue := status.NewQueue()
 	configRetry := newConfigRetryScheduler(ctx, eventCh)
 
-	nginxUpdater, err := createAgentServices(cfg, mgr, statusQueue, configRetry)
+	metricsCollector := createMetricsCollector(cfg)
+	nginxUpdater, err := createAgentServices(cfg, mgr, statusQueue, configRetry, metricsCollector)
 	if err != nil {
 		return err
 	}
@@ -243,9 +244,6 @@ func StartManager(cfg config.Config) error {
 	if err = mgr.Add(&runnables.LeaderOrNonLeader{Runnable: zoneSizeTicker}); err != nil {
 		return fmt.Errorf("cannot register zone size ticker: %w", err)
 	}
-
-	metricsCollector := createMetricsCollector(cfg)
-	nginxUpdater.SetMetricsCollector(metricsCollector)
 
 	eventHandler := newEventHandlerImpl(eventHandlerConfig{
 		ctx:              ctx,
@@ -352,6 +350,7 @@ func createAgentServices(
 	mgr manager.Manager,
 	statusQueue *status.Queue,
 	configRetry agent.ConfigRetryScheduler,
+	metricsCollector agent.ConfigPushMetricsCollector,
 ) (*agent.NginxUpdaterImpl, error) {
 	resetConnChan := make(chan struct{})
 	nginxUpdater := agent.NewNginxUpdater(
@@ -361,6 +360,7 @@ func createAgentServices(
 		configRetry,
 		resetConnChan,
 		cfg.Plus,
+		metricsCollector,
 	)
 
 	tokenAudience := fmt.Sprintf(

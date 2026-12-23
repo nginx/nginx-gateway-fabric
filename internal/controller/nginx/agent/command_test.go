@@ -500,6 +500,7 @@ func TestCreateConnection(t *testing.T) {
 				status.NewQueue(),
 				nil,
 				nil,
+				nil,
 			)
 
 			resp, err := cs.CreateConnection(test.ctx, test.request)
@@ -634,6 +635,7 @@ func TestSubscribe(t *testing.T) {
 		store,
 		&connTracker,
 		status.NewQueue(),
+		nil,
 		nil,
 		nil,
 	)
@@ -805,6 +807,7 @@ func TestSubscribe_Reset(t *testing.T) {
 		status.NewQueue(),
 		nil,
 		resetChan,
+		nil,
 	)
 
 	broadcaster := &broadcastfakes.BroadcasterMock{
@@ -944,6 +947,7 @@ func TestSubscribe_Errors(t *testing.T) {
 				NewDeploymentStore(&connTracker),
 				&connTracker,
 				status.NewQueue(),
+				nil,
 				nil,
 				nil,
 			)
@@ -1105,6 +1109,7 @@ func TestSetInitialConfig_Errors(t *testing.T) {
 				status.NewQueue(),
 				nil,
 				nil,
+				nil,
 			)
 
 			conn := &agentgrpc.Connection{
@@ -1199,6 +1204,7 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 				&connTracker,
 				status.NewQueue(),
 				retry,
+				nil,
 				nil,
 			)
 
@@ -1572,6 +1578,7 @@ func TestValidatePodImageVersion(t *testing.T) {
 				status.NewQueue(),
 				nil,
 				nil,
+				nil,
 			)
 
 			err = cs.validatePodImageVersion(t.Context(), test.podName, test.parent, test.parentType, test.expectedImage)
@@ -1671,6 +1678,7 @@ func TestUpdateDataPlaneStatus(t *testing.T) {
 				status.NewQueue(),
 				nil,
 				nil,
+				nil,
 			)
 
 			resp, err := cs.UpdateDataPlaneStatus(test.ctx, test.request)
@@ -1709,6 +1717,7 @@ func TestUpdateDataPlaneHealth(t *testing.T) {
 		NewDeploymentStore(&connTracker),
 		&connTracker,
 		status.NewQueue(),
+		nil,
 		nil,
 		nil,
 	)
@@ -1807,9 +1816,9 @@ func TestSubscribe_InitialConfigTimeout(t *testing.T) {
 		statusQueue,
 		retryScheduler,
 		nil,
+		metricsRec,
 	)
 	cs.configAckTimeout = 80 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	canceledSub := make(chan string, 1)
 	broadcaster := &broadcastfakes.BroadcasterMock{
@@ -1898,9 +1907,9 @@ func TestSubscribe_BroadcastAckTimeout(t *testing.T) {
 		statusQueue,
 		retryScheduler,
 		nil,
+		metricsRec,
 	)
 	cs.configAckTimeout = 80 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	realBroadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(5*time.Second))
 	deployment := store.StoreWithBroadcaster(conn.ParentName, realBroadcaster, "gateway")
@@ -1994,10 +2003,10 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 		statusQueue,
 		nil,
 		nil,
+		metricsRec,
 	)
 	cs.configAckTimeout = 2 * time.Second
 	cs.slowAckThreshold = 30 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	realBroadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
 	deployment := store.StoreWithBroadcaster(conn.ParentName, realBroadcaster, "gateway")
@@ -2088,6 +2097,7 @@ func TestSubscribe_BroadcasterEvictionUnblocks(t *testing.T) {
 		statusQueue,
 		nil,
 		nil,
+		nil,
 	)
 	// Make broadcaster safety-net timeout fire before commandService ack timeout to verify
 	// channels.Done wakes Subscribe cleanly without blocking.
@@ -2152,9 +2162,9 @@ func TestSendAndWaitInitialConfig_SendTimeout(t *testing.T) {
 		statusQueue,
 		retryScheduler,
 		nil,
+		metricsRec,
 	)
 	cs.configAckTimeout = 60 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	deployment := store.StoreWithBroadcaster(
 		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
@@ -2205,9 +2215,9 @@ func TestApplyInitialNGINXPlusActions_BusinessErrorExhaustionNotTreatedAsAckTime
 		statusQueue,
 		nil,
 		nil,
+		metricsRec,
 	)
 	cs.configAckTimeout = 150 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	deployment := store.StoreWithBroadcaster(
 		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
@@ -2289,9 +2299,9 @@ func TestSubscribe_BroadcasterEvictionDeterministicWhenDoneAndTimedOutBothClosed
 			statusQueue,
 			retryScheduler,
 			nil,
+			metricsRec,
 		)
 		cs.configAckTimeout = 100 * time.Millisecond
-		cs.setMetricsCollector(metricsRec)
 
 		closedTimedOut := make(chan struct{})
 		close(closedTimedOut)
@@ -2381,8 +2391,8 @@ func TestSubscribe_BroadcasterDoneWithoutTimeoutReturnsAborted(t *testing.T) {
 		statusQueue,
 		nil,
 		nil,
+		metricsRec,
 	)
-	cs.setMetricsCollector(metricsRec)
 
 	closedDone := make(chan struct{})
 	close(closedDone)
@@ -2452,9 +2462,9 @@ func TestApplyInitialNGINXPlusActions_AckTimeout(t *testing.T) {
 		statusQueue,
 		retryScheduler,
 		nil,
+		metricsRec,
 	)
 	cs.configAckTimeout = 100 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	deployment := store.StoreWithBroadcaster(
 		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
@@ -2524,9 +2534,9 @@ func TestSubscribe_BroadcastSendTimeout(t *testing.T) {
 		statusQueue,
 		retryScheduler,
 		nil,
+		metricsRec,
 	)
 	cs.configAckTimeout = 100 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	listenCh := make(chan broadcast.NginxAgentMessage, 2)
 	responseCh := make(chan struct{}, 1)
@@ -2616,6 +2626,7 @@ func TestSetInitialConfig_ConnectionKeyScopedClearPodPushTimeout(t *testing.T) {
 		&connTracker,
 		status.NewQueue(),
 		retryScheduler,
+		nil,
 		nil,
 	)
 
@@ -2709,10 +2720,10 @@ func TestApplyInitialNGINXPlusActions_BusinessErrorThenStallTreatedAsAckTimeout(
 		statusQueue,
 		retryScheduler,
 		nil,
+		metricsRec,
 	)
 	// Allow one immediate attempt (t=0) plus one retry attempt (t=500ms) that stalls until deadline (t=700ms).
 	cs.configAckTimeout = 700 * time.Millisecond
-	cs.setMetricsCollector(metricsRec)
 
 	deployment := store.StoreWithBroadcaster(
 		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},

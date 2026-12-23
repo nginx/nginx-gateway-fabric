@@ -36,12 +36,6 @@ type ConfigPushMetricsCollector interface {
 	IncSlowConfigAck(phase string)
 }
 
-type noopConfigPushMetricsCollector struct{}
-
-func (noopConfigPushMetricsCollector) ObserveConfigAckDuration(_ time.Duration) {}
-func (noopConfigPushMetricsCollector) IncConfigPushTimeout(_ string)            {}
-func (noopConfigPushMetricsCollector) IncSlowConfigAck(_ string)                {}
-
 //go:generate go tool moq -skip-ensure -pkg agentfakes -out agentfakes/fake_nginx_updater.go . NginxUpdater
 
 // NginxUpdater is an interface for updating NGINX using the NGINX agent.
@@ -80,6 +74,7 @@ func NewNginxUpdater(
 	configRetry ConfigRetryScheduler,
 	resetConnChan <-chan struct{},
 	plus bool,
+	metrics ConfigPushMetricsCollector,
 ) *NginxUpdaterImpl {
 	connTracker := agentgrpc.NewConnectionsTracker()
 	nginxDeployments := NewDeploymentStore(connTracker)
@@ -92,6 +87,7 @@ func NewNginxUpdater(
 		statusQueue,
 		configRetry,
 		resetConnChan,
+		metrics,
 	)
 	fileService := newFileService(logger.WithName("fileService"), nginxDeployments, connTracker)
 
@@ -103,14 +99,6 @@ func NewNginxUpdater(
 		FileService:      fileService,
 		retryTimeout:     retryUpstreamTimeout,
 	}
-}
-
-// SetMetricsCollector sets the metrics collector used to record agent configuration push metrics.
-func (n *NginxUpdaterImpl) SetMetricsCollector(collector ConfigPushMetricsCollector) {
-	if collector == nil {
-		collector = noopConfigPushMetricsCollector{}
-	}
-	n.CommandService.setMetricsCollector(collector)
 }
 
 // UpdateConfig sends the nginx configuration to the agent.
