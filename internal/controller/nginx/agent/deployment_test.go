@@ -1452,5 +1452,5 @@ func TestRecordBroadcasterEvictionTimeout_WithOnTimeout(t *testing.T) {
 	d.RecordBroadcasterEvictionTimeout("sub-3", "test/gw/podC", errors.New("late eviction"))
 	g.Expect(d.getTimeoutSeq()).To(Equal(seqBeforeLate))
 	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
-	g.Expect(d.appliedConfigVersion).To(Equal("v1"))
+	g.Expect(d.config.appliedVersion).To(Equal("v1"))
 }

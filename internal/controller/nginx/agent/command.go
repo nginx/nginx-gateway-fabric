@@ -566,8 +566,7 @@ func (cs *commandService) handleBroadcastTimeout(
 		"timeout", cs.configAckTimeout.String(),
 	)
 
-	cs.metrics.ObserveConfigAckDuration(elapsed)
-	cs.metrics.IncConfigPushTimeout(configPushPhaseBroadcast)
+	cs.observeConfigPushTimeout(configPushPhaseBroadcast, elapsed)
 	cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
 
 	// Cancel the subscription without signaling ResponseCh so the broadcaster unblocks
@@ -598,8 +597,7 @@ func (cs *commandService) handleBroadcasterEvictionTimeout(
 		"elapsed", elapsed.String(),
 	)
 
-	cs.metrics.ObserveConfigAckDuration(elapsed)
-	cs.metrics.IncConfigPushTimeout(configPushPhaseBroadcast)
+	cs.observeConfigPushTimeout(configPushPhaseBroadcast, elapsed)
 	deployment.RecordBroadcasterEvictionTimeout(subscriptionID, grpcInfo.ConnectionKey(), timeoutErr)
 
 	if configErr := deployment.GetConfigurationStatus(); configErr != nil {
@@ -648,11 +646,15 @@ func (cs *commandService) handleInitialConfigTimeout(
 		"timeout", cs.configAckTimeout.String(),
 	)
 
-	cs.metrics.ObserveConfigAckDuration(elapsed)
-	cs.metrics.IncConfigPushTimeout(configPushPhaseInitial)
+	cs.observeConfigPushTimeout(configPushPhaseInitial, elapsed)
 	cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
 
 	return grpcStatus.Error(codes.DeadlineExceeded, timeoutErr.Error())
+}
+
+func (cs *commandService) observeConfigPushTimeout(phase string, elapsed time.Duration) {
+	cs.metrics.ObserveConfigAckDuration(elapsed)
+	cs.metrics.IncConfigPushTimeout(phase)
 }
 
 func (cs *commandService) recordConfigPushTimeout(

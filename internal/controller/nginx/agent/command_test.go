@@ -1221,7 +1221,7 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 			}
 			msg := deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 			g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
-			g.Expect(deployment.appliedConfigVersion).To(Equal(msg.ConfigVersion))
+			g.Expect(deployment.config.appliedVersion).To(Equal(msg.ConfigVersion))
 
 			if test.hasExistingError {
 				deployment.SetPodErrorStatus("other-pod", errors.New("existing config error"))
@@ -1251,20 +1251,20 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 				g.Expect(calls[0].deployment).To(Equal(conn.ParentName))
 				g.Expect(calls[0].err).To(MatchError(ContainSubstring("config validation failed")))
 				g.Expect(deployment.GetLatestConfigError()).To(MatchError(ContainSubstring("config validation failed")))
-				g.Expect(deployment.appliedConfigVersion).To(BeEmpty())
+				g.Expect(deployment.config.appliedVersion).To(BeEmpty())
 			case test.hasUpstreamError:
 				g.Expect(calls).To(BeEmpty())
 				g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 			case test.hasExistingError:
 				g.Expect(calls).To(BeEmpty())
 				g.Expect(deployment.GetLatestConfigError()).To(MatchError("existing config error"))
-				g.Expect(deployment.appliedConfigVersion).To(Equal(msg.ConfigVersion))
+				g.Expect(deployment.config.appliedVersion).To(Equal(msg.ConfigVersion))
 			default:
 				g.Expect(calls).To(HaveLen(1))
 				g.Expect(calls[0].deployment).To(Equal(conn.ParentName))
 				g.Expect(calls[0].err).ToNot(HaveOccurred())
 				g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
-				g.Expect(deployment.appliedConfigVersion).To(Equal(msg.ConfigVersion))
+				g.Expect(deployment.config.appliedVersion).To(Equal(msg.ConfigVersion))
 			}
 		})
 	}
