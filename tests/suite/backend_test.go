@@ -154,7 +154,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 				)).To(Succeed())
 			})
 			It("proxies traffic to the HTTPS backend", func() {
-				port := helpers.BuildPortFwdPort(443, portFwdPort)
+				port := helpers.BuildPortFwdPort(80, portFwdPort)
 				url := helpers.BuildPortFwdURL("cafe.example.com/coffee-configmap", port)
 				Eventually(func() error {
 					return framework.ExpectRequestToSucceed(
