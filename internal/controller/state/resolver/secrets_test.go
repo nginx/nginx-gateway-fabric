@@ -733,6 +733,80 @@ func TestSecretResolver(t *testing.T) {
 	g.Expect(resolved).To(Equal(expectedResolved))
 }
 
+func TestSecretResolverKeepsCABundleAcrossKeys(t *testing.T) {
+	t.Parallel()
+
+	secret := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "test",
+			Name:      "shared",
+		},
+		Data: map[string][]byte{
+			secrets.CAKey:   []byte(caBlock),
+			secrets.AuthKey: []byte("dXNlcjpwYXNzd29yZA=="),
+		},
+		Type: v1.SecretTypeOpaque,
+	}
+	nsname := client.ObjectKeyFromObject(secret)
+	missingKeyErr := `opaque secret test/shared does not contain the expected key "client-secret"`
+
+	tests := []struct {
+		name string
+		keys []string
+	}{
+		{
+			name: "ca.crt then auth",
+			keys: []string{secrets.CAKey, secrets.AuthKey},
+		},
+		{
+			name: "auth then ca.crt",
+			keys: []string{secrets.AuthKey, secrets.CAKey},
+		},
+		{
+			name: "ca.crt then missing key then auth",
+			keys: []string{secrets.CAKey, secrets.ClientSecretKey, secrets.AuthKey},
+		},
+		{
+			name: "missing key then ca.crt then missing key",
+			keys: []string{secrets.ClientSecretKey, secrets.CAKey, secrets.ClientSecretKey},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			resourceResolver := resolver.NewResourceResolver(
+				map[resolver.ResourceKey]client.Object{
+					{NamespacedName: nsname, ResourceType: resolver.ResourceTypeSecret}: secret,
+				})
+
+			for _, key := range test.keys {
+				err := resourceResolver.Resolve(
+					resolver.ResourceTypeSecret,
+					nsname,
+					resolver.WithExpectedSecretKey(key),
+				)
+				if key == secrets.ClientSecretKey {
+					g.Expect(err).To(MatchError(missingKeyErr))
+				} else {
+					g.Expect(err).ToNot(HaveOccurred())
+				}
+			}
+
+			g.Expect(resourceResolver.GetSecrets()).To(HaveKeyWithValue(nsname, &secrets.Secret{
+				Source: secret,
+				CertBundle: secrets.NewCertificateBundle(
+					nsname,
+					"Secret",
+					&secrets.Certificate{CACert: []byte(caBlock)},
+				),
+			}))
+		})
+	}
+}
+
 func TestValidateTLS(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
