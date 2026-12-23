@@ -550,7 +550,7 @@ func convertHTTPExternalAuthFilter(
 	result := &HTTPExternalAuthFilter{
 		UpstreamName: resolvedBackendRef.ServicePortReference(),
 		InternalPath: generateExternalAuthInternalPath(routeNsName, ruleIdx),
-		VerifyTLS:    convertBackendTLS(resolvedBackendRef.BackendTLSPolicy, gwNsName),
+		VerifyTLS:    convertBackendTLSPolicyConfig(resolvedBackendRef.BackendTLSPolicy, gwNsName),
 	}
 
 	if filter.HTTPAuthConfig != nil {
@@ -618,7 +618,7 @@ func convertGraphGuardrails(
 	// ExternalName backends are deliberately excluded.
 	var verifyTLS *VerifyTLS
 	if !state.BackendIsExternalName {
-		verifyTLS = convertBackendTLS(state.BackendTLSPolicy, gwNsName)
+		verifyTLS = convertBackendTLSPolicyConfig(state.BackendTLSPolicy, gwNsName)
 	}
 
 	gc := &GuardrailsConfig{

@@ -1,0 +1,66 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: secure-coffee-nginx-conf
+data:
+  nginx.conf: |
+    events {}
+    http {
+    server {
+    listen 8443 ssl;
+    ssl_certificate /etc/nginx/tls/tls.crt;
+    ssl_certificate_key /etc/nginx/tls/tls.key;
+    location / {
+    return 200 "URI: $request_uri\nServer name: secure-coffee\n";
+    }
+    }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secure-coffee
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: secure-coffee
+  template:
+    metadata:
+      labels:
+        app: secure-coffee
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:latest
+        ports:
+        - containerPort: 8443
+        readinessProbe:
+          tcpSocket:
+            port: 8443
+        volumeMounts:
+        - name: nginx-config
+          mountPath: /etc/nginx/nginx.conf
+          subPath: nginx.conf
+        - name: tls
+          mountPath: /etc/nginx/tls
+          readOnly: true
+      volumes:
+      - name: nginx-config
+        configMap:
+          name: secure-coffee-nginx-conf
+      - name: tls
+        secret:
+          secretName: secure-coffee-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: secure-coffee
+spec:
+  selector:
+    app: secure-coffee
+  ports:
+  - name: https
+    port: 443
+    targetPort: 8443

@@ -516,6 +516,7 @@ func BuildGraph(
 		gws,
 		state.Backends,
 		listenerSets,
+		resourceResolver,
 		logger,
 	)
 

@@ -9958,3 +9958,65 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 		})
 	}
 }
+
+// TestExecuteServers_BackendMTLS verifies that proxy_ssl_certificate and proxy_ssl_certificate_key
+// are rendered when a backend's VerifyTLS has a ClientSSLKeyPairID set.
+func TestExecuteServers_BackendMTLS(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	conf := dataplane.Configuration{
+		HTTPServers: []dataplane.VirtualServer{
+			{
+				Hostname: "mtls.example.com",
+				Port:     8080,
+				PathRules: []dataplane.PathRule{
+					{
+						Path:     "/",
+						PathType: dataplane.PathTypePrefix,
+						MatchRules: []dataplane.MatchRule{
+							{
+								Match: dataplane.Match{},
+								BackendGroup: dataplane.BackendGroup{
+									Source:  types.NamespacedName{Namespace: "test", Name: "route1"},
+									RuleIdx: 0,
+									Backends: []dataplane.Backend{
+										{
+											UpstreamName: "test_backend_443",
+											Valid:        true,
+											Weight:       1,
+											VerifyTLS: &dataplane.VerifyTLS{
+												Hostname:           "backend.example.com",
+												CertBundleID:       "ca-bundle",
+												ClientSSLKeyPairID: "client-cert-keypair",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+		BaseHTTPConfig: dataplane.BaseHTTPConfig{},
+	}
+
+	gen := GeneratorImpl{}
+	var upstreams []http.Upstream
+	results := gen.executeServers(conf, newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, upstreams)
+
+	var serverConf string
+	for _, res := range results {
+		if res.dest == httpConfigFile {
+			serverConf = string(res.data)
+			break
+		}
+	}
+
+	g.Expect(serverConf).NotTo(BeEmpty())
+	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_certificate /etc/nginx/secrets/client-cert-keypair.pem;"))
+	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_certificate_key /etc/nginx/secrets/client-cert-keypair.pem;"))
+	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_verify on;"))
+	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_trusted_certificate /etc/nginx/secrets/ca-bundle.crt;"))
+}

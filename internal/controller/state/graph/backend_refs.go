@@ -26,41 +26,22 @@ const (
 
 // BackendRef is an internal representation of a backendRef in an HTTP/GRPC/TLSRoute.
 type BackendRef struct {
-	// PodSelector holds the labels that select the pods of the referenced Backend, if any.
-	PodSelector map[string]string
-	// BackendTLSPolicy is the BackendTLSPolicy of the Service which is referenced by the backendRef.
-	BackendTLSPolicy *BackendTLSPolicy
-	// InvalidForGateways is a map of Gateways for which this BackendRef is invalid for, with the corresponding
-	// condition. Certain NginxProxy configurations may result in a backend not being valid for some Gateways,
-	// but not others.
-	InvalidForGateways map[types.NamespacedName]conditions.Condition
-	// SessionPersistence is the SessionPersistenceConfig of the backendRef.
-	SessionPersistence *SessionPersistenceConfig
-	// SvcNsName is the NamespacedName of the Service referenced by the backendRef. It is empty for an
-	// Backend backendRef, which has no Service; see BackendNsName instead.
-	SvcNsName types.NamespacedName
-	// BackendNsName is the NamespacedName of the Backend referenced by the backendRef, if any.
-	BackendNsName types.NamespacedName
-	// EndpointPickerConfig holds the configuration for the EndpointPicker for this backend.
-	EndpointPickerConfig EndpointPickerConfig
-	// ServicePort is the ServicePort of the Service which is referenced by the backendRef. It is empty
-	// for a Backend backendRef, which has no Service ports; see BackendPort instead.
-	ServicePort v1.ServicePort
-	// BackendPort is the port of the referenced Backend to connect to, if any.
-	BackendPort int32
-	// Weight is the weight of the backendRef.
-	Weight int32
-	// Valid indicates whether the backendRef is valid.
-	// No configuration should be generated for an invalid BackendRef.
-	Valid bool
-	// IsMirrorBackend indicates whether the BackendGroup is for a mirrored backend.
-	IsMirrorBackend bool
-	// IsExternalAuthBackend indicates whether this BackendRef is for an ExternalAuth filter backend.
+	BackendTLS            *BackendTLSConfig
+	BackendTLSPolicy      *BackendTLSPolicy
+	InvalidForGateways    map[types.NamespacedName]conditions.Condition
+	SessionPersistence    *SessionPersistenceConfig
+	PodSelector           map[string]string
+	SvcNsName             types.NamespacedName
+	BackendNsName         types.NamespacedName
+	EndpointPickerConfig  EndpointPickerConfig
+	ServicePort           v1.ServicePort
+	BackendPort           int32
+	Weight                int32
+	Valid                 bool
+	IsMirrorBackend       bool
 	IsExternalAuthBackend bool
-	// IsInferencePool indicates whether the BackendRef is for an InferencePool.
-	IsInferencePool bool
-	// IsBackend indicates whether the BackendRef is for a Backend.
-	IsBackend bool
+	IsInferencePool       bool
+	IsBackend             bool
 }
 
 // BaseServicePortKey returns a base unique string key for the Service port of the BackendRef.
@@ -369,6 +350,7 @@ func createBackendRefForBackend(
 
 	backendRef.PodSelector = refBackend.PodSelector
 	backendRef.BackendPort = int32(refBackend.Source.Spec.Port.Number)
+	backendRef.BackendTLS = refBackend.TLS
 	backendRef.Valid = true
 
 	return backendRef, nil

@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	apisx "sigs.k8s.io/gateway-api/apisx/v1alpha1"
 
@@ -233,14 +234,14 @@ func TestBuildReferencedBackends(t *testing.T) {
 			expectSelector: map[string]string{"app": "app1"},
 		},
 		{
-			name:      "XBackend with TLS is not accepted",
+			name:      "XBackend with TLS ServerOnly without validation is not accepted",
 			routeRefs: []RouteBackendRef{backendRef},
 			backends: backendWith(func(b *apisx.XBackend) {
 				b.Spec.TLS = &apisx.BackendTLS{Mode: apisx.BackendTLSModeServerOnly}
 			}),
 			expectSource:   true,
 			expectSelector: map[string]string{"app": "app1"},
-			expectMessage:  "The Backend sets fields that are not supported: spec.tls",
+			expectMessage:  "spec.tls.validation must be set when TLS mode is ServerOnly or ClientAndServer",
 		},
 		{
 			name:      "XBackend with a protocol is not accepted",
@@ -266,14 +267,13 @@ func TestBuildReferencedBackends(t *testing.T) {
 			name:      "XBackend with several unsupported fields lists all of them",
 			routeRefs: []RouteBackendRef{backendRef},
 			backends: backendWith(func(b *apisx.XBackend) {
-				b.Spec.TLS = &apisx.BackendTLS{Mode: apisx.BackendTLSModeClientAndServer}
 				b.Spec.Protocol = helpers.GetPointer(apisx.BackendProtocolHTTP2)
 				b.Spec.SessionPersistence = &apisx.SessionPersistence{}
 			}),
 			expectSource:   true,
 			expectSelector: map[string]string{"app": "app1"},
 			expectMessage: "The Backend sets fields that are not supported: " +
-				"spec.tls, spec.protocol, spec.sessionPersistence",
+				"spec.protocol, spec.sessionPersistence",
 		},
 	}
 
@@ -285,7 +285,9 @@ func TestBuildReferencedBackends(t *testing.T) {
 			routes := createBackendHTTPRoute(routeNsName, gwNsName, test.routeRefs...)
 			gws := createBackendTestGateway(gwNsName)
 
-			referenced := buildReferencedBackends(routes, gws, test.backends, nil, logr.Discard())
+			referenced := buildReferencedBackends(
+				routes, gws, test.backends, nil, resolver.NewResourceResolver(nil), logr.Discard(),
+			)
 
 			if test.expectNilMap {
 				g.Expect(referenced).To(BeNil())
@@ -353,9 +355,13 @@ func TestBuildReferencedBackendsWithoutGatewaysAndRoutes(t *testing.T) {
 		createBackendResourceRef(nil, helpers.GetPointer(apisx.GroupName), helpers.GetPointer(kinds.Backend)),
 	)
 
-	g.Expect(buildReferencedBackends(routes, nil, nil, nil, logr.Discard())).To(BeNil())
 	g.Expect(
-		buildReferencedBackends(nil, createBackendTestGateway(gwNsName), nil, nil, logr.Discard()),
+		buildReferencedBackends(routes, nil, nil, nil, resolver.NewResourceResolver(nil), logr.Discard()),
+	).To(BeNil())
+	g.Expect(
+		buildReferencedBackends(
+			nil, createBackendTestGateway(gwNsName), nil, nil, resolver.NewResourceResolver(nil), logr.Discard(),
+		),
 	).To(BeNil())
 }
 
@@ -382,6 +388,7 @@ func TestBuildReferencedBackendsRouteNotBelongingToGateway(t *testing.T) {
 			),
 		},
 		nil,
+		resolver.NewResourceResolver(nil),
 		logr.Discard(),
 	)
 
@@ -435,6 +442,7 @@ func TestBuildReferencedBackendsRouteWithoutUpstreams(t *testing.T) {
 					),
 				},
 				nil,
+				resolver.NewResourceResolver(nil),
 				logr.Discard(),
 			)
 
@@ -1126,4 +1134,410 @@ func TestBuildL4RoutesRejectBackendRefs(t *testing.T) {
 
 		assertRejected(g, buildUDPRoute(ur, gws, services, refGrantResolver, nil))
 	})
+}
+
+func TestValidateBackendTLS(t *testing.T) {
+	t.Parallel()
+
+	caCertPEM := []byte(`-----BEGIN CERTIFICATE-----
+MIIDSDCCAjACCQDKWvrpwiIyCDANBgkqhkiG9w0BAQsFADBmMQswCQYDVQQGEwJV
+UzELMAkGA1UECAwCQ0ExFjAUBgNVBAcMDVNhbiBGcmFuc2lzY28xDjAMBgNVBAoM
+BU5HSU5YMQwwCgYDVQQLDANLSUMxFDASBgNVBAMMC2V4YW1wbGUuY29tMB4XDTIw
+MTExMjIxMjg0MloXDTMwMTExMDIxMjg0MlowZjELMAkGA1UEBhMCVVMxCzAJBgNV
+BAgMAkNBMRYwFAYDVQQHDA1TYW4gRnJhbnNpc2NvMQ4wDAYDVQQKDAVOR0lOWDEM
+MAoGA1UECwwDS0lDMRQwEgYDVQQDDAtleGFtcGxlLmNvbTCCASIwDQYJKoZIhvcN
+AQEBBQADggEPADCCAQoCggEBAMrlKMqrHfMR4mgaL2zZG2DYYfKCFVmINjlYuOeC
+FDTcRgQKtu2YcCxZYBADwHZxEf6NIKtVsMWLhSNS/Nc0BmtiQM/IExhlCiDC6Sl8
+ONrI3w7qJzN6IUERB6tVlQt07rgM0V26UTYu0Ikv1Y8trfLYPZckzBkorQjpcium
+qoP2BJf4yyc9LqpxtlWKxelkunVL5ijMEzpj9gEE26TEHbsdEbhoR8g0OeHZqH7e
+mXCnSIBR0A/o/s6noGNX+F19lY7Tgw77jOuQQ5Ysi+7nhN2lKvcC819RX7oMpgvt
+V5B3nI0mF6BaznjeTs4yQcr1Sm3UTVBwX9ZuvL7RbIXkUm8CAwEAATANBgkqhkiG
+9w0BAQsFAAOCAQEAgm04w6OIWGj6tka9ccccnblF0oZzeEAIywjvR5sDcPdvLIeM
+eesJy6rFH4DBmMygpcIxJGrSOzZlF3LMvw7zK4stqNtm1HiprF8bzxfTffVYncg6
+hVKErHtZ2FZRj/2TMJ01aRDZSuVbL6UJiokpU6xxT7yy0dFZkKrjUR349gKxRqJw
+Am2as0bhi51EqK1GEx3m4c0un2vNh5qP2hv6e/Qze6P96vefNaSk9QMFfuB1kSAk
+fGpkiL7bjmjnhKwAmf8jDWDZltB6S56Qy2QjPR8JoOusbYxar4c6EcIwVHv6mdgP
+yZxWqQsgtSfFx+Pwon9IPKuq0jQYgeZPSxRMLA==
+-----END CERTIFICATE-----
+`)
+
+	caConfigMap := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "ca-configmap"},
+		Data:       map[string]string{"ca.crt": string(caCertPEM)},
+	}
+	tlsKeyPEM := []byte(`-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAqeip+7MvNadI7if3MpPrwgJpbH47RTNprmTStCrXnKhtn41k
+G+ecUNWBQNlzksBwGL0ncCNo2a7lvKl1wi9q2+AmQhccKVRAq3MXY5t7XlYkV1bG
+CJpiRzz0skIKYqG7Pcew5S3OiAQNGY1DspdD6hvUiXsTFe91iCGuaw1Uhdq+JEpG
+wI+A3I+y13hZVVx9iOV8FwqbQp+uyQoONn/pPMIM3EVafF2ZGVmVY8KvUVCg15hQ
+dmMjdVxFnWdHsEbimFCZbJuvdrJDqykI9L5KD5+NRBP/k2lRKai00aFGN684Ow5H
+c33QYsxTtnbDzRcdgltI15DS7yqNuQmazoVwBwIDAQABAoIBAQCPSdSYnQtSPyql
+FfVFpTOsoOYRhf8sI+ibFxIOuRauWehhJxdm5RORpAzmCLyL5VhjtJme223gLrw2
+N99EjUKb/VOmZuDsBc6oCF6QNR58dz8cnORTewcotsJR1pn1hhlnR5HqJJBJask1
+ZEnUQfcXZrL94lo9JH3E+Uqjo1FFs8xxE8woPBqjZsV7pRUZgC3LhxnwLSExyFo4
+cxb9SOG5OmAJozStFoQ2GJOes8rJ5qfdvytgg9xbLaQL/x0kpQ62BoFMBDdqOePW
+KfP5zZ6/07/vpj48yA1Q32PzobubsBLd3Kcn32jfm1E7prtWl+JeOFiOznBQFJbN
+4qPVRz5hAoGBANtWyxhNCSLu4P+XgKyckljJ6F5668fNj5CzgFRqJ09zn0TlsNro
+FTLZcxDqnR3HPYM42JERh2J/qDFZynRQo3cg3oeivUdBVGY8+FI1W0qdub/L9+yu
+edOZTQ5XmGGp6r6jexymcJim/OsB3ZnYOpOrlD7SPmBvzNLk4MF6gxbXAoGBAMZO
+0p6HbBmcP0tjFXfcKE77ImLm0sAG4uHoUx0ePj/2qrnTnOBBNE4MvgDuTJzy+caU
+k8RqmdHCbHzTe6fzYq/9it8sZ77KVN1qkbIcuc+RTxA9nNh1TjsRne74Z0j1FCLk
+hHcqH0ri7PYSKHTE8FvFCxZYdbuB84CmZihvxbpRAoGAIbjqaMYPTYuklCda5S79
+YSFJ1JzZe1Kja//tDw1zFcgVCKa31jAwciz0f/lSRq3HS1GGGmezhPVTiqLfeZqc
+R0iKbhgbOcVVkJJ3K0yAyKwPTumxKHZ6zImZS0c0am+RY9YGq5T7YrzpzcfvpiOU
+ffe3RyFT7cfCmfoOhDCtzukCgYB30oLC1RLFOrqn43vCS51zc5zoY44uBzspwwYN
+TwvP/ExWMf3VJrDjBCH+T/6sysePbJEImlzM+IwytFpANfiIXEt/48Xf60Nx8gWM
+uHyxZZx/NKtDw0V8vX1POnq2A5eiKa+8jRARYKJLYNdfDuwolxvG6bZhkPi/4EtT
+3Y18sQKBgHtKbk+7lNJVeswXE5cUG6EDUsDe/2Ua7fXp7FcjqBEoap1LSw+6TXp0
+ZgrmKE8ARzM47+EJHUviiq/nupE15g0kJW3syhpU9zZLO7ltB0KIkO9ZRcmUjo8Q
+cpLlHMAqbLJ8WYGJCkhiWxyal6hYTyWY4cVkC0xtTl/hUE9IeNKo
+-----END RSA PRIVATE KEY-----`)
+
+	tlsCertPEM := []byte(`-----BEGIN CERTIFICATE-----
+MIIDLjCCAhYCCQDAOF9tLsaXWjANBgkqhkiG9w0BAQsFADBaMQswCQYDVQQGEwJV
+UzELMAkGA1UECAwCQ0ExITAfBgNVBAoMGEludGVybmV0IFdpZGdpdHMgUHR5IEx0
+ZDEbMBkGA1UEAwwSY2FmZS5leGFtcGxlLmNvbSAgMB4XDTE4MDkxMjE2MTUzNVoX
+DTIzMDkxMTE2MTUzNVowWDELMAkGA1UEBhMCVVMxCzAJBgNVBAgMAkNBMSEwHwYD
+VQQKDBhJbnRlcm5ldCBXaWRnaXRzIFB0eSBMdGQxGTAXBgNVBAMMEGNhZmUuZXhh
+bXBsZS5jb20wggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCp6Kn7sy81
+p0juJ/cyk+vCAmlsfjtFM2muZNK0KtecqG2fjWQb55xQ1YFA2XOSwHAYvSdwI2jZ
+ruW8qXXCL2rb4CZCFxwpVECrcxdjm3teViRXVsYImmJHPPSyQgpiobs9x7DlLc6I
+BA0ZjUOyl0PqG9SJexMV73WIIa5rDVSF2r4kSkbAj4Dcj7LXeFlVXH2I5XwXCptC
+n67JCg42f+k8wgzcRVp8XZkZWZVjwq9RUKDXmFB2YyN1XEWdZ0ewRuKYUJlsm692
+skOrKQj0vkoPn41EE/+TaVEpqLTRoUY3rzg7DkdzfdBizFO2dsPNFx2CW0jXkNLv
+Ko25CZrOhXAHAgMBAAEwDQYJKoZIhvcNAQELBQADggEBAKHFCcyOjZvoHswUBMdL
+RdHIb383pWFynZq/LuUovsVA58B0Cg7BEfy5vWVVrq5RIkv4lZ81N29x21d1JH6r
+jSnQx+DXCO/TJEV5lSCUpIGzEUYaUPgRyjsM/NUdCJ8uHVhZJ+S6FA+CnOD9rn2i
+ZBePCI5rHwEXwnnl8ywij3vvQ5zHIuyBglWr/Qyui9fjPpwWUvUm4nv5SMG9zCV7
+PpuwvuatqjO1208BjfE/cZHIg8Hw9mvW9x9C+IQMIMDE7b/g6OcK7LGTLwlFxvA8
+7WjEequnayIphMhKRXVf1N349eN98Ez38fOTHTPbdJjFA/PcC+Gyme+iGt5OQdFh
+yRE=
+-----END CERTIFICATE-----`)
+
+	clientSecret := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "client-secret"},
+		Type:       v1.SecretTypeTLS,
+		Data: map[string][]byte{
+			v1.TLSCertKey:       tlsCertPEM,
+			v1.TLSPrivateKeyKey: tlsKeyPEM,
+		},
+	}
+
+	caSecret := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "ca-secret"},
+		Type:       v1.SecretTypeOpaque,
+		Data:       map[string][]byte{"ca.crt": caCertPEM},
+	}
+
+	caResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+			ResourceType:   resolver.ResourceTypeConfigMap,
+		}: caConfigMap,
+	}
+	caSecretResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-secret"},
+			ResourceType:   resolver.ResourceTypeSecret,
+		}: caSecret,
+	}
+	caAndClientResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+			ResourceType:   resolver.ResourceTypeConfigMap,
+		}: caConfigMap,
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "client-secret"},
+			ResourceType:   resolver.ResourceTypeSecret,
+		}: clientSecret,
+	}
+
+	tests := []struct {
+		name             string
+		backend          *apisx.XBackend
+		res              resolver.Resolver
+		expectTLS        *BackendTLSConfig
+		expectErrMsg     string
+		expectErrContain string
+	}{
+		{
+			name:    "nil TLS returns no config",
+			backend: createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil),
+			res:     resolver.NewResourceResolver(nil),
+		},
+		{
+			name: "mode None returns no config",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{Mode: apisx.BackendTLSModeNone}
+				return b
+			}(),
+			res: resolver.NewResourceResolver(nil),
+		},
+		{
+			name: "ServerOnly without Validation",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{Mode: apisx.BackendTLSModeServerOnly}
+				return b
+			}(),
+			res:          resolver.NewResourceResolver(nil),
+			expectErrMsg: "spec.tls.validation must be set when TLS mode is ServerOnly or ClientAndServer",
+		},
+		{
+			name: "ServerOnly with empty hostname",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(caResources),
+			expectErrContain: "Invalid Backend TLS hostname",
+		},
+		{
+			name: "ServerOnly with valid CA ConfigMap ref",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+					},
+				}
+				return b
+			}(),
+			res: resolver.NewResourceResolver(caResources),
+			expectTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+				Hostname:  "backend.example.com",
+			},
+		},
+		{
+			name: "ServerOnly with valid CA Secret ref",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "Secret", Name: "ca-secret"}},
+					},
+				}
+				return b
+			}(),
+			res: resolver.NewResourceResolver(caSecretResources),
+			expectTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-secret"},
+				Hostname:  "backend.example.com",
+			},
+		},
+		{
+			name: "ServerOnly with missing CA Secret",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "Secret", Name: "missing"}},
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(nil),
+			expectErrContain: "Invalid Backend TLS CA certificate",
+		},
+		{
+			name: "ServerOnly with wellKnownCACertificates System",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				sys := gatewayv1.WellKnownCACertificatesSystem
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:                "backend.example.com",
+						WellKnownCACertificates: &sys,
+					},
+				}
+				return b
+			}(),
+			res: resolver.NewResourceResolver(nil),
+			expectTLS: &BackendTLSConfig{
+				Hostname:         "backend.example.com",
+				WellKnownCACerts: true,
+			},
+		},
+		{
+			name: "ServerOnly without CA refs or wellKnown",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode:       apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{Hostname: "backend.example.com"},
+				}
+				return b
+			}(),
+			res:          resolver.NewResourceResolver(nil),
+			expectErrMsg: "spec.tls.validation: Either CACertificateRefs or WellKnownCACertificates must be specified",
+		},
+		{
+			name: "ServerOnly with missing CA ConfigMap",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "missing"}},
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(nil),
+			expectErrContain: "Invalid Backend TLS CA certificate",
+		},
+		{
+			name: "ClientAndServer with valid config",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeClientAndServer,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+					},
+					ClientCertificateRef: &gatewayv1.SecretObjectReference{Name: "client-secret"},
+				}
+				return b
+			}(),
+			res: resolver.NewResourceResolver(caAndClientResources),
+			expectTLS: &BackendTLSConfig{
+				CaCertRef:     types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+				ClientCertRef: types.NamespacedName{Namespace: "test", Name: "client-secret"},
+				Hostname:      "backend.example.com",
+			},
+		},
+		{
+			name: "caCertificateRefs with unsupported kind",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "Deployment", Name: "ca-configmap"}},
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(nil),
+			expectErrContain: "Invalid Backend TLS config",
+		},
+		{
+			name: "caCertificateRefs with unsupported group",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Group: "apps", Name: "ca-configmap"}},
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(nil),
+			expectErrContain: "Invalid Backend TLS config",
+		},
+		{
+			name: "clientCertificateRef with unsupported kind",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeClientAndServer,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+					},
+					ClientCertificateRef: &gatewayv1.SecretObjectReference{
+						Kind: helpers.GetPointer[gatewayv1.Kind]("Deployment"),
+						Name: "client-secret",
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(caResources),
+			expectErrContain: "Invalid Backend TLS client certificate",
+		},
+		{
+			name: "clientCertificateRef with unsupported group",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeClientAndServer,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+					},
+					ClientCertificateRef: &gatewayv1.SecretObjectReference{
+						Group: helpers.GetPointer[gatewayv1.Group]("apps"),
+						Name:  "client-secret",
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(caResources),
+			expectErrContain: "Invalid Backend TLS client certificate",
+		},
+		{
+			name: "ClientAndServer without clientCertificateRef",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeClientAndServer,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+					},
+				}
+				return b
+			}(),
+			res:          resolver.NewResourceResolver(caResources),
+			expectErrMsg: "spec.tls.clientCertificateRef must be set when TLS mode is ClientAndServer",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			tlsCfg, errMsg := validateBackendTLS(test.backend, test.res)
+
+			if test.expectErrMsg != "" {
+				g.Expect(errMsg).To(Equal(test.expectErrMsg))
+				g.Expect(tlsCfg).To(BeNil())
+				return
+			}
+			if test.expectErrContain != "" {
+				g.Expect(errMsg).To(ContainSubstring(test.expectErrContain))
+				g.Expect(tlsCfg).To(BeNil())
+				return
+			}
+
+			g.Expect(errMsg).To(BeEmpty())
+			if test.expectTLS == nil {
+				g.Expect(tlsCfg).To(BeNil())
+			} else {
+				g.Expect(tlsCfg).To(Equal(test.expectTLS))
+			}
+		})
+	}
 }
