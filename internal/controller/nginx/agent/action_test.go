@@ -8,186 +8,81 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-func TestActionsEqual(t *testing.T) {
+func TestChangedUpstreamActions(t *testing.T) {
 	t.Parallel()
 
+	httpAction := func(name, server string) *pb.NGINXPlusAction {
+		return &pb.NGINXPlusAction{
+			Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
+				UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
+					HttpUpstreamName: name,
+					Servers: []*structpb.Struct{
+						{Fields: map[string]*structpb.Value{"server": {Kind: &structpb.Value_StringValue{StringValue: server}}}},
+					},
+				},
+			},
+		}
+	}
+	streamAction := func(name, server string) *pb.NGINXPlusAction {
+		return &pb.NGINXPlusAction{
+			Action: &pb.NGINXPlusAction_UpdateStreamServers{
+				UpdateStreamServers: &pb.UpdateStreamServers{
+					UpstreamStreamName: name,
+					Servers: []*structpb.Struct{
+						{Fields: map[string]*structpb.Value{"server": {Kind: &structpb.Value_StringValue{StringValue: server}}}},
+					},
+				},
+			},
+		}
+	}
+
 	tests := []struct {
-		name     string
-		actionA  []*pb.NGINXPlusAction
-		actionB  []*pb.NGINXPlusAction
-		expected bool
+		name    string
+		prev    []*pb.NGINXPlusAction
+		desired []*pb.NGINXPlusAction
+		exp     []*pb.NGINXPlusAction
 	}{
 		{
-			name: "Actions are equal",
-			actionA: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-							Servers: []*structpb.Struct{
-								{Fields: map[string]*structpb.Value{"key": {Kind: &structpb.Value_StringValue{StringValue: "value"}}}},
-							},
-						},
-					},
-				},
-			},
-			actionB: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-							Servers: []*structpb.Struct{
-								{Fields: map[string]*structpb.Value{"key": {Kind: &structpb.Value_StringValue{StringValue: "value"}}}},
-							},
-						},
-					},
-				},
-			},
-			expected: true,
+			name:    "returns all desired actions when there is no prior state",
+			prev:    nil,
+			desired: []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), streamAction("s1", "2.0.0.1:90")},
+			exp:     []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), streamAction("s1", "2.0.0.1:90")},
 		},
 		{
-			name: "Actions have different types",
-			actionA: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-						},
-					},
-				},
-			},
-			actionB: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateStreamServers{
-						UpdateStreamServers: &pb.UpdateStreamServers{
-							UpstreamStreamName: "upstream1",
-						},
-					},
-				},
-			},
-			expected: false,
+			name:    "returns nothing when no upstream has changed",
+			prev:    []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), streamAction("s1", "2.0.0.1:90")},
+			desired: []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), streamAction("s1", "2.0.0.1:90")},
+			exp:     nil,
 		},
 		{
-			name: "Actions have different values",
-			actionA: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-							Servers: []*structpb.Struct{
-								{Fields: map[string]*structpb.Value{"key": {Kind: &structpb.Value_StringValue{StringValue: "value1"}}}},
-							},
-						},
-					},
-				},
-			},
-			actionB: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-							Servers: []*structpb.Struct{
-								{Fields: map[string]*structpb.Value{"key": {Kind: &structpb.Value_StringValue{StringValue: "value2"}}}},
-							},
-						},
-					},
-				},
-			},
-			expected: false,
+			name:    "returns only the HTTP upstream whose server list changed",
+			prev:    []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), httpAction("up2", "1.0.0.2:80")},
+			desired: []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.9:80"), httpAction("up2", "1.0.0.2:80")},
+			exp:     []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.9:80")},
 		},
 		{
-			name: "Actions are equal but in different order",
-			actionA: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-						},
-					},
-				},
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream2",
-						},
-					},
-				},
-			},
-			actionB: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream2",
-						},
-					},
-				},
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-						},
-					},
-				},
-			},
-			expected: true,
+			name:    "returns only a newly added HTTP upstream",
+			prev:    []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80")},
+			desired: []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), httpAction("up2", "1.0.0.2:80")},
+			exp:     []*pb.NGINXPlusAction{httpAction("up2", "1.0.0.2:80")},
 		},
 		{
-			name: "Actions contain both HTTP and stream upstreams that are equal but reordered",
-			actionA: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-						},
-					},
-				},
-				{
-					Action: &pb.NGINXPlusAction_UpdateStreamServers{
-						UpdateStreamServers: &pb.UpdateStreamServers{
-							UpstreamStreamName: "stream1",
-						},
-					},
-				},
-			},
-			actionB: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateStreamServers{
-						UpdateStreamServers: &pb.UpdateStreamServers{
-							UpstreamStreamName: "stream1",
-						},
-					},
-				},
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-						},
-					},
-				},
-			},
-			expected: true,
+			name:    "returns only the stream upstream whose server list changed",
+			prev:    []*pb.NGINXPlusAction{streamAction("s1", "2.0.0.1:90"), streamAction("s2", "2.0.0.2:90")},
+			desired: []*pb.NGINXPlusAction{streamAction("s1", "2.0.0.9:90"), streamAction("s2", "2.0.0.2:90")},
+			exp:     []*pb.NGINXPlusAction{streamAction("s1", "2.0.0.9:90")},
 		},
 		{
-			name: "Actions have same length but different upstream names",
-			actionA: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream1",
-						},
-					},
-				},
-			},
-			actionB: []*pb.NGINXPlusAction{
-				{
-					Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-						UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-							HttpUpstreamName: "upstream2",
-						},
-					},
-				},
-			},
-			expected: false,
+			name:    "returns nothing when prev and desired have the same content in a different order",
+			prev:    []*pb.NGINXPlusAction{httpAction("up2", "1.0.0.2:80"), httpAction("up1", "1.0.0.1:80")},
+			desired: []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), httpAction("up2", "1.0.0.2:80")},
+			exp:     nil,
+		},
+		{
+			name:    "does not return an upstream that was removed from desired",
+			prev:    []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80"), httpAction("up2", "1.0.0.2:80")},
+			desired: []*pb.NGINXPlusAction{httpAction("up1", "1.0.0.1:80")},
+			exp:     nil,
 		},
 	}
 
@@ -195,7 +90,7 @@ func TestActionsEqual(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
-			g.Expect(actionsEqual(tt.actionA, tt.actionB)).To(Equal(tt.expected))
+			g.Expect(changedUpstreamActions(tt.prev, tt.desired)).To(Equal(tt.exp))
 		})
 	}
 }
