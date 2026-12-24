@@ -360,7 +360,7 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 
 			activeDeployments[gw.DeploymentName] = struct{}{}
 			if h.cfg.configRetry != nil {
-				h.cfg.configRetry.Reconcile(gw.DeploymentName, configErr)
+				h.cfg.configRetry.Reconcile(gw.DeploymentName, errors.Join(configErr, upstreamErr))
 			}
 
 			statusObj = &status.QueueObject{

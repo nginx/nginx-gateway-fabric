@@ -18,6 +18,10 @@ import (
 	agentgrpc "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/grpc"
 )
 
+var errBroadcasterAckTimeout = errors.New(
+	"timed out waiting for agent configuration acknowledgment (broadcaster eviction)",
+)
+
 // ignoreFiles is a list of static or base files that live in the
 // nginx container that should not be touched by the agent. Any files
 // that we add directly into the container should be added here.
@@ -84,19 +88,39 @@ func (s *zoneSizeState) pendingSince() (time.Time, bool) {
 	return s.belowThresholdAt, !s.belowThresholdAt.IsZero()
 }
 
+// configLifecycleState keeps the desired and last successfully applied configuration together.
+// The applied version is protected by errLock; the remaining fields are protected by FileLock.
+type configLifecycleState struct {
+	// appliedVersion is separate from desiredVersion so a failed apply is resent.
+	appliedVersion string
+	desiredVersion string
+	fileOverviews  []*pb.File
+	// appliedFileHash identifies the configuration files from the last successful apply.
+	appliedFileHash string
+	// pendingFileHash is captured with fileOverviews so an acknowledgement records the
+	// exact file snapshot sent, even when latestFileNames changes independently.
+	pendingFileHash string
+}
+
 // Deployment represents an nginx Deployment. It contains its own nginx configuration files,
 // a broadcaster for sending those files to all of its pods that are subscribed, and errors
 // that may have occurred while applying configuration.
 type Deployment struct {
-	// appliedConfigVersion is the hash of the last configuration applied without error. It is separate
-	// from configVersion so that a failed apply is resent, rather than skipped as unchanged.
-	appliedConfigVersion string
+	config configLifecycleState
 	// error that is set if a ConfigApply call failed for a Pod. This is needed
 	// because if subsequent upstream API calls are made within the same update event,
 	// and are successful, the previous error would be lost in the podStatuses map.
 	// It's used to preserve the error for when we write status after fully updating nginx.
 	latestConfigError error
-	broadcaster       broadcast.Broadcaster
+	// timedOutPods keeps errors across disconnects. A successful reconnect clears
+	// its own connection key. A replacement with a different key clears old
+	// errors on the next clean broadcast; without subscribers, keep the error.
+	timedOutPods map[string]error
+	// lastTimeoutErr stores the most recently recorded push timeout error alongside timeoutSeq
+	// so API request polling can detect timeouts from the current broadcast without being
+	// poisoned by retained config timeouts from earlier pushes.
+	lastTimeoutErr error
+	broadcaster    broadcast.Broadcaster
 	// error that is set when at least one upstream API call failed for a Pod.
 	// This is needed because subsequent API calls within the same update event could succeed,
 	// and therefore the previous error would be lost in the podStatuses map. It's used to preserve
@@ -106,13 +130,11 @@ type Deployment struct {
 	zoneSizeOverrides map[string]*zoneSizeState
 	// podStatuses is a map of all Pods for this Deployment and the most recent error
 	// (or nil if successful) that occurred on a config call to the nginx agent.
-	podStatuses   map[string]error
-	configVersion string
-	imageVersion  string
+	podStatuses  map[string]error
+	imageVersion string
 	// gatewayName is the name of the Gateway associated with this Deployment.
 	gatewayName      string
 	nginxPlusActions []*pb.NGINXPlusAction
-	fileOverviews    []*pb.File
 
 	// configApplyFiles are files whose changes trigger a
 	// ConfigApplyRequest to the agent, triggers an NGINX reload.
@@ -121,17 +143,18 @@ type Deployment struct {
 	// ContentUpdateRequest to the agent, updating file contents without an NGINX reload.
 	contentUpdateFiles []File
 
-	configFileHash string
-
 	latestFileNames []string
 	// mountedFileNames are file names that the control plane has deterministically resolved from
 	// user-provided volume mounts (e.g. the data keys of a Secret or ConfigMap backing a volume).
 	mountedFileNames []string
 	volumeMounts     []v1.VolumeMount
+	timeoutSeq       uint64
 
-	FileLock sync.RWMutex
-	errLock  sync.RWMutex
-	zoneLock sync.RWMutex
+	FileLock            sync.RWMutex
+	errLock             sync.RWMutex
+	zoneLock            sync.RWMutex
+	latestFileNamesLock sync.RWMutex
+	filesLock           sync.RWMutex
 }
 
 // newDeployment returns a new Deployment object.
@@ -169,6 +192,23 @@ func (d *Deployment) SetImageVersion(imageVersion string) {
 	defer d.FileLock.Unlock()
 
 	d.imageVersion = imageVersion
+}
+
+// SetLatestFileNames updates the list of file names reported by the agent via UpdateOverview.
+// It uses its own lock so UpdateOverview RPCs are never blocked by FileLock during config pushes.
+func (d *Deployment) SetLatestFileNames(fileNames []string) {
+	d.latestFileNamesLock.Lock()
+	defer d.latestFileNamesLock.Unlock()
+
+	d.latestFileNames = slices.Clone(fileNames)
+}
+
+// GetLatestFileNames returns the latest list of file names reported by the agent.
+func (d *Deployment) GetLatestFileNames() []string {
+	d.latestFileNamesLock.RLock()
+	defer d.latestFileNamesLock.RUnlock()
+
+	return slices.Clone(d.latestFileNames)
 }
 
 // SetLatestConfigError sets the latest config apply error for the deployment.
@@ -213,8 +253,10 @@ func (d *Deployment) RecordConfigApplyResult(configVersion string) error {
 
 	err := d.getConfigurationStatus()
 	if err == nil {
-		d.appliedConfigVersion = configVersion
+		d.config.appliedVersion = configVersion
 		d.updateConfigFileHash()
+	} else {
+		d.config.appliedVersion = ""
 	}
 
 	return err
@@ -228,7 +270,53 @@ func (d *Deployment) InvalidateAppliedConfigVersion() {
 	d.errLock.Lock()
 	defer d.errLock.Unlock()
 
-	d.appliedConfigVersion = ""
+	d.config.appliedVersion = ""
+}
+
+// RecordPodPushTimeout records a config push timeout error for a pod and invalidates the applied
+// configuration version so the error is preserved even after the timed-out pod disconnects.
+func (d *Deployment) RecordPodPushTimeout(pod string, err error) {
+	d.errLock.Lock()
+	defer d.errLock.Unlock()
+
+	if d.timedOutPods == nil {
+		d.timedOutPods = make(map[string]error)
+	}
+	d.timeoutSeq++
+	d.timedOutPods[pod] = err
+	d.lastTimeoutErr = err
+	d.config.appliedVersion = ""
+}
+
+// ClearPodPushTimeout clears any recorded config push timeout error for the given pod.
+func (d *Deployment) ClearPodPushTimeout(pod string) {
+	d.errLock.Lock()
+	defer d.errLock.Unlock()
+
+	delete(d.timedOutPods, pod)
+}
+
+// SendConfig broadcasts a configuration message to subscribed agents while preserving any
+// prior timeout errors unless the broadcast is acknowledged with a clean configuration status.
+// The deployment FileLock MUST already be locked before calling this function.
+func (d *Deployment) SendConfig(msg broadcast.NginxAgentMessage) bool {
+	beforeTimeoutSeq := d.getTimeoutSeq()
+	applied := d.GetBroadcaster().Send(msg)
+	d.errLock.Lock()
+	defer d.errLock.Unlock()
+
+	if !applied {
+		// The desired files changed without an acknowledged apply. A revert to the
+		// last applied version must rebuild the overviews and resend those files.
+		d.config.appliedVersion = ""
+	}
+	// A clean acknowledged broadcast proves earlier timeouts no longer block
+	// configuration delivery. Keep them in a single map until that happens.
+	if applied && d.getCurrentPushStatus(beforeTimeoutSeq) == nil {
+		clear(d.timedOutPods)
+	}
+
+	return applied
 }
 
 // SetPodErrorStatus sets the error status of a Pod in this Deployment if applying the config failed.
@@ -258,9 +346,53 @@ func (d *Deployment) GetConfigurationStatus() error {
 
 // getConfigurationStatus returns the combined Pod config errors.
 func (d *Deployment) getConfigurationStatus() error {
-	errs := make([]error, 0, len(d.podStatuses))
+	errs := make([]error, 0, len(d.podStatuses)+len(d.timedOutPods))
 	for _, err := range d.podStatuses {
-		errs = append(errs, err)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, err := range d.timedOutPods {
+		if err != nil && !slices.Contains(errs, err) {
+			errs = append(errs, err)
+		}
+	}
+
+	if len(errs) == 1 {
+		return errs[0]
+	}
+
+	return errors.Join(errs...)
+}
+
+// getTimeoutSeq returns the monotonic push-timeout sequence number.
+func (d *Deployment) getTimeoutSeq() uint64 {
+	d.errLock.RLock()
+	defer d.errLock.RUnlock()
+
+	return d.timeoutSeq
+}
+
+// getAPIRequestStatus returns errors from active pod statuses plus any timeout recorded
+// since beforeTimeoutSeq, ignoring retained config push timeouts from earlier broadcasts.
+func (d *Deployment) getAPIRequestStatus(beforeTimeoutSeq uint64) error {
+	d.errLock.RLock()
+	defer d.errLock.RUnlock()
+
+	return d.getCurrentPushStatus(beforeTimeoutSeq)
+}
+
+// getCurrentPushStatus describes the current broadcast, excluding earlier retained
+// timeouts. Caller holds errLock.
+func (d *Deployment) getCurrentPushStatus(beforeTimeoutSeq uint64) error {
+	errs := make([]error, 0, len(d.podStatuses)+1)
+	for _, err := range d.podStatuses {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if d.timeoutSeq != beforeTimeoutSeq && d.lastTimeoutErr != nil && !slices.Contains(errs, d.lastTimeoutErr) {
+		errs = append(errs, d.lastTimeoutErr)
 	}
 
 	if len(errs) == 1 {
@@ -441,7 +573,7 @@ are locked by the caller, hence why the functions themselves do not set the lock
 // GetFileOverviews returns the current list of fileOverviews and configVersion for the deployment.
 // The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) GetFileOverviews() ([]*pb.File, string) {
-	return d.fileOverviews, d.configVersion
+	return d.config.fileOverviews, d.config.desiredVersion
 }
 
 // GetNGINXPlusActions returns the current NGINX Plus API Actions for the deployment.
@@ -451,8 +583,11 @@ func (d *Deployment) GetNGINXPlusActions() []*pb.NGINXPlusAction {
 }
 
 // GetFile gets the requested file for the deployment and returns its contents.
-// The deployment FileLock MUST already be locked before calling this function.
+// It is synchronized by filesLock and safe to call concurrently without holding FileLock.
 func (d *Deployment) GetFile(name, hash string) ([]byte, string, bool) {
+	d.filesLock.RLock()
+	defer d.filesLock.RUnlock()
+
 	for _, files := range [][]File{d.configApplyFiles, d.contentUpdateFiles} {
 		for _, file := range files {
 			if name == file.Meta.GetName() {
@@ -474,8 +609,10 @@ func (d *Deployment) SetFiles(
 	volumeMounts []v1.VolumeMount,
 	mountedFileNames []string,
 ) *broadcast.NginxAgentMessage {
+	d.filesLock.Lock()
 	d.configApplyFiles = configApplyFiles
 	d.contentUpdateFiles = contentUpdateFiles
+	d.filesLock.Unlock()
 	d.volumeMounts = volumeMounts
 	d.mountedFileNames = mountedFileNames
 
@@ -504,6 +641,7 @@ func (d *Deployment) UpdateWAFBundle(bundlePath string, data []byte) *broadcast.
 		Size:        int64(len(data)),
 	}
 
+	d.filesLock.Lock()
 	found := false
 	for i, f := range d.configApplyFiles {
 		if f.Meta.GetName() == bundlePath {
@@ -522,6 +660,7 @@ func (d *Deployment) UpdateWAFBundle(bundlePath string, data []byte) *broadcast.
 			Contents: data,
 		})
 	}
+	d.filesLock.Unlock()
 
 	return d.rebuildFileOverviews()
 }
@@ -531,11 +670,18 @@ func (d *Deployment) UpdateWAFBundle(bundlePath string, data []byte) *broadcast.
 // was not found or nothing changed.
 // The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) RemoveWAFBundle(bundlePath string) *broadcast.NginxAgentMessage {
+	d.filesLock.Lock()
+	found := false
 	for i, f := range d.configApplyFiles {
 		if f.Meta.GetName() == bundlePath {
 			d.configApplyFiles = append(d.configApplyFiles[:i], d.configApplyFiles[i+1:]...)
-			return d.rebuildFileOverviews()
+			found = true
+			break
 		}
+	}
+	d.filesLock.Unlock()
+	if found {
+		return d.rebuildFileOverviews()
 	}
 	return nil
 }
@@ -563,7 +709,7 @@ func (d *Deployment) rebuildFileOverviews() *broadcast.NginxAgentMessage {
 	newConfigVersion := filesHelper.GenerateConfigVersion(fileOverviews)
 
 	d.errLock.RLock()
-	appliedConfigVersion := d.appliedConfigVersion
+	appliedConfigVersion := d.config.appliedVersion
 	d.errLock.RUnlock()
 
 	if appliedConfigVersion == newConfigVersion {
@@ -571,26 +717,27 @@ func (d *Deployment) rebuildFileOverviews() *broadcast.NginxAgentMessage {
 		return nil
 	}
 
-	newConfigFileHash := filesHelper.GenerateConfigVersion(d.buildConfigFileOverviews())
+	newConfigFileHash := filesHelper.GenerateConfigVersion(d.buildConfigFileOverviews(unmanagedFiles))
 
-	d.configVersion = newConfigVersion
-	d.fileOverviews = fileOverviews
+	d.config.desiredVersion = newConfigVersion
+	d.config.fileOverviews = fileOverviews
+	d.config.pendingFileHash = newConfigFileHash
 
 	// If config files haven't changed and we have a previous config file hash,
 	// use ContentUpdateRequest to avoid a reload.
-	if appliedConfigVersion != "" && d.configFileHash != "" &&
-		d.configFileHash == newConfigFileHash {
+	if appliedConfigVersion != "" && d.config.appliedFileHash != "" &&
+		d.config.appliedFileHash == newConfigFileHash {
 		return &broadcast.NginxAgentMessage{
 			Type:          broadcast.ContentUpdateRequest,
 			FileOverviews: fileOverviews,
-			ConfigVersion: d.configVersion,
+			ConfigVersion: d.config.desiredVersion,
 		}
 	}
 
 	return &broadcast.NginxAgentMessage{
 		Type:          broadcast.ConfigApplyRequest,
 		FileOverviews: fileOverviews,
-		ConfigVersion: d.configVersion,
+		ConfigVersion: d.config.desiredVersion,
 	}
 }
 
@@ -598,19 +745,24 @@ func (d *Deployment) rebuildFileOverviews() *broadcast.NginxAgentMessage {
 // Should be called after a successful apply to record what config files were last applied.
 // The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) updateConfigFileHash() {
-	d.configFileHash = filesHelper.GenerateConfigVersion(d.buildConfigFileOverviews())
+	if d.config.pendingFileHash != "" {
+		d.config.appliedFileHash = d.config.pendingFileHash
+		return
+	}
+	d.config.appliedFileHash = filesHelper.GenerateConfigVersion(d.buildConfigFileOverviews(d.buildUnmanagedFiles()))
 }
 
 // buildConfigFileOverviews builds the list of config file overviews including unmanaged files.
-// This ensures the config file hash is computed consistently across rebuildFileOverviews and updateConfigFileHash.
+// Passing the unmanagedFiles snapshot computed in rebuildFileOverviews ensures the hash matches
+// the exact file set sent to agents even when UpdateOverview updates latestFileNames concurrently.
 // The deployment FileLock MUST already be locked before calling this function.
-func (d *Deployment) buildConfigFileOverviews() []*pb.File {
-	configFileOverviews := make([]*pb.File, 0, len(d.configApplyFiles))
+func (d *Deployment) buildConfigFileOverviews(unmanagedFiles []*pb.File) []*pb.File {
+	configFileOverviews := make([]*pb.File, 0, len(d.configApplyFiles)+len(unmanagedFiles))
 	for _, f := range d.configApplyFiles {
 		configFileOverviews = append(configFileOverviews, &pb.File{FileMeta: f.Meta})
 	}
 
-	configFileOverviews = append(configFileOverviews, d.buildUnmanagedFiles()...)
+	configFileOverviews = append(configFileOverviews, unmanagedFiles...)
 
 	return configFileOverviews
 }
@@ -619,13 +771,14 @@ func (d *Deployment) buildConfigFileOverviews() []*pb.File {
 // The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) buildUnmanagedFiles() []*pb.File {
 	fileIgnoreSet := make(map[string]struct{})
+	latestFileNames := d.GetLatestFileNames()
 
 	for _, f := range d.mountedFileNames {
 		fileIgnoreSet[f] = struct{}{}
 	}
 
 	for _, vm := range d.volumeMounts {
-		for _, f := range d.latestFileNames {
+		for _, f := range latestFileNames {
 			if strings.HasPrefix(f, vm.MountPath) {
 				fileIgnoreSet[f] = struct{}{}
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -13,7 +14,7 @@ import (
 
 // Broadcaster defines an interface for consumers to subscribe to File updates.
 type Broadcaster interface {
-	Subscribe() SubscriberChannels
+	Subscribe(onTimeout func()) SubscriberChannels
 	Send(NginxAgentMessage) bool
 	CancelSubscription(string)
 }
@@ -23,6 +24,8 @@ type Broadcaster interface {
 type SubscriberChannels struct {
 	ListenCh   <-chan NginxAgentMessage
 	ResponseCh chan<- struct{}
+	Done       <-chan struct{}
+	TimedOut   <-chan struct{}
 	ID         string
 }
 
@@ -31,12 +34,16 @@ type SubscriberChannels struct {
 // and can be looked up in the map using the same ID.
 type storedChannels struct {
 	listenCh chan<- NginxAgentMessage
+	// registered is closed after this subscription is visible to the publisher.
+	registered chan struct{}
 	// responseCh is only received from by the broadcaster; subscribers send on it to signal completion.
 	responseCh <-chan struct{}
+	timedOut   chan struct{}
 	// listenerCtx is used to unblock the publisher if a listener unsubscribes or if the broadcaster is shutting
 	// down. It is a child of the broadcaster context, so it will also be canceled on shutdown.
 	listenerCtx context.Context
 	cancel      context.CancelFunc
+	onTimeout   func()
 	id          string
 }
 
@@ -56,13 +63,29 @@ type DeploymentBroadcaster struct {
 	// It is the parent context for all listener contexts.
 	broadcasterCtx    context.Context
 	broadcasterCancel context.CancelFunc
+	ackTimeout        time.Duration
 	// mu protects the listeners map. It is needed for concurrent access to
 	// the listeners map in the publisher and subscriber goroutines.
 	mu sync.RWMutex
 }
 
+const defaultAckTimeout = 35 * time.Second
+
+// BroadcasterOption configures a DeploymentBroadcaster.
+type BroadcasterOption func(*DeploymentBroadcaster)
+
+// WithAckTimeout configures the maximum time the broadcaster waits for each listener
+// to receive and acknowledge a message before canceling that listener's subscription.
+func WithAckTimeout(timeout time.Duration) BroadcasterOption {
+	return func(b *DeploymentBroadcaster) {
+		if timeout > 0 {
+			b.ackTimeout = timeout
+		}
+	}
+}
+
 // NewDeploymentBroadcaster returns a new instance of a DeploymentBroadcaster.
-func NewDeploymentBroadcaster(ctx context.Context) *DeploymentBroadcaster {
+func NewDeploymentBroadcaster(ctx context.Context, opts ...BroadcasterOption) *DeploymentBroadcaster {
 	broadcasterCtx, broadcasterCancel := context.WithCancel(ctx)
 
 	broadcaster := &DeploymentBroadcaster{
@@ -73,6 +96,12 @@ func NewDeploymentBroadcaster(ctx context.Context) *DeploymentBroadcaster {
 		doneCh:            make(chan int32),
 		broadcasterCtx:    broadcasterCtx,
 		broadcasterCancel: broadcasterCancel,
+		ackTimeout:        defaultAckTimeout,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(broadcaster)
+		}
 	}
 
 	go broadcaster.subscriber()
@@ -81,11 +110,22 @@ func NewDeploymentBroadcaster(ctx context.Context) *DeploymentBroadcaster {
 	return broadcaster
 }
 
+func (b *DeploymentBroadcaster) cancelAndRemoveListener(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if channels, exists := b.listeners[id]; exists {
+		channels.cancel()
+		delete(b.listeners, id)
+	}
+}
+
 // Subscribe allows a listener to subscribe to broadcast messages. It returns the channel
-// to listen on for messages, as well as a channel to respond on.
-func (b *DeploymentBroadcaster) Subscribe() SubscriberChannels {
+// to listen on for messages, as well as a channel to respond on. The timeout
+// callback runs synchronously before eviction is reported to the subscriber or sender.
+func (b *DeploymentBroadcaster) Subscribe(onTimeout func()) SubscriberChannels {
 	listenCh := make(chan NginxAgentMessage)
 	responseCh := make(chan struct{})
+	timedOut := make(chan struct{})
 	id := string(uuid.NewUUID())
 	// Create listener context as child of broadcaster context
 
@@ -95,13 +135,18 @@ func (b *DeploymentBroadcaster) Subscribe() SubscriberChannels {
 		ID:         id,
 		ListenCh:   listenCh,
 		ResponseCh: responseCh,
+		Done:       listenerCtx.Done(),
+		TimedOut:   timedOut,
 	}
 	storedChans := storedChannels{
 		id:          id,
 		listenCh:    listenCh,
 		responseCh:  responseCh,
+		timedOut:    timedOut,
+		registered:  make(chan struct{}),
 		listenerCtx: listenerCtx,
 		cancel:      cancel,
+		onTimeout:   onTimeout,
 	}
 
 	select {
@@ -110,7 +155,14 @@ func (b *DeploymentBroadcaster) Subscribe() SubscriberChannels {
 		// can still interact with them while shutting down.
 		return subscriberChans
 	case b.subCh <- storedChans:
-		// Subscription sent successfully
+	}
+
+	// Receiving the registration request does not mean the subscriber
+	// goroutine has inserted it into the map yet. Do not let the caller start
+	// a broadcast until that subscription is visible.
+	select {
+	case <-storedChans.registered:
+	case <-b.broadcasterCtx.Done():
 	}
 
 	return subscriberChans
@@ -161,14 +213,9 @@ func (b *DeploymentBroadcaster) subscriber() {
 			b.mu.Lock()
 			b.listeners[channels.id] = channels
 			b.mu.Unlock()
+			close(channels.registered)
 		case id := <-b.unsubCh:
-			b.mu.Lock()
-			if channels, exists := b.listeners[id]; exists {
-				// Cancel listener's context to unblock publisher
-				channels.cancel()
-				delete(b.listeners, id)
-			}
-			b.mu.Unlock()
+			b.cancelAndRemoveListener(id)
 		}
 	}
 }
@@ -195,25 +242,7 @@ func (b *DeploymentBroadcaster) publisher() {
 			var wg sync.WaitGroup
 			for _, channels := range currentListeners {
 				wg.Go(func() {
-					select {
-					case <-channels.listenerCtx.Done():
-						return
-					case <-b.broadcasterCtx.Done():
-						return
-					case channels.listenCh <- msg:
-						// Message sent successfully, now wait for response in next select
-					}
-
-					select {
-					case <-channels.listenerCtx.Done():
-						return
-					case <-b.broadcasterCtx.Done():
-						return
-					case <-channels.responseCh:
-						// Response received, count as acknowledged
-						acked.Add(1)
-						return
-					}
+					b.sendToListener(channels, msg, &acked)
 				})
 			}
 			wg.Wait()
@@ -253,4 +282,63 @@ type NginxAgentMessage struct {
 	FileOverviews []*pb.File
 	// Type defines the type of message to be sent.
 	Type MessageType
+}
+
+func (b *DeploymentBroadcaster) sendToListener(
+	channels storedChannels,
+	msg NginxAgentMessage,
+	acked *atomic.Int32,
+) {
+	timer := time.NewTimer(b.ackTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-channels.listenerCtx.Done():
+		return
+	case <-b.broadcasterCtx.Done():
+		return
+	case <-timer.C:
+		b.evictTimedOutListener(channels)
+		return
+	case channels.listenCh <- msg:
+		// Message sent successfully, now wait for response in next select
+	}
+
+	select {
+	case <-channels.listenerCtx.Done():
+		return
+	case <-b.broadcasterCtx.Done():
+		return
+	case <-timer.C:
+		b.evictTimedOutListener(channels)
+		return
+	case <-channels.responseCh:
+		// Response received, count as acknowledged
+		acked.Add(1)
+	}
+}
+
+func (b *DeploymentBroadcaster) evictTimedOutListener(channels storedChannels) {
+	var evicted storedChannels
+	var ok bool
+	b.mu.Lock()
+	if b.broadcasterCtx.Err() == nil {
+		if evicted, ok = b.listeners[channels.id]; ok {
+			delete(b.listeners, channels.id)
+		}
+	}
+	b.mu.Unlock()
+
+	if !ok {
+		return
+	}
+
+	// Record the timeout before notifying the subscriber so the subscriber immediately
+	// observes the timeout record upon waking from TimedOut or Done.
+	if evicted.onTimeout != nil {
+		evicted.onTimeout()
+	}
+
+	close(evicted.timedOut)
+	evicted.cancel()
 }

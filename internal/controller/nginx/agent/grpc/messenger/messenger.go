@@ -62,7 +62,10 @@ func (m *NginxAgentMessenger) handleSend(ctx context.Context) {
 				if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 					return
 				}
-				m.errorCh <- err
+				select {
+				case m.errorCh <- err:
+				case <-ctx.Done():
+				}
 
 				return
 			}

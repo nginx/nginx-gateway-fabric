@@ -1543,3 +1543,45 @@ func Test_poller_pollSourceLogProfileNIMChecksumUnchanged(t *testing.T) {
 	g.Expect(fetcher.FetchLogProfileBundleCalls()).To(HaveLen(1))
 	g.Expect(deployments.GetCalls()).To(BeEmpty())
 }
+
+func Test_poller_pushBundleNotAppliedWithTimeoutSetsLatestConfigError(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	connTracker := agentgrpc.NewConnectionsTracker()
+	realStore := agent.NewDeploymentStore(connTracker)
+	timeoutErr := errors.New("timed out waiting for agent configuration acknowledgment")
+	depNsName := types.NamespacedName{Namespace: "nginx-gateway", Name: "nginx"}
+
+	var dep *agent.Deployment
+	fakeBroadcaster := &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool {
+			dep.RecordPodPushTimeout("pod1", timeoutErr)
+			return false
+		},
+	}
+	dep = realStore.StoreWithBroadcaster(depNsName, fakeBroadcaster, "my-gateway")
+
+	fakeDeployments := newTestDeployments()
+	fakeDeployments.GetFunc = func(nsName types.NamespacedName) *agent.Deployment {
+		if nsName == depNsName {
+			return dep
+		}
+		return nil
+	}
+
+	p := newPoller(pollerConfig{
+		logger:            logr.Discard(),
+		policyNsName:      types.NamespacedName{Namespace: "default", Name: "test"},
+		fetcher:           newTestFetcher(),
+		deployments:       fakeDeployments,
+		targetDeployments: []types.NamespacedName{depNsName},
+	})
+
+	allApplied := p.pushBundleToDeployments(
+		graph.WAFBundleKey("default_test"),
+		[]byte("bundle-bytes"),
+	)
+	g.Expect(allApplied).To(BeFalse())
+	g.Expect(dep.GetLatestConfigError()).To(MatchError(timeoutErr))
+}

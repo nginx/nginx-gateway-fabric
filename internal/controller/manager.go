@@ -223,7 +223,8 @@ func StartManager(cfg config.Config) error {
 	statusQueue := status.NewQueue()
 	configRetry := newConfigRetryScheduler(ctx, eventCh)
 
-	nginxUpdater, err := createAgentServices(cfg, mgr, statusQueue, configRetry)
+	metricsCollector := createMetricsCollector(cfg)
+	nginxUpdater, err := createAgentServices(cfg, mgr, statusQueue, configRetry, metricsCollector)
 	if err != nil {
 		return err
 	}
@@ -248,7 +249,7 @@ func StartManager(cfg config.Config) error {
 		ctx:              ctx,
 		nginxUpdater:     nginxUpdater,
 		nginxProvisioner: nginxProvisioner,
-		metricsCollector: createMetricsCollector(cfg),
+		metricsCollector: metricsCollector,
 		statusUpdater:    groupStatusUpdater,
 		processor:        processor,
 		serviceResolver:  resolver.NewServiceResolverImpl(mgr.GetClient(), endpointSliceOwnership),
@@ -324,8 +325,13 @@ func StartManager(cfg config.Config) error {
 	return mgr.Start(ctx)
 }
 
-// createMetricsCollector creates a handler metrics collector and registers it with the Prometheus registry if enabled.
-func createMetricsCollector(cfg config.Config) handlerMetricsCollector {
+type controllerMetricsCollector interface {
+	handlerMetricsCollector
+	agent.ConfigPushMetricsCollector
+}
+
+// createMetricsCollector creates a controller metrics collector and registers it with Prometheus if enabled.
+func createMetricsCollector(cfg config.Config) controllerMetricsCollector {
 	if !cfg.MetricsConfig.Enabled {
 		return collectors.NewControllerNoopCollector()
 	}
@@ -344,6 +350,7 @@ func createAgentServices(
 	mgr manager.Manager,
 	statusQueue *status.Queue,
 	configRetry agent.ConfigRetryScheduler,
+	metricsCollector agent.ConfigPushMetricsCollector,
 ) (*agent.NginxUpdaterImpl, error) {
 	resetConnChan := make(chan struct{})
 	nginxUpdater := agent.NewNginxUpdater(
@@ -353,6 +360,7 @@ func createAgentServices(
 		configRetry,
 		resetConnChan,
 		cfg.Plus,
+		metricsCollector,
 	)
 
 	tokenAudience := fmt.Sprintf(

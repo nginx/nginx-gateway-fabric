@@ -20,7 +20,7 @@ import (
 //			SendFunc: func(nginxAgentMessage broadcast.NginxAgentMessage) bool {
 //				panic("mock out the Send method")
 //			},
-//			SubscribeFunc: func() broadcast.SubscriberChannels {
+//			SubscribeFunc: func(onTimeout func()) broadcast.SubscriberChannels {
 //				panic("mock out the Subscribe method")
 //			},
 //		}
@@ -37,7 +37,7 @@ type BroadcasterMock struct {
 	SendFunc func(nginxAgentMessage broadcast.NginxAgentMessage) bool
 
 	// SubscribeFunc mocks the Subscribe method.
-	SubscribeFunc func() broadcast.SubscriberChannels
+	SubscribeFunc func(onTimeout func()) broadcast.SubscriberChannels
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -53,6 +53,8 @@ type BroadcasterMock struct {
 		}
 		// Subscribe holds details about calls to the Subscribe method.
 		Subscribe []struct {
+			// OnTimeout is the onTimeout argument value.
+			OnTimeout func()
 		}
 	}
 	lockCancelSubscription sync.RWMutex
@@ -125,16 +127,19 @@ func (mock *BroadcasterMock) SendCalls() []struct {
 }
 
 // Subscribe calls SubscribeFunc.
-func (mock *BroadcasterMock) Subscribe() broadcast.SubscriberChannels {
+func (mock *BroadcasterMock) Subscribe(onTimeout func()) broadcast.SubscriberChannels {
 	if mock.SubscribeFunc == nil {
 		panic("BroadcasterMock.SubscribeFunc: method is nil but Broadcaster.Subscribe was just called")
 	}
 	callInfo := struct {
-	}{}
+		OnTimeout func()
+	}{
+		OnTimeout: onTimeout,
+	}
 	mock.lockSubscribe.Lock()
 	mock.calls.Subscribe = append(mock.calls.Subscribe, callInfo)
 	mock.lockSubscribe.Unlock()
-	return mock.SubscribeFunc()
+	return mock.SubscribeFunc(onTimeout)
 }
 
 // SubscribeCalls gets all the calls that were made to Subscribe.
@@ -142,8 +147,10 @@ func (mock *BroadcasterMock) Subscribe() broadcast.SubscriberChannels {
 //
 //	len(mockedBroadcaster.SubscribeCalls())
 func (mock *BroadcasterMock) SubscribeCalls() []struct {
+	OnTimeout func()
 } {
 	var calls []struct {
+		OnTimeout func()
 	}
 	mock.lockSubscribe.RLock()
 	calls = mock.calls.Subscribe

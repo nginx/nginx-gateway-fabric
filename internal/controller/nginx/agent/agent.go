@@ -29,6 +29,12 @@ const (
 	defaultFailTimeout   = "10s"
 )
 
+// ConfigPushMetricsCollector collects metrics for NGINX agent configuration pushes.
+type ConfigPushMetricsCollector interface {
+	ObserveConfigAckDuration(phase string, duration time.Duration)
+	IncConfigPushTimeout(phase string)
+}
+
 //go:generate go tool moq -skip-ensure -pkg agentfakes -out agentfakes/fake_nginx_updater.go . NginxUpdater
 
 // NginxUpdater is an interface for updating NGINX using the NGINX agent.
@@ -67,6 +73,7 @@ func NewNginxUpdater(
 	configRetry ConfigRetryScheduler,
 	resetConnChan <-chan struct{},
 	plus bool,
+	metrics ConfigPushMetricsCollector,
 ) *NginxUpdaterImpl {
 	connTracker := agentgrpc.NewConnectionsTracker()
 	nginxDeployments := NewDeploymentStore(connTracker)
@@ -79,6 +86,7 @@ func NewNginxUpdater(
 		statusQueue,
 		configRetry,
 		resetConnChan,
+		metrics,
 	)
 	fileService := newFileService(logger.WithName("fileService"), nginxDeployments, connTracker)
 
@@ -118,16 +126,17 @@ func (n *NginxUpdaterImpl) UpdateConfig(
 		return false
 	}
 
-	applied := deployment.GetBroadcaster().Send(*msg)
+	applied := deployment.SendConfig(*msg)
 	if applied {
 		if msg.Type == broadcast.ContentUpdateRequest {
 			n.logger.Info("Sent file contents update to agent")
 		} else {
 			n.logger.Info("Sent nginx configuration to agent")
 		}
+		deployment.SetLatestConfigError(deployment.RecordConfigApplyResult(msg.ConfigVersion))
+	} else {
+		deployment.SetLatestConfigError(deployment.GetConfigurationStatus())
 	}
-
-	deployment.SetLatestConfigError(deployment.RecordConfigApplyResult(msg.ConfigVersion))
 
 	// ContentUpdateRequest only updates files on disk, so we don't report it
 	// as a config push to avoid misleading status updates and logs.
@@ -304,8 +313,9 @@ func (n *NginxUpdaterImpl) sendRequest(
 		500*time.Millisecond,
 		true, // poll immediately
 		func(_ context.Context) (bool, error) {
+			beforeTimeoutSeq := deployment.getTimeoutSeq()
 			applied = broadcaster.Send(msg)
-			if statusErr := deployment.GetConfigurationStatus(); statusErr != nil {
+			if statusErr := deployment.getAPIRequestStatus(beforeTimeoutSeq); statusErr != nil {
 				lastStatusErr = statusErr
 				return false, nil //nolint:nilerr // will get error once done polling
 			}
