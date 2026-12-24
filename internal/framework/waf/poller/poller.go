@@ -414,43 +414,60 @@ func (p *poller) pushBundleToDeployments(bundleKey graph.WAFBundleKey, data []by
 			continue
 		}
 
-		deployment.FileLock.Lock()
-		msg := deployment.UpdateWAFBundle(bundlePath, data)
-		if msg != nil {
-			applied := deployment.SendConfig(*msg)
-
-			var applyErr error
-			if applied {
-				p.logger.Info(
-					"Pushed updated WAF bundle to deployment",
-					"deployment", depName,
-				)
-				applyErr = deployment.RecordConfigApplyResult(msg.ConfigVersion)
-			} else {
-				applyErr = deployment.GetConfigurationStatus()
-				if applyErr == nil {
-					p.logger.V(1).Info(
-						"No subscribers for deployment, bundle stored but not pushed",
-						"deployment", depName,
-					)
-				}
-			}
-			deployment.SetLatestConfigError(applyErr)
-
-			if applyErr != nil {
-				allApplied = false
-				p.logger.Error(
-					applyErr,
-					"Failed to apply WAF bundle update",
-					"bundle", bundleKey,
-					"deployment", depName,
-				)
-			}
+		if !p.pushBundleToDeployment(deployment, depName, bundleKey, bundlePath, data) {
+			allApplied = false
 		}
-		deployment.FileLock.Unlock()
 	}
 
 	return allApplied
+}
+
+// pushBundleToDeployment holds only the current deployment's lock for the bundle push.
+func (p *poller) pushBundleToDeployment(
+	deployment *agent.Deployment,
+	depName types.NamespacedName,
+	bundleKey graph.WAFBundleKey,
+	bundlePath string,
+	data []byte,
+) bool {
+	deployment.FileLock.Lock()
+	defer deployment.FileLock.Unlock()
+
+	msg := deployment.UpdateWAFBundle(bundlePath, data)
+	if msg == nil {
+		return true
+	}
+
+	applied := deployment.SendConfig(*msg)
+	var applyErr error
+	if applied {
+		p.logger.Info(
+			"Pushed updated WAF bundle to deployment",
+			"deployment", depName,
+		)
+		applyErr = deployment.RecordConfigApplyResult(msg.ConfigVersion)
+	} else {
+		applyErr = deployment.GetConfigurationStatus()
+		if applyErr == nil {
+			p.logger.V(1).Info(
+				"No subscribers for deployment, bundle stored but not pushed",
+				"deployment", depName,
+			)
+		}
+	}
+	deployment.SetLatestConfigError(applyErr)
+
+	if applyErr != nil {
+		p.logger.Error(
+			applyErr,
+			"Failed to apply WAF bundle update",
+			"bundle", bundleKey,
+			"deployment", depName,
+		)
+		return false
+	}
+
+	return true
 }
 
 // BuildBundleSources constructs BundleSource entries from a WAFPolicy spec.

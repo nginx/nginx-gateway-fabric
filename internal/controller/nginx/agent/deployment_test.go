@@ -1374,28 +1374,23 @@ func TestSendConfig_PreservesPriorTimeoutsUntilCleanBroadcast(t *testing.T) {
 	})
 }
 
-func TestSendConfig_RekeysEvictionDuringRetry(t *testing.T) {
+func TestSendConfig_ClearedTimeoutIsNotRestoredByFailedRetry(t *testing.T) {
 	t.Parallel()
 
 	for _, clearFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("clearFirst=%t", clearFirst), func(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
-
 			const pod = "test/gw/pod"
 			d := newDeployment(nil, "gw")
-			d.hasBroadcasterOnTimeout = true
-			d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub", errBroadcasterAckTimeout)
+			d.RecordPodPushTimeout(pod, errBroadcasterAckTimeout)
 			seq := d.getTimeoutSeq()
 
-			evictionErr := errors.New("pod eviction timeout")
 			d.broadcaster = &broadcastfakes.BroadcasterMock{
 				SendFunc: func(broadcast.NginxAgentMessage) bool {
-					// Run the late eviction callback after SendConfig has moved the entry.
 					if clearFirst {
 						d.ClearPodPushTimeout(pod)
 					}
-					d.RecordBroadcasterEvictionTimeout("sub", pod, evictionErr)
 					return false
 				},
 			}
@@ -1405,7 +1400,7 @@ func TestSendConfig_RekeysEvictionDuringRetry(t *testing.T) {
 			g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeFalse())
 			g.Expect(d.getTimeoutSeq()).To(Equal(seq))
 			if !clearFirst {
-				g.Expect(d.GetConfigurationStatus()).To(MatchError(evictionErr))
+				g.Expect(d.GetConfigurationStatus()).To(MatchError(errBroadcasterAckTimeout))
 				d.ClearPodPushTimeout(pod)
 			}
 			g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
@@ -1413,44 +1408,50 @@ func TestSendConfig_RekeysEvictionDuringRetry(t *testing.T) {
 	}
 }
 
-func TestRecordBroadcasterEvictionTimeout_WithOnTimeout(t *testing.T) {
+func TestBroadcasterTimeoutClearedBySamePodRecoveryBeforeNotification(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	const pod = "test/gw/pod"
+	d := newDeployment(nil, "gw")
+	b := broadcast.NewDeploymentBroadcaster(
+		t.Context(), broadcast.WithAckTimeout(20*time.Millisecond),
+	)
+	d.broadcaster = b
+	sub := b.Subscribe(func() {
+		d.RecordPodPushTimeout(pod, errBroadcasterAckTimeout)
+	})
+	d.FileLock.Lock()
+	g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeFalse())
+	d.FileLock.Unlock()
+	g.Expect(sub.TimedOut).To(BeClosed())
+	g.Expect(d.GetConfigurationStatus()).To(HaveOccurred())
+
+	// The pod has applied the configuration before the evicted connection
+	// processes its asynchronous timeout notification.
+	d.ClearPodPushTimeout(pod)
+	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+}
+
+func TestBroadcasterTimeoutsRemainIndependentByPod(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
 	d := newDeployment(nil, "gw")
-	d.ensureBroadcaster(t.Context())
-	g.Expect(d.hasBroadcasterOnTimeout).To(BeTrue())
-
-	// Simulate simultaneous broadcaster eviction of two pods via WithOnTimeout.
-	d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub-1", errBroadcasterAckTimeout)
-	d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub-2", errBroadcasterAckTimeout)
-	seqAfterOnTimeout := d.getTimeoutSeq()
-
+	b := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(20*time.Millisecond))
+	d.broadcaster = b
 	errPodA := errors.New("podA eviction timeout")
 	errPodB := errors.New("podB eviction timeout")
-	d.RecordBroadcasterEvictionTimeout("sub-1", "test/gw/podA", errPodA)
-	d.RecordBroadcasterEvictionTimeout("sub-2", "test/gw/podB", errPodB)
-
-	// Upgrading synthetic broadcaster keys must not double-bump timeoutSeq.
-	g.Expect(d.getTimeoutSeq()).To(Equal(seqAfterOnTimeout))
-	// Both evicted pods must be retained independently; clearing podA must keep podB.
+	subA := b.Subscribe(func() { d.RecordPodPushTimeout("test/gw/podA", errPodA) })
+	subB := b.Subscribe(func() { d.RecordPodPushTimeout("test/gw/podB", errPodB) })
+	d.FileLock.Lock()
+	g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeFalse())
+	d.FileLock.Unlock()
+	g.Expect(subA.TimedOut).To(BeClosed())
+	g.Expect(subB.TimedOut).To(BeClosed())
+	g.Expect(d.getTimeoutSeq()).To(Equal(uint64(2)))
+	// Both evicted pods remain independently visible.
 	d.ClearPodPushTimeout("test/gw/podA")
 	g.Expect(d.GetConfigurationStatus()).To(MatchError(errPodB))
 	d.ClearPodPushTimeout("test/gw/podB")
 	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
-
-	// After a clean SendConfig clears timedOutPods, a late eviction callback must be a no-op
-	// and must not re-dirty timedOutPods or invalidate appliedConfigVersion.
-	d.broadcaster = &broadcastfakes.BroadcasterMock{
-		SendFunc: func(broadcast.NginxAgentMessage) bool { return true },
-	}
-	d.RecordPodPushTimeout(broadcasterTimeoutPrefix+"sub-3", errBroadcasterAckTimeout)
-	g.Expect(d.SendConfig(broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest})).To(BeTrue())
-	g.Expect(d.RecordConfigApplyResult("v1")).ToNot(HaveOccurred())
-
-	seqBeforeLate := d.getTimeoutSeq()
-	d.RecordBroadcasterEvictionTimeout("sub-3", "test/gw/podC", errors.New("late eviction"))
-	g.Expect(d.getTimeoutSeq()).To(Equal(seqBeforeLate))
-	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
-	g.Expect(d.config.appliedVersion).To(Equal("v1"))
 }

@@ -17,7 +17,7 @@ func TestSubscribe(t *testing.T) {
 
 	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
 
-	subscriber := broadcaster.Subscribe()
+	subscriber := broadcaster.Subscribe(nil)
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
 
 	// Give time for subscription to be processed by the subscriber goroutine
@@ -50,8 +50,8 @@ func TestSubscribe_MultipleListeners(t *testing.T) {
 
 	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
 
-	subscriber1 := broadcaster.Subscribe()
-	subscriber2 := broadcaster.Subscribe()
+	subscriber1 := broadcaster.Subscribe(nil)
+	subscriber2 := broadcaster.Subscribe(nil)
 
 	g.Expect(subscriber1.ID).NotTo(BeEmpty())
 	g.Expect(subscriber2.ID).NotTo(BeEmpty())
@@ -103,7 +103,7 @@ func TestCancelSubscription(t *testing.T) {
 
 	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
 
-	subscriber := broadcaster.Subscribe()
+	subscriber := broadcaster.Subscribe(nil)
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
 
 	broadcaster.CancelSubscription(subscriber.ID)
@@ -126,7 +126,7 @@ func TestShutdown_MessagesIgnoredAfterContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	broadcaster := broadcast.NewDeploymentBroadcaster(ctx)
 
-	subscriber := broadcaster.Subscribe()
+	subscriber := broadcaster.Subscribe(nil)
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
 
 	message := broadcast.NginxAgentMessage{
@@ -158,7 +158,7 @@ func TestShutdown_ContextCancelAfterListenerReceivedMessage(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	broadcaster := broadcast.NewDeploymentBroadcaster(ctx)
 
-	subscriber := broadcaster.Subscribe()
+	subscriber := broadcaster.Subscribe(nil)
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
 
 	// Give time for subscription to be processed by the subscriber goroutine
@@ -193,7 +193,7 @@ func TestCancelSubscription_UnblocksPublisherListenerReceivedMessage(t *testing.
 
 	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
 
-	subscriber := broadcaster.Subscribe()
+	subscriber := broadcaster.Subscribe(nil)
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
 
 	// Give time for subscription to be processed by the subscriber goroutine
@@ -228,7 +228,7 @@ func TestCancelSubscription_UnblocksPublisherListenerDidNotReceiveMessage(t *tes
 
 	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
 
-	subscriber := broadcaster.Subscribe()
+	subscriber := broadcaster.Subscribe(nil)
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
 
 	message := broadcast.NginxAgentMessage{
@@ -262,8 +262,8 @@ func TestSend_TimesOutStalledListenerOnResponse(t *testing.T) {
 
 	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(100*time.Millisecond))
 
-	stalled := broadcaster.Subscribe()
-	healthy := broadcaster.Subscribe()
+	stalled := broadcaster.Subscribe(nil)
+	healthy := broadcaster.Subscribe(nil)
 	time.Sleep(30 * time.Millisecond)
 
 	// Healthy listener acknowledges every message; stalled listener reads ListenCh but never responds.
@@ -317,7 +317,7 @@ func TestSend_TimesOutSoleStalledListenerReturnsFalse(t *testing.T) {
 	broadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(100*time.Millisecond))
 
 	// Subscriber never reads ListenCh.
-	stalled := broadcaster.Subscribe()
+	stalled := broadcaster.Subscribe(nil)
 	time.Sleep(30 * time.Millisecond)
 
 	sendDone := make(chan bool, 1)
@@ -341,15 +341,13 @@ func TestSend_OnTimeoutSynchronousAndNotCalledOnUnsubscribe(t *testing.T) {
 	broadcaster := broadcast.NewDeploymentBroadcaster(
 		t.Context(),
 		broadcast.WithAckTimeout(80*time.Millisecond),
-		broadcast.WithOnTimeout(func(string) {
-			timeoutCalls.Add(1)
-		}),
 	)
+	onTimeout := func() { timeoutCalls.Add(1) }
 
 	// Subscribed listener that never reads ListenCh should be evicted synchronously before Send returns.
-	stalled := broadcaster.Subscribe()
+	stalled := broadcaster.Subscribe(onTimeout)
 	// Subscribed listener that unsubscribes before Send must not trigger onTimeout.
-	unsubbed := broadcaster.Subscribe()
+	unsubbed := broadcaster.Subscribe(onTimeout)
 	time.Sleep(25 * time.Millisecond)
 	broadcaster.CancelSubscription(unsubbed.ID)
 	g.Eventually(unsubbed.Done, time.Second).Should(BeClosed())
@@ -374,14 +372,13 @@ func TestSend_OnTimeoutRunsBeforeSubscriberNotified(t *testing.T) {
 	broadcaster := broadcast.NewDeploymentBroadcaster(
 		t.Context(),
 		broadcast.WithAckTimeout(60*time.Millisecond),
-		broadcast.WithOnTimeout(func(string) {
-			// Delay slightly so any buggy notify-before-record ordering fails deterministically.
-			time.Sleep(25 * time.Millisecond)
-			recorded.Store(true)
-		}),
 	)
 
-	stalled := broadcaster.Subscribe()
+	stalled := broadcaster.Subscribe(func() {
+		// Delay slightly so any buggy notify-before-record ordering fails deterministically.
+		time.Sleep(25 * time.Millisecond)
+		recorded.Store(true)
+	})
 	time.Sleep(25 * time.Millisecond)
 
 	seenRecorded := make(chan bool, 1)

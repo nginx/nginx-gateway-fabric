@@ -614,6 +614,7 @@ func newDefaultSubscribeDeployment(
 	t *testing.T,
 	broadcaster broadcast.Broadcaster,
 	metrics ConfigPushMetricsCollector,
+	retry ConfigRetryScheduler,
 ) (*commandService, *Deployment) {
 	t.Helper()
 	g := NewWithT(t)
@@ -640,7 +641,7 @@ func newDefaultSubscribeDeployment(
 		store,
 		&connTracker,
 		status.NewQueue(),
-		nil,
+		retry,
 		nil,
 		metrics,
 	)
@@ -675,9 +676,9 @@ func TestSubscribe(t *testing.T) {
 		ListenCh:   listenCh,
 		ResponseCh: responseCh,
 	}
-	broadcaster.SubscribeFunc = func() broadcast.SubscriberChannels { return subChannels }
+	broadcaster.SubscribeFunc = func(_ func()) broadcast.SubscriberChannels { return subChannels }
 
-	cs, deployment := newDefaultSubscribeDeployment(t, broadcaster, nil)
+	cs, deployment := newDefaultSubscribeDeployment(t, broadcaster, nil, nil)
 
 	initialAction := &pb.NGINXPlusAction{
 		Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{},
@@ -833,7 +834,7 @@ func TestSubscribe_Reset(t *testing.T) {
 		ListenCh:   listenCh,
 		ResponseCh: responseCh,
 	}
-	broadcaster.SubscribeFunc = func() broadcast.SubscriberChannels { return subChannels }
+	broadcaster.SubscribeFunc = func(_ func()) broadcast.SubscriberChannels { return subChannels }
 
 	// set the initial files to be applied by the Subscription
 	deployment := store.StoreWithBroadcaster(conn.ParentName, broadcaster, "gateway")
@@ -1767,14 +1768,15 @@ func (r *recordingRetryScheduler) snapshot() []retryCall {
 type recordingConfigPushMetrics struct {
 	durations []time.Duration
 	timeouts  []string
-	slowAcks  []string
+	ackPhases []string
 	mu        sync.Mutex
 }
 
-func (r *recordingConfigPushMetrics) ObserveConfigAckDuration(d time.Duration) {
+func (r *recordingConfigPushMetrics) ObserveConfigAckDuration(phase string, d time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.durations = append(r.durations, d)
+	r.ackPhases = append(r.ackPhases, phase)
 }
 
 func (r *recordingConfigPushMetrics) IncConfigPushTimeout(phase string) {
@@ -1783,60 +1785,39 @@ func (r *recordingConfigPushMetrics) IncConfigPushTimeout(phase string) {
 	r.timeouts = append(r.timeouts, phase)
 }
 
-func (r *recordingConfigPushMetrics) IncSlowConfigAck(phase string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.slowAcks = append(r.slowAcks, phase)
-}
-
 func (r *recordingConfigPushMetrics) snapshot() ([]time.Duration, []string, []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	d := append([]time.Duration(nil), r.durations...)
 	t := append([]string(nil), r.timeouts...)
-	s := append([]string(nil), r.slowAcks...)
+	s := append([]string(nil), r.ackPhases...)
 	return d, t, s
+}
+
+// acknowledgeInitialConfig completes the initial configuration handshake.
+func acknowledgeInitialConfig(t *testing.T, mockServer *mockSubscribeServer, queue *status.Queue) {
+	t.Helper()
+	g := NewWithT(t)
+	var initReq *pb.ManagementPlaneRequest
+	g.Eventually(mockServer.sendChan, 3*time.Second).Should(Receive(&initReq))
+	mockServer.recvChan <- &pb.DataPlaneResponse{
+		MessageMeta:     &pb.MessageMeta{CorrelationId: initReq.GetMessageMeta().GetCorrelationId()},
+		CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
+	}
+	item := queue.Dequeue(t.Context())
+	g.Expect(item).ToNot(BeNil())
 }
 
 func TestSubscribe_InitialConfigTimeout(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
-		GenerationFunc:       func(string) uint64 { return 0 },
-		RemoveConnectionFunc: func(string, uint64) {},
-	}
-	conn := agentgrpc.Connection{
-		ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-		ParentType: nginxTypes.DeploymentType,
-		InstanceID: "nginx-id",
-		PodName:    "nginx-pod",
-	}
-	connTracker.GetConnectionFunc = func(string) agentgrpc.Connection { return conn }
-
-	fakeClient, err := createFakeK8sClient(getDefaultResources()...)
-	g.Expect(err).ToNot(HaveOccurred())
-
 	retryScheduler := &recordingRetryScheduler{}
-	statusQueue := status.NewQueue()
-	store := NewDeploymentStore(&connTracker)
 	metricsRec := &recordingConfigPushMetrics{}
-
-	cs := newCommandService(
-		logr.Discard(),
-		fakeClient,
-		store,
-		&connTracker,
-		statusQueue,
-		retryScheduler,
-		nil,
-		metricsRec,
-	)
-	cs.configAckTimeout = 80 * time.Millisecond
 
 	canceledSub := make(chan string, 1)
 	broadcaster := &broadcastfakes.BroadcasterMock{
-		SubscribeFunc: func() broadcast.SubscriberChannels {
+		SubscribeFunc: func(_ func()) broadcast.SubscriberChannels {
 			return broadcast.SubscriberChannels{
 				ID:         "sub-1",
 				ListenCh:   make(chan broadcast.NginxAgentMessage, 1),
@@ -1848,12 +1829,9 @@ func TestSubscribe_InitialConfigTimeout(t *testing.T) {
 		},
 	}
 
-	deployment := store.StoreWithBroadcaster(conn.ParentName, broadcaster, "gateway")
-	deployment.SetFiles([]File{{
-		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
-		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{}, nil)
-	deployment.SetImageVersion("nginx:v1.0.0")
+	cs, deployment := newDefaultSubscribeDeployment(t, broadcaster, metricsRec, retryScheduler)
+	cs.configAckTimeout = 500 * time.Millisecond
+	statusQueue := cs.statusQueue
 
 	ctx, cancel := createGrpcContextWithCancel(t)
 	defer cancel()
@@ -1881,7 +1859,9 @@ func TestSubscribe_InitialConfigTimeout(t *testing.T) {
 	g.Expect(queued).ToNot(BeNil())
 	g.Expect(queued.Error).To(HaveOccurred())
 	g.Expect(retryScheduler.snapshot()).To(HaveLen(1))
-	g.Expect(retryScheduler.snapshot()[0].deployment).To(Equal(conn.ParentName))
+	g.Expect(retryScheduler.snapshot()[0].deployment).To(Equal(
+		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
+	))
 	g.Expect(retryScheduler.snapshot()[0].configErr).To(HaveOccurred())
 
 	durations, timeouts, _ := metricsRec.snapshot()
@@ -1893,45 +1873,13 @@ func TestSubscribe_BroadcastAckTimeout(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
-		GenerationFunc:       func(string) uint64 { return 0 },
-		RemoveConnectionFunc: func(string, uint64) {},
-	}
-	conn := agentgrpc.Connection{
-		ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-		ParentType: nginxTypes.DeploymentType,
-		InstanceID: "nginx-id",
-		PodName:    "nginx-pod",
-	}
-	connTracker.GetConnectionFunc = func(string) agentgrpc.Connection { return conn }
-
-	fakeClient, err := createFakeK8sClient(getDefaultResources()...)
-	g.Expect(err).ToNot(HaveOccurred())
-
 	retryScheduler := &recordingRetryScheduler{}
-	statusQueue := status.NewQueue()
-	store := NewDeploymentStore(&connTracker)
 	metricsRec := &recordingConfigPushMetrics{}
 
-	cs := newCommandService(
-		logr.Discard(),
-		fakeClient,
-		store,
-		&connTracker,
-		statusQueue,
-		retryScheduler,
-		nil,
-		metricsRec,
-	)
-	cs.configAckTimeout = 80 * time.Millisecond
-
 	realBroadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(5*time.Second))
-	deployment := store.StoreWithBroadcaster(conn.ParentName, realBroadcaster, "gateway")
-	deployment.SetFiles([]File{{
-		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
-		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{}, nil)
-	deployment.SetImageVersion("nginx:v1.0.0")
+	cs, _ := newDefaultSubscribeDeployment(t, realBroadcaster, metricsRec, retryScheduler)
+	cs.configAckTimeout = 500 * time.Millisecond
+	statusQueue := cs.statusQueue
 
 	ctx, cancel := createGrpcContextWithCancel(t)
 	defer cancel()
@@ -1986,17 +1934,16 @@ func TestSubscribe_BroadcastAckTimeout(t *testing.T) {
 	g.Expect(timeouts).To(Equal([]string{configPushPhaseBroadcast}))
 }
 
-func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
+func TestSubscribe_ConfigAckMetricsByPhase(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
 	metricsRec := &recordingConfigPushMetrics{}
 	realBroadcaster := broadcast.NewDeploymentBroadcaster(t.Context())
-	cs, _ := newDefaultSubscribeDeployment(t, realBroadcaster, metricsRec)
+	cs, _ := newDefaultSubscribeDeployment(t, realBroadcaster, metricsRec, nil)
 
 	// Both acknowledgments are successful; keep ample time for them on a loaded CI runner.
 	cs.configAckTimeout = 5 * time.Second
-	cs.slowAckThreshold = 30 * time.Millisecond
 
 	ctx, cancel := createGrpcContextWithCancel(t)
 	defer cancel()
@@ -2007,10 +1954,9 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 		errCh <- cs.Subscribe(mockServer)
 	}()
 
-	// Delay initial config response past slowAckThreshold.
+	// Acknowledge the initial configuration.
 	var initReq *pb.ManagementPlaneRequest
 	g.Eventually(mockServer.sendChan, 8*time.Second).Should(Receive(&initReq))
-	time.Sleep(50 * time.Millisecond)
 	mockServer.recvChan <- &pb.DataPlaneResponse{
 		MessageMeta: &pb.MessageMeta{CorrelationId: initReq.GetMessageMeta().GetCorrelationId()},
 		CommandResponse: &pb.CommandResponse{
@@ -2019,7 +1965,7 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 	}
 	g.Expect(cs.statusQueue.Dequeue(t.Context())).ToNot(BeNil())
 
-	// Send broadcast request and delay response past slowAckThreshold.
+	// Send and acknowledge a broadcast request.
 	sendDone := make(chan bool, 1)
 	go func() {
 		sendDone <- realBroadcaster.Send(broadcast.NginxAgentMessage{
@@ -2031,7 +1977,6 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 
 	var bcastReq *pb.ManagementPlaneRequest
 	g.Eventually(mockServer.sendChan, 8*time.Second).Should(Receive(&bcastReq))
-	time.Sleep(50 * time.Millisecond)
 	mockServer.recvChan <- &pb.DataPlaneResponse{
 		MessageMeta: &pb.MessageMeta{CorrelationId: bcastReq.GetMessageMeta().GetCorrelationId()},
 		CommandResponse: &pb.CommandResponse{
@@ -2044,53 +1989,20 @@ func TestSubscribe_SlowConfigAckMetrics(t *testing.T) {
 	cancel()
 	g.Eventually(errCh, 8*time.Second).Should(Receive())
 
-	durations, timeouts, slowAcks := metricsRec.snapshot()
+	durations, timeouts, ackPhases := metricsRec.snapshot()
 	g.Expect(durations).To(HaveLen(2))
 	g.Expect(timeouts).To(BeEmpty())
-	g.Expect(slowAcks).To(Equal([]string{configPushPhaseInitial, configPushPhaseBroadcast}))
+	g.Expect(ackPhases).To(Equal([]string{configPushPhaseInitial, configPushPhaseBroadcast}))
 }
 
 func TestSubscribe_BroadcasterEvictionUnblocks(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
-		GenerationFunc:       func(string) uint64 { return 0 },
-		RemoveConnectionFunc: func(string, uint64) {},
-	}
-	conn := agentgrpc.Connection{
-		ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-		ParentType: nginxTypes.DeploymentType,
-		InstanceID: "nginx-id",
-		PodName:    "nginx-pod",
-	}
-	connTracker.GetConnectionFunc = func(string) agentgrpc.Connection { return conn }
-
-	fakeClient, err := createFakeK8sClient(getDefaultResources()...)
-	g.Expect(err).ToNot(HaveOccurred())
-
-	statusQueue := status.NewQueue()
-	store := NewDeploymentStore(&connTracker)
-	cs := newCommandService(
-		logr.Discard(),
-		fakeClient,
-		store,
-		&connTracker,
-		statusQueue,
-		nil,
-		nil,
-		nil,
-	)
-	// Make broadcaster safety-net timeout fire before commandService ack timeout to verify
-	// channels.Done wakes Subscribe cleanly without blocking.
-	cs.configAckTimeout = 5 * time.Second
 	realBroadcaster := broadcast.NewDeploymentBroadcaster(t.Context(), broadcast.WithAckTimeout(100*time.Millisecond))
-	deployment := store.StoreWithBroadcaster(conn.ParentName, realBroadcaster, "gateway")
-	deployment.SetFiles([]File{{
-		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
-		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{}, nil)
-	deployment.SetImageVersion("nginx:v1.0.0")
+	cs, _ := newDefaultSubscribeDeployment(t, realBroadcaster, nil, nil)
+	cs.configAckTimeout = 5 * time.Second
+	statusQueue := cs.statusQueue
 
 	ctx, cancel := createGrpcContextWithCancel(t)
 	defer cancel()
@@ -2101,13 +2013,7 @@ func TestSubscribe_BroadcasterEvictionUnblocks(t *testing.T) {
 		errCh <- cs.Subscribe(mockServer)
 	}()
 
-	var initReq *pb.ManagementPlaneRequest
-	g.Eventually(mockServer.sendChan, 3*time.Second).Should(Receive(&initReq))
-	mockServer.recvChan <- &pb.DataPlaneResponse{
-		MessageMeta:     &pb.MessageMeta{CorrelationId: initReq.GetMessageMeta().GetCorrelationId()},
-		CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
-	}
-	g.Expect(statusQueue.Dequeue(t.Context())).ToNot(BeNil())
+	acknowledgeInitialConfig(t, mockServer, statusQueue)
 
 	sendDone := make(chan bool, 1)
 	go func() {
@@ -2179,6 +2085,71 @@ func TestSendAndWaitInitialConfig_SendTimeout(t *testing.T) {
 	g.Expect(retryScheduler.snapshot()).To(HaveLen(1))
 	_, timeouts, _ := metricsRec.snapshot()
 	g.Expect(timeouts).To(Equal([]string{configPushPhaseInitial}))
+}
+
+func TestSetInitialConfig_OneDeadlineForAllActions(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	connTracker := agentgrpcfakes.ConnectionsTrackerMock{}
+	fakeClient, err := createFakeK8sClient(getDefaultResources()...)
+	g.Expect(err).ToNot(HaveOccurred())
+	retry := &recordingRetryScheduler{}
+	metricsRec := &recordingConfigPushMetrics{}
+	cs := newCommandService(
+		logr.Discard(), fakeClient, NewDeploymentStore(&connTracker), &connTracker,
+		status.NewQueue(), retry, nil, metricsRec,
+	)
+	cs.configAckTimeout = 150 * time.Millisecond
+
+	deployment := newDeployment(&broadcastfakes.BroadcasterMock{}, "gateway")
+	deployment.SetImageVersion("nginx:v1.0.0")
+	deployment.SetNGINXPlusActions([]*pb.NGINXPlusAction{
+		{Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{}},
+		{Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{}},
+	})
+	conn := &agentgrpc.Connection{
+		ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
+		ParentType: nginxTypes.DeploymentType,
+		PodName:    "nginx-pod",
+		InstanceID: "nginx-id",
+	}
+	grpcInfo := &grpcContext.GrpcInfo{
+		UUID: "pod-uuid", SANamespace: "test", SAName: "nginx-deployment",
+	}
+
+	msgCh := make(chan *pb.DataPlaneResponse, 1)
+	errCh := make(chan error)
+	sendCalls := 0
+	msgr := &messengerfakes.MessengerMock{
+		SendFunc: func(_ context.Context, req *pb.ManagementPlaneRequest) error {
+			sendCalls++
+			resp := &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK}
+			if sendCalls > 1 {
+				resp = &pb.CommandResponse{
+					Status: pb.CommandResponse_COMMAND_STATUS_ERROR,
+					Error:  "nginx not ready",
+				}
+			}
+			msgCh <- &pb.DataPlaneResponse{
+				MessageMeta:     &pb.MessageMeta{CorrelationId: req.GetMessageMeta().GetCorrelationId()},
+				CommandResponse: resp,
+			}
+			return nil
+		},
+		MessagesFunc: func() <-chan *pb.DataPlaneResponse { return msgCh },
+		ErrorsFunc:   func() <-chan error { return errCh },
+	}
+
+	err = cs.setInitialConfig(t.Context(), grpcInfo, deployment, conn, msgr)
+	// Initial apply succeeded, but action 1 spent the remaining phase budget.
+	// Action 2 must never be sent, and the timeout is not a missing acknowledgment.
+	g.Expect(sendCalls).To(Equal(2))
+	g.Expect(grpcStatus.Code(err)).To(Equal(codes.DeadlineExceeded))
+	g.Expect(deployment.GetConfigurationStatus()).To(HaveOccurred())
+	g.Expect(retry.snapshot()).To(HaveLen(1))
+	_, timeouts, _ := metricsRec.snapshot()
+	g.Expect(timeouts).To(BeEmpty())
 }
 
 func TestApplyInitialNGINXPlusActions_BusinessErrorExhaustionNotTreatedAsAckTimeout(t *testing.T) {
@@ -2254,44 +2225,16 @@ func TestSubscribe_BroadcasterEvictionDeterministicWhenDoneAndTimedOutBothClosed
 	// Run multiple iterations with both TimedOut and Done already closed so Go's select
 	// would otherwise pick Done ~50% of the time if Done didn't re-check TimedOut.
 	for range 25 {
-		connTracker := agentgrpcfakes.ConnectionsTrackerMock{
-			GetConnectionFunc: func(string) agentgrpc.Connection {
-				return agentgrpc.Connection{
-					ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-					ParentType: nginxTypes.DeploymentType,
-					InstanceID: "nginx-id",
-					PodName:    "nginx-pod",
-				}
-			},
-			GenerationFunc:       func(string) uint64 { return 1 },
-			RemoveConnectionFunc: func(string, uint64) {},
-		}
-		fakeClient, err := createFakeK8sClient(getDefaultResources()...)
-		g.Expect(err).ToNot(HaveOccurred())
-
-		statusQueue := status.NewQueue()
 		retryScheduler := &recordingRetryScheduler{}
 		metricsRec := &recordingConfigPushMetrics{}
-		store := NewDeploymentStore(&connTracker)
-		cs := newCommandService(
-			logr.Discard(),
-			fakeClient,
-			store,
-			&connTracker,
-			statusQueue,
-			retryScheduler,
-			nil,
-			metricsRec,
-		)
-		cs.configAckTimeout = 100 * time.Millisecond
 
 		closedTimedOut := make(chan struct{})
-		close(closedTimedOut)
 		closedDone := make(chan struct{})
-		close(closedDone)
+		callbackCh := make(chan func(), 1)
 
 		broadcaster := &broadcastfakes.BroadcasterMock{
-			SubscribeFunc: func() broadcast.SubscriberChannels {
+			SubscribeFunc: func(onTimeout func()) broadcast.SubscriberChannels {
+				callbackCh <- onTimeout
 				return broadcast.SubscriberChannels{
 					ID:         "sub-evicted",
 					ListenCh:   make(chan broadcast.NginxAgentMessage),
@@ -2302,16 +2245,9 @@ func TestSubscribe_BroadcasterEvictionDeterministicWhenDoneAndTimedOutBothClosed
 			},
 			CancelSubscriptionFunc: func(string) {},
 		}
-		deployment := store.StoreWithBroadcaster(
-			types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-			broadcaster,
-			"gateway",
-		)
-		deployment.SetFiles([]File{{
-			Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
-			Contents: []byte("file contents"),
-		}}, nil, []v1.VolumeMount{}, nil)
-		deployment.SetImageVersion("nginx:v1.0.0")
+		cs, deployment := newDefaultSubscribeDeployment(t, broadcaster, metricsRec, retryScheduler)
+		cs.configAckTimeout = time.Second
+		statusQueue := cs.statusQueue
 
 		ctx, cancel := createGrpcContextWithCancel(t)
 		mockServer := newMockSubscribeServer(ctx)
@@ -2321,13 +2257,14 @@ func TestSubscribe_BroadcasterEvictionDeterministicWhenDoneAndTimedOutBothClosed
 			errCh <- cs.Subscribe(mockServer)
 		}()
 
-		var initReq *pb.ManagementPlaneRequest
-		g.Eventually(mockServer.sendChan, 3*time.Second).Should(Receive(&initReq))
-		mockServer.recvChan <- &pb.DataPlaneResponse{
-			MessageMeta:     &pb.MessageMeta{CorrelationId: initReq.GetMessageMeta().GetCorrelationId()},
-			CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
-		}
-		g.Expect(statusQueue.Dequeue(t.Context())).ToNot(BeNil())
+		acknowledgeInitialConfig(t, mockServer, statusQueue)
+		// A real broadcaster records the timeout for this subscriber before
+		// closing either notification channel.
+		var onTimeout func()
+		g.Eventually(callbackCh).Should(Receive(&onTimeout))
+		onTimeout()
+		close(closedTimedOut)
+		close(closedDone)
 
 		var subErr error
 		g.Eventually(errCh, 3*time.Second).Should(Receive(&subErr))
@@ -2343,45 +2280,393 @@ func TestSubscribe_BroadcasterEvictionDeterministicWhenDoneAndTimedOutBothClosed
 	}
 }
 
+func TestSendSubscriptionBroadcast_StaleLocalTimeoutAfterRecovery(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+	conn := &agentgrpc.Connection{ParentName: types.NamespacedName{Namespace: "test", Name: "gateway"}}
+	d := newDeployment(nil, "gateway")
+	state := &subscriptionTimeoutState{}
+	retry := &recordingRetryScheduler{}
+	metrics := &recordingConfigPushMetrics{}
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), nil, nil, status.NewQueue(), retry, nil, metrics)
+	cs.configAckTimeout = 20 * time.Millisecond
+	b := &broadcastfakes.BroadcasterMock{CancelSubscriptionFunc: func(string) {}}
+
+	msgr := &messengerfakes.MessengerMock{
+		SendFunc: func(ctx context.Context, _ *pb.ManagementPlaneRequest) error {
+			// The broadcaster already recorded the timeout and the replacement
+			// subscription successfully applied configuration before this local wait ended.
+			state.recordEviction(d, grpcInfo.ConnectionKey())
+			d.ClearPodPushTimeout(grpcInfo.ConnectionKey())
+			g.Expect(d.RecordConfigApplyResult("recovered")).To(Succeed())
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+
+	_, _, _, err := cs.sendSubscriptionBroadcast(
+		t.Context(), grpcInfo, d, conn, msgr, b, broadcast.SubscriberChannels{ID: "old"},
+		broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest}, state,
+	)
+	g.Expect(grpcStatus.Code(err)).To(Equal(codes.DeadlineExceeded))
+	g.Expect(d.getTimeoutSeq()).To(Equal(uint64(1)))
+	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+	g.Expect(d.config.appliedVersion).To(Equal("recovered"))
+	g.Expect(retry.snapshot()).To(BeEmpty())
+	observations, timeouts, _ := metrics.snapshot()
+	g.Expect(observations).To(HaveLen(1))
+	g.Expect(timeouts).To(Equal([]string{configPushPhaseBroadcast}))
+}
+
+func TestServeSubscription_LocalTimerAfterEvictionRecovery(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+	conn := &agentgrpc.Connection{ParentName: types.NamespacedName{Namespace: "test", Name: "gateway"}}
+	d := newDeployment(nil, "gateway")
+	state := &subscriptionTimeoutState{}
+	retry := &recordingRetryScheduler{}
+	metrics := &recordingConfigPushMetrics{}
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), nil, nil, status.NewQueue(), retry, nil, metrics)
+	cs.configAckTimeout = 20 * time.Millisecond
+	b := &broadcastfakes.BroadcasterMock{CancelSubscriptionFunc: func(string) {}}
+	listen := make(chan broadcast.NginxAgentMessage, 1)
+	listen <- broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest}
+	sent, recovered := false, false
+	msgr := &messengerfakes.MessengerMock{
+		SendFunc: func(context.Context, *pb.ManagementPlaneRequest) error {
+			sent = true
+			return nil
+		},
+		MessagesFunc: func() <-chan *pb.DataPlaneResponse { return nil },
+		ErrorsFunc: func() <-chan error {
+			// Select evaluates this accessor after the local ACK timer was armed,
+			// but before it receives the timer event. Force the eviction/recovery
+			// ordering while its notification channel remains open.
+			if sent && !recovered {
+				recovered = true
+				state.recordEviction(d, grpcInfo.ConnectionKey())
+				d.ClearPodPushTimeout(grpcInfo.ConnectionKey())
+				g.Expect(d.RecordConfigApplyResult("recovered")).To(Succeed())
+			}
+			return nil
+		},
+	}
+	err := cs.serveSubscription(
+		t.Context(), grpcInfo, d, conn, msgr, b, broadcast.SubscriberChannels{ID: "old", ListenCh: listen}, state,
+	)
+	g.Expect(grpcStatus.Code(err)).To(Equal(codes.DeadlineExceeded))
+	g.Expect(d.getTimeoutSeq()).To(Equal(uint64(1)))
+	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+	g.Expect(d.config.appliedVersion).To(Equal("recovered"))
+	g.Expect(retry.snapshot()).To(BeEmpty())
+	observations, timeouts, _ := metrics.snapshot()
+	g.Expect(observations).To(HaveLen(1))
+	g.Expect(timeouts).To(Equal([]string{configPushPhaseBroadcast}))
+}
+
+func TestServeSubscription_LocalTimeoutWinsBeforeLateEviction(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+	conn := &agentgrpc.Connection{ParentName: types.NamespacedName{Namespace: "test", Name: "gateway"}}
+	d := newDeployment(nil, "gateway")
+	state := &subscriptionTimeoutState{}
+	retry := &recordingRetryScheduler{}
+	metrics := &recordingConfigPushMetrics{}
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), nil, nil, status.NewQueue(), retry, nil, metrics)
+	cs.configAckTimeout = 20 * time.Millisecond
+	b := &broadcastfakes.BroadcasterMock{
+		CancelSubscriptionFunc: func(string) {
+			// The local deadline won and was published. A later broadcaster
+			// callback from the same old subscription must not re-record it.
+			d.RemovePodStatus(grpcInfo.ConnectionKey())
+			d.ClearPodPushTimeout(grpcInfo.ConnectionKey())
+			g.Expect(d.RecordConfigApplyResult("recovered")).To(Succeed())
+			state.recordEviction(d, grpcInfo.ConnectionKey())
+		},
+	}
+	listen := make(chan broadcast.NginxAgentMessage, 1)
+	listen <- broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest}
+	msgr := &messengerfakes.MessengerMock{
+		SendFunc:     func(context.Context, *pb.ManagementPlaneRequest) error { return nil },
+		MessagesFunc: func() <-chan *pb.DataPlaneResponse { return nil },
+		ErrorsFunc:   func() <-chan error { return nil },
+	}
+	err := cs.serveSubscription(
+		t.Context(), grpcInfo, d, conn, msgr, b, broadcast.SubscriberChannels{ID: "old", ListenCh: listen}, state,
+	)
+	g.Expect(grpcStatus.Code(err)).To(Equal(codes.DeadlineExceeded))
+	g.Expect(d.getTimeoutSeq()).To(Equal(uint64(1)))
+	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+	g.Expect(d.config.appliedVersion).To(Equal("recovered"))
+	g.Expect(retry.snapshot()).To(HaveLen(1))
+	observations, timeouts, _ := metrics.snapshot()
+	g.Expect(observations).To(HaveLen(1))
+	g.Expect(timeouts).To(Equal([]string{configPushPhaseBroadcast}))
+}
+
+func TestSubscriptionTimeoutState_OrdinaryExitWinsLateEviction(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	d := newDeployment(nil, "gateway")
+	state := &subscriptionTimeoutState{}
+	g.Expect(state.closeOrEvicted()).To(BeFalse())
+	state.recordEviction(d, "test/gateway/pod")
+	g.Expect(d.getTimeoutSeq()).To(BeZero())
+	g.Expect(d.GetConfigurationStatus()).ToNot(HaveOccurred())
+}
+
+func TestServeSubscription_RecordedEvictionWinsOrdinaryExit(t *testing.T) {
+	t.Parallel()
+	for _, exit := range []string{"cancel", "reset", "connection error"} {
+		t.Run(exit, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+			conn := &agentgrpc.Connection{ParentName: types.NamespacedName{Namespace: "test", Name: "gateway"}}
+			d := newDeployment(nil, "gateway")
+			state := &subscriptionTimeoutState{}
+			retry := &recordingRetryScheduler{}
+			metrics := &recordingConfigPushMetrics{}
+			reset := make(chan struct{})
+			cs := newCommandService(
+				logr.Discard(), fake.NewFakeClient(), nil, nil, status.NewQueue(), retry, reset, metrics,
+			)
+			b := &broadcastfakes.BroadcasterMock{CancelSubscriptionFunc: func(string) {}}
+			errCh := make(chan error, 1)
+			msgr := &messengerfakes.MessengerMock{
+				MessagesFunc: func() <-chan *pb.DataPlaneResponse { return nil },
+				ErrorsFunc: func() <-chan error {
+					// Select evaluates this operand after checking isEvicted.
+					// Record eviction, but deliberately delay TimedOut notification.
+					state.recordEviction(d, grpcInfo.ConnectionKey())
+					switch exit {
+					case "cancel":
+						cancel()
+					case "reset":
+						close(reset)
+					default:
+						errCh <- io.EOF
+					}
+					return errCh
+				},
+			}
+			err := cs.serveSubscription(
+				ctx, grpcInfo, d, conn, msgr, b, broadcast.SubscriberChannels{ID: "old"}, state,
+			)
+			g.Expect(grpcStatus.Code(err)).To(Equal(codes.DeadlineExceeded))
+			observations, timeouts, _ := metrics.snapshot()
+			g.Expect(observations).To(HaveLen(1))
+			g.Expect(timeouts).To(Equal([]string{configPushPhaseBroadcast}))
+			g.Expect(retry.snapshot()).To(HaveLen(1))
+		})
+	}
+}
+
+func TestServeSubscription_EvictedAckOnlyCountsTimeout(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+	conn := &agentgrpc.Connection{ParentName: types.NamespacedName{Namespace: "test", Name: "gateway"}}
+	d := newDeployment(nil, "gateway")
+	state := &subscriptionTimeoutState{}
+	metrics := &recordingConfigPushMetrics{}
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), nil, nil, status.NewQueue(), nil, nil, metrics)
+
+	listen := make(chan broadcast.NginxAgentMessage, 1)
+	listen <- broadcast.NginxAgentMessage{Type: broadcast.ConfigApplyRequest}
+	timedOut := make(chan struct{})
+	responseCh := make(chan struct{}, 1)
+	msgs := make(chan *pb.DataPlaneResponse, 1)
+	msgr := &messengerfakes.MessengerMock{
+		SendFunc: func(_ context.Context, req *pb.ManagementPlaneRequest) error {
+			state.recordEviction(d, grpcInfo.ConnectionKey())
+			msgs <- &pb.DataPlaneResponse{
+				MessageMeta:     &pb.MessageMeta{CorrelationId: req.GetMessageMeta().GetCorrelationId()},
+				CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
+			}
+			return nil
+		},
+		MessagesFunc: func() <-chan *pb.DataPlaneResponse { return msgs },
+		ErrorsFunc:   func() <-chan error { return nil },
+	}
+	b := &broadcastfakes.BroadcasterMock{CancelSubscriptionFunc: func(string) {}}
+	// Keep TimedOut open until an ACK is sent: expiration was already recorded,
+	// but this deliberately delayed notification forces the ACK path to see it first.
+	go func() {
+		select {
+		case <-responseCh:
+			close(timedOut)
+		case <-ctx.Done():
+		}
+	}()
+	err := cs.serveSubscription(
+		ctx, grpcInfo, d, conn, msgr, b,
+		broadcast.SubscriberChannels{ID: "old", ListenCh: listen, ResponseCh: responseCh, TimedOut: timedOut},
+		state,
+	)
+	g.Expect(grpcStatus.Code(err)).To(Equal(codes.DeadlineExceeded))
+	observations, timeouts, _ := metrics.snapshot()
+	g.Expect(observations).To(HaveLen(1))
+	g.Expect(timeouts).To(Equal([]string{configPushPhaseBroadcast}))
+}
+
+type configRetrySchedulerFunc func(types.NamespacedName, error)
+
+func (f configRetrySchedulerFunc) Reconcile(deployment types.NamespacedName, err error) {
+	f(deployment, err)
+}
+
+func TestFinishInitialConfig_DoesNotCancelConcurrentPodTimeout(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	d := newDeployment(nil, "gateway")
+	conn := &agentgrpc.Connection{ParentName: types.NamespacedName{Namespace: "test", Name: "gateway"}}
+	healthy := &grpcContext.GrpcInfo{UUID: "healthy", SANamespace: "test", SAName: "gateway"}
+	stalled := &grpcContext.GrpcInfo{UUID: "stalled", SANamespace: "test", SAName: "gateway"}
+	nilStarted := make(chan struct{})
+	allowNil := make(chan struct{})
+	retry := &recordingRetryScheduler{}
+	scheduler := configRetrySchedulerFunc(func(dep types.NamespacedName, err error) {
+		if err == nil {
+			close(nilStarted)
+			select {
+			case <-allowNil:
+			case <-ctx.Done():
+			}
+		}
+		retry.Reconcile(dep, err)
+	})
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), nil, nil, status.NewQueue(), scheduler, nil, nil)
+	healthyDone, stalledDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		cs.finishInitialConfig(healthy, d, conn, nil, nil)
+		close(healthyDone)
+	}()
+	g.Eventually(nilStarted).Should(BeClosed())
+
+	// If the successful reconnect released errLock before clearing the retry,
+	// force the other pod's failure to publish before the delayed nil call.
+	unlocked := d.errLock.TryLock()
+	if unlocked {
+		d.errLock.Unlock()
+	}
+	go func() {
+		cs.recordConfigPushTimeout(stalled, d, conn, errors.New("second pod timed out"))
+		close(stalledDone)
+	}()
+	if unlocked {
+		g.Eventually(stalledDone).Should(BeClosed())
+	}
+	close(allowNil)
+	g.Eventually(healthyDone).Should(BeClosed())
+	g.Eventually(stalledDone).Should(BeClosed())
+	g.Expect(d.GetLatestConfigError()).To(MatchError(ContainSubstring("second pod timed out")))
+	calls := retry.snapshot()
+	g.Expect(calls).To(HaveLen(2))
+	g.Expect(calls[1].configErr).To(MatchError(ContainSubstring("second pod timed out")))
+}
+
+func TestSubscriptionTimeoutState_ConcurrentAckAndEviction(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	for range 50 {
+		d := newDeployment(nil, "gateway")
+		const pod = "test/gateway/pod"
+		d.RecordPodPushTimeout(pod, errors.New("prior timeout"))
+		state := &subscriptionTimeoutState{}
+		var wg sync.WaitGroup
+		wg.Go(func() { state.recordResponse(d, pod, nil, true) })
+		wg.Go(func() { state.recordEviction(d, pod) })
+		wg.Wait()
+		g.Expect(d.GetConfigurationStatus()).To(MatchError(errBroadcasterAckTimeout))
+	}
+}
+
+func TestRecordSubscriptionResponse_LateAckDoesNotClearCurrentTimeout(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+	d := newDeployment(nil, "gateway")
+	d.RecordPodPushTimeout(grpcInfo.ConnectionKey(), errors.New("prior timeout"))
+	before := d.getTimeoutSeq()
+
+	// The broadcast started with a retained timeout from a previous request.
+	// Its own timeout is recorded before the delayed response arrives.
+	timeoutState := &subscriptionTimeoutState{}
+	timeoutState.recordEviction(d, grpcInfo.ConnectionKey())
+	g.Expect(d.getTimeoutSeq()).To(BeNumerically(">", before))
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), nil, nil, nil, nil, nil, nil)
+	res := &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK}
+	g.Expect(cs.recordSubscriptionResponse(
+		grpcInfo, d, "request", res, "request", broadcast.ConfigApplyRequest, timeoutState,
+	)).To(BeFalse())
+	g.Expect(d.GetConfigurationStatus()).To(MatchError(errBroadcasterAckTimeout))
+}
+
+func TestRecordSubscriptionResponse_ClearsOnlyPriorOwnTimeout(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+	d := newDeployment(nil, "gateway")
+	d.RecordPodPushTimeout(grpcInfo.ConnectionKey(), errors.New("prior timeout"))
+	timeoutState := &subscriptionTimeoutState{}
+	otherErr := errors.New("other pod timeout")
+	d.RecordPodPushTimeout("test/gateway/other-pod", otherErr)
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), nil, nil, nil, nil, nil, nil)
+	res := &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK}
+	g.Expect(cs.recordSubscriptionResponse(
+		grpcInfo, d, "request", res, "request", broadcast.ConfigApplyRequest, timeoutState,
+	)).To(BeTrue())
+	g.Expect(d.GetConfigurationStatus()).To(MatchError(otherErr))
+}
+
+func TestHandleBroadcasterEvictionTimeout_DoesNotRestoreRecoveredError(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	b := &broadcastfakes.BroadcasterMock{CancelSubscriptionFunc: func(string) {}}
+	deployment := newDeployment(b, "gateway")
+	retry := &recordingRetryScheduler{}
+	metricsRec := &recordingConfigPushMetrics{}
+	conn := &agentgrpc.Connection{ParentName: types.NamespacedName{Namespace: "test", Name: "gateway"}}
+	grpcInfo := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "gateway"}
+	cs := newCommandService(
+		logr.Discard(), fake.NewFakeClient(), nil, nil, status.NewQueue(), retry, nil, metricsRec,
+	)
+	deployment.RecordPodPushTimeout(grpcInfo.ConnectionKey(), errBroadcasterAckTimeout)
+	deployment.ClearPodPushTimeout(grpcInfo.ConnectionKey())
+	seq := deployment.getTimeoutSeq()
+
+	err := cs.handleBroadcasterEvictionTimeout(grpcInfo, deployment, conn, "correlation", time.Second, b, "sub")
+	g.Expect(grpcStatus.Code(err)).To(Equal(codes.DeadlineExceeded))
+	g.Expect(deployment.getTimeoutSeq()).To(Equal(seq))
+	g.Expect(deployment.GetConfigurationStatus()).ToNot(HaveOccurred())
+	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
+	g.Expect(retry.snapshot()).To(BeEmpty())
+	_, timeouts, _ := metricsRec.snapshot()
+	g.Expect(timeouts).To(Equal([]string{configPushPhaseBroadcast}))
+}
+
 func TestSubscribe_BroadcasterDoneWithoutTimeoutReturnsAborted(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
-		GetConnectionFunc: func(string) agentgrpc.Connection {
-			return agentgrpc.Connection{
-				ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-				ParentType: nginxTypes.DeploymentType,
-				InstanceID: "nginx-id",
-				PodName:    "nginx-pod",
-			}
-		},
-		GenerationFunc:       func(string) uint64 { return 1 },
-		RemoveConnectionFunc: func(string, uint64) {},
-	}
-	fakeClient, err := createFakeK8sClient(getDefaultResources()...)
-	g.Expect(err).ToNot(HaveOccurred())
-
-	statusQueue := status.NewQueue()
 	metricsRec := &recordingConfigPushMetrics{}
-	store := NewDeploymentStore(&connTracker)
-	cs := newCommandService(
-		logr.Discard(),
-		fakeClient,
-		store,
-		&connTracker,
-		statusQueue,
-		nil,
-		nil,
-		metricsRec,
-	)
 
 	closedDone := make(chan struct{})
 	close(closedDone)
 	openTimedOut := make(chan struct{})
 
 	broadcaster := &broadcastfakes.BroadcasterMock{
-		SubscribeFunc: func() broadcast.SubscriberChannels {
+		SubscribeFunc: func(_ func()) broadcast.SubscriberChannels {
 			return broadcast.SubscriberChannels{
 				ID:         "sub-canceled",
 				ListenCh:   make(chan broadcast.NginxAgentMessage),
@@ -2392,16 +2677,8 @@ func TestSubscribe_BroadcasterDoneWithoutTimeoutReturnsAborted(t *testing.T) {
 		},
 		CancelSubscriptionFunc: func(string) {},
 	}
-	deployment := store.StoreWithBroadcaster(
-		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-		broadcaster,
-		"gateway",
-	)
-	deployment.SetFiles([]File{{
-		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
-		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{}, nil)
-	deployment.SetImageVersion("nginx:v1.0.0")
+	cs, _ := newDefaultSubscribeDeployment(t, broadcaster, metricsRec, nil)
+	statusQueue := cs.statusQueue
 
 	ctx, cancel := createGrpcContextWithCancel(t)
 	defer cancel()
@@ -2412,13 +2689,7 @@ func TestSubscribe_BroadcasterDoneWithoutTimeoutReturnsAborted(t *testing.T) {
 		errCh <- cs.Subscribe(mockServer)
 	}()
 
-	var initReq *pb.ManagementPlaneRequest
-	g.Eventually(mockServer.sendChan, 3*time.Second).Should(Receive(&initReq))
-	mockServer.recvChan <- &pb.DataPlaneResponse{
-		MessageMeta:     &pb.MessageMeta{CorrelationId: initReq.GetMessageMeta().GetCorrelationId()},
-		CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
-	}
-	g.Expect(statusQueue.Dequeue(t.Context())).ToNot(BeNil())
+	acknowledgeInitialConfig(t, mockServer, statusQueue)
 
 	var subErr error
 	g.Eventually(errCh, 3*time.Second).Should(Receive(&subErr))
@@ -2489,41 +2760,13 @@ func TestSubscribe_BroadcastSendTimeout(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	connTracker := agentgrpcfakes.ConnectionsTrackerMock{
-		GetConnectionFunc: func(string) agentgrpc.Connection {
-			return agentgrpc.Connection{
-				ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-				ParentType: nginxTypes.DeploymentType,
-				InstanceID: "nginx-id",
-				PodName:    "nginx-pod",
-			}
-		},
-		GenerationFunc:       func(string) uint64 { return 1 },
-		RemoveConnectionFunc: func(string, uint64) {},
-	}
-	fakeClient, err := createFakeK8sClient(getDefaultResources()...)
-	g.Expect(err).ToNot(HaveOccurred())
-
-	statusQueue := status.NewQueue()
 	retryScheduler := &recordingRetryScheduler{}
 	metricsRec := &recordingConfigPushMetrics{}
-	store := NewDeploymentStore(&connTracker)
-	cs := newCommandService(
-		logr.Discard(),
-		fakeClient,
-		store,
-		&connTracker,
-		statusQueue,
-		retryScheduler,
-		nil,
-		metricsRec,
-	)
-	cs.configAckTimeout = 100 * time.Millisecond
 
 	listenCh := make(chan broadcast.NginxAgentMessage, 2)
 	responseCh := make(chan struct{}, 1)
 	broadcaster := &broadcastfakes.BroadcasterMock{
-		SubscribeFunc: func() broadcast.SubscriberChannels {
+		SubscribeFunc: func(_ func()) broadcast.SubscriberChannels {
 			return broadcast.SubscriberChannels{
 				ID:         "sub-send-timeout",
 				ListenCh:   listenCh,
@@ -2534,16 +2777,9 @@ func TestSubscribe_BroadcastSendTimeout(t *testing.T) {
 		},
 		CancelSubscriptionFunc: func(string) {},
 	}
-	deployment := store.StoreWithBroadcaster(
-		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-		broadcaster,
-		"gateway",
-	)
-	deployment.SetFiles([]File{{
-		Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "12345"},
-		Contents: []byte("file contents"),
-	}}, nil, []v1.VolumeMount{}, nil)
-	deployment.SetImageVersion("nginx:v1.0.0")
+	cs, deployment := newDefaultSubscribeDeployment(t, broadcaster, metricsRec, retryScheduler)
+	cs.configAckTimeout = 500 * time.Millisecond
+	statusQueue := cs.statusQueue
 
 	ctx, cancel := createGrpcContextWithCancel(t)
 	defer cancel()
@@ -2555,13 +2791,7 @@ func TestSubscribe_BroadcastSendTimeout(t *testing.T) {
 	}()
 
 	// Complete initial config sync.
-	var initReq *pb.ManagementPlaneRequest
-	g.Eventually(mockServer.sendChan, 3*time.Second).Should(Receive(&initReq))
-	mockServer.recvChan <- &pb.DataPlaneResponse{
-		MessageMeta:     &pb.MessageMeta{CorrelationId: initReq.GetMessageMeta().GetCorrelationId()},
-		CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
-	}
-	g.Expect(statusQueue.Dequeue(t.Context())).ToNot(BeNil())
+	acknowledgeInitialConfig(t, mockServer, statusQueue)
 
 	// Fill sendChan so handleSend blocks inside mockServer.Send on msg1, then ack msg1
 	// with an empty correlation ID so Subscribe advances to msg2 while handleSend is still
@@ -2704,8 +2934,9 @@ func TestApplyInitialNGINXPlusActions_BusinessErrorThenStallTreatedAsAckTimeout(
 		nil,
 		metricsRec,
 	)
-	// Allow one immediate attempt (t=0) plus one retry attempt (t=500ms) that stalls until deadline (t=700ms).
-	cs.configAckTimeout = 700 * time.Millisecond
+	// Inject a short poll interval so the retry has ample time to start before the deadline.
+	cs.initialUpstreamPollInterval = 10 * time.Millisecond
+	cs.configAckTimeout = 500 * time.Millisecond
 
 	deployment := store.StoreWithBroadcaster(
 		types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},

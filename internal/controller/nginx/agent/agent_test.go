@@ -767,9 +767,8 @@ func TestNewNginxUpdater_NilMetricsFallsBackToNoop(t *testing.T) {
 
 	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, nil)
 	g.Expect(updater.CommandService.metrics).ToNot(BeNil())
-	updater.CommandService.metrics.ObserveConfigAckDuration(time.Millisecond)
+	updater.CommandService.metrics.ObserveConfigAckDuration("broadcast", time.Millisecond)
 	updater.CommandService.metrics.IncConfigPushTimeout("broadcast")
-	updater.CommandService.metrics.IncSlowConfigAck("broadcast")
 }
 
 func TestUpdateConfig_PreservesTimeoutErrorAfterPodDisconnect(t *testing.T) {

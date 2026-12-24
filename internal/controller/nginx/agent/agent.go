@@ -31,9 +31,8 @@ const (
 
 // ConfigPushMetricsCollector collects metrics for NGINX agent configuration pushes.
 type ConfigPushMetricsCollector interface {
-	ObserveConfigAckDuration(duration time.Duration)
+	ObserveConfigAckDuration(phase string, duration time.Duration)
 	IncConfigPushTimeout(phase string)
-	IncSlowConfigAck(phase string)
 }
 
 //go:generate go tool moq -skip-ensure -pkg agentfakes -out agentfakes/fake_nginx_updater.go . NginxUpdater

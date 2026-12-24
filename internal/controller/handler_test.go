@@ -680,6 +680,23 @@ var _ = Describe("eventHandler", func() {
 				Expect(handler.cfg.configRetry.retries).ToNot(HaveKey(depNsName))
 			})
 
+			It("schedules the next retry after an upstream-only failure", func() {
+				depNsName := types.NamespacedName{}
+				deployment := handler.cfg.nginxDeployments.LoadOrStore(ctx, depNsName, "gateway")
+				deployment.SetLatestConfigError(errors.New("apply failed"))
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Eventually(retryEventCh).Should(Receive(Equal(events.ConfigRetryEvent{Deployment: depNsName})))
+
+				deployment.SetLatestConfigError(nil)
+				deployment.SetLatestUpstreamError(errors.New("upstream failed"))
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Eventually(retryEventCh).Should(Receive(Equal(events.ConfigRetryEvent{Deployment: depNsName})))
+
+				deployment.SetLatestUpstreamError(nil)
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
+			})
+
 			It("does not schedule a retry for a Deployment without a config apply error", func() {
 				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
 

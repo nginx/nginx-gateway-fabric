@@ -20,10 +20,10 @@ func TestControllerCollector_ConfigAckMetrics(t *testing.T) {
 	g.Expect(reg.Register(c)).To(Succeed())
 
 	c.ObserveLastEventBatchProcessTime(15 * time.Millisecond)
-	c.ObserveConfigAckDuration(500 * time.Microsecond)
+	c.ObserveConfigAckDuration("broadcast", 500*time.Microsecond)
+	c.ObserveConfigAckDuration("initial", 15*time.Second)
 	c.IncConfigPushTimeout("initial")
 	c.IncConfigPushTimeout("broadcast")
-	c.IncSlowConfigAck("broadcast")
 
 	families, err := reg.Gather()
 	g.Expect(err).ToNot(HaveOccurred())
@@ -35,9 +35,21 @@ func TestControllerCollector_ConfigAckMetrics(t *testing.T) {
 
 	g.Expect(byName).To(HaveKey("nginx_gateway_fabric_agent_config_ack_duration_milliseconds"))
 	ackMetrics := byName["nginx_gateway_fabric_agent_config_ack_duration_milliseconds"].GetMetric()
-	g.Expect(ackMetrics).To(HaveLen(1))
-	g.Expect(ackMetrics[0].GetHistogram().GetSampleCount()).To(Equal(uint64(1)))
-	g.Expect(ackMetrics[0].GetHistogram().GetSampleSum()).To(BeNumerically("~", 0.5, 1e-6))
+	g.Expect(ackMetrics).To(HaveLen(2))
+	ackByPhase := make(map[string]*dto.Histogram, len(ackMetrics))
+	for _, metric := range ackMetrics {
+		for _, lbl := range metric.GetLabel() {
+			if lbl.GetName() == "phase" {
+				ackByPhase[lbl.GetValue()] = metric.GetHistogram()
+			}
+		}
+	}
+	g.Expect(ackByPhase).To(HaveKey("broadcast"))
+	g.Expect(ackByPhase["broadcast"].GetSampleCount()).To(Equal(uint64(1)))
+	g.Expect(ackByPhase["broadcast"].GetSampleSum()).To(BeNumerically("~", 0.5, 1e-6))
+	g.Expect(ackByPhase).To(HaveKey("initial"))
+	g.Expect(ackByPhase["initial"].GetSampleCount()).To(Equal(uint64(1)))
+	g.Expect(ackByPhase["initial"].GetSampleSum()).To(Equal(15000.0))
 
 	g.Expect(byName).To(HaveKey("nginx_gateway_fabric_agent_config_push_timeouts_total"))
 	timeoutMetrics := byName["nginx_gateway_fabric_agent_config_push_timeouts_total"].GetMetric()
@@ -53,17 +65,7 @@ func TestControllerCollector_ConfigAckMetrics(t *testing.T) {
 	}
 	g.Expect(timeoutPhases).To(ConsistOf("initial", "broadcast"))
 
-	g.Expect(byName).To(HaveKey("nginx_gateway_fabric_agent_slow_config_acks_total"))
-	slowMetrics := byName["nginx_gateway_fabric_agent_slow_config_acks_total"].GetMetric()
-	g.Expect(slowMetrics).To(HaveLen(1))
-	g.Expect(slowMetrics[0].GetCounter().GetValue()).To(Equal(1.0))
-	var slowPhase string
-	for _, lbl := range slowMetrics[0].GetLabel() {
-		if lbl.GetName() == "phase" {
-			slowPhase = lbl.GetValue()
-		}
-	}
-	g.Expect(slowPhase).To(Equal("broadcast"))
+	g.Expect(byName).ToNot(HaveKey("nginx_gateway_fabric_agent_slow_config_acks_total"))
 }
 
 func TestControllerNoopCollector(t *testing.T) {
@@ -71,7 +73,6 @@ func TestControllerNoopCollector(t *testing.T) {
 
 	c := collectors.NewControllerNoopCollector()
 	c.ObserveLastEventBatchProcessTime(time.Millisecond)
-	c.ObserveConfigAckDuration(time.Millisecond)
+	c.ObserveConfigAckDuration("broadcast", time.Millisecond)
 	c.IncConfigPushTimeout("initial")
-	c.IncSlowConfigAck("broadcast")
 }
