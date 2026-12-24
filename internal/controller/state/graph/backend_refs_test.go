@@ -86,7 +86,7 @@ func TestValidateRouteBackendRef(t *testing.T) {
 			ref:           RouteBackendRef{BackendRef: backendResourceRef},
 			expectedValid: false,
 			expectedCondition: conditions.NewRouteBackendRefInvalidKind(
-				"test.kind: Forbidden: Backend is only supported when experimental features are enabled",
+				"test.kind: Forbidden: XBackend is only supported when experimental features are enabled",
 			),
 		},
 		{
@@ -95,7 +95,7 @@ func TestValidateRouteBackendRef(t *testing.T) {
 			ref:           RouteBackendRef{BackendRef: backendResourceRef},
 			expectedValid: false,
 			expectedCondition: conditions.NewRouteBackendRefInvalidKind(
-				"test.kind: Forbidden: Backend is only supported when experimental features are enabled",
+				"test.kind: Forbidden: XBackend is only supported when experimental features are enabled",
 			),
 		},
 		{

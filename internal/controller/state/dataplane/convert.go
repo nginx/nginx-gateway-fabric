@@ -550,7 +550,7 @@ func convertHTTPExternalAuthFilter(
 	result := &HTTPExternalAuthFilter{
 		UpstreamName: resolvedBackendRef.ServicePortReference(),
 		InternalPath: generateExternalAuthInternalPath(routeNsName, ruleIdx),
-		VerifyTLS:    convertBackendTLSPolicyConfig(resolvedBackendRef.BackendTLSPolicy, gwNsName),
+		VerifyTLS:    verifyTLSForBackendRef(resolvedBackendRef, gwNsName),
 	}
 
 	if filter.HTTPAuthConfig != nil {

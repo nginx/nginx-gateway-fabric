@@ -345,12 +345,7 @@ func buildTLSServersForListener(
 			})
 
 			// Currently all backends must use the same TLSPolicy
-			var tlsPolicy *VerifyTLS
-			if br.BackendTLS != nil {
-				tlsPolicy = convertBackendTLSConfig(br.BackendTLS)
-			} else {
-				tlsPolicy = convertBackendTLSPolicyConfig(br.BackendTLSPolicy, gatewayNsName)
-			}
+			tlsPolicy := verifyTLSForBackendRef(br, gatewayNsName)
 			if verifyTLS == nil {
 				verifyTLS = tlsPolicy
 			}
@@ -1504,12 +1499,7 @@ func newBackendGroup(
 		// Check if this backend is an ExternalName service
 		externalHostname := getExternalHostname(ref.SvcNsName, referencedServices)
 
-		var verifyTLS *VerifyTLS
-		if ref.BackendTLS != nil {
-			verifyTLS = convertBackendTLSConfig(ref.BackendTLS)
-		} else {
-			verifyTLS = convertBackendTLSPolicyConfig(ref.BackendTLSPolicy, gatewayName)
-		}
+		verifyTLS := verifyTLSForBackendRef(ref, gatewayName)
 
 		backends = append(backends, Backend{
 			UpstreamName:         ref.ServicePortReference(),
@@ -1527,6 +1517,15 @@ func newBackendGroup(
 		Source:   sourceNsName,
 		RuleIdx:  ruleIdx,
 	}, inferencePoolBackendExists
+}
+
+// verifyTLSForBackendRef returns the TLS verification settings for a backend ref.
+// It prefers the Backend spec.tls when present, falling back to BackendTLSPolicy.
+func verifyTLSForBackendRef(ref graph.BackendRef, gwNsName types.NamespacedName) *VerifyTLS {
+	if ref.BackendTLS != nil {
+		return convertBackendTLSConfig(ref.BackendTLS)
+	}
+	return convertBackendTLSPolicyConfig(ref.BackendTLSPolicy, gwNsName)
 }
 
 // convertBackendTLSPolicyConfig returns the per-Gateway TLS verification settings for a backend targeted by a

@@ -4735,6 +4735,99 @@ func TestConvertBackendTLSConfig(t *testing.T) {
 	}
 }
 
+func TestVerifyTLSForBackendRef(t *testing.T) {
+	t.Parallel()
+
+	testGateway := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGateway := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+	caCertRef := types.NamespacedName{Namespace: "test", Name: "ca-cert"}
+	clientCertRef := types.NamespacedName{Namespace: "test", Name: "client-cert"}
+
+	backendTLS := &graph.BackendTLSConfig{
+		Hostname:      "backend.example.com",
+		CaCertRef:     caCertRef,
+		ClientCertRef: clientCertRef,
+	}
+
+	btp := &graph.BackendTLSPolicy{
+		Source: &v1.BackendTLSPolicy{
+			Spec: v1.BackendTLSPolicySpec{
+				Validation: v1.BackendTLSPolicyValidation{
+					Hostname: "policy.example.com",
+				},
+			},
+		},
+		Valid:    true,
+		Gateways: []types.NamespacedName{testGateway},
+	}
+
+	tests := []struct {
+		ref      graph.BackendRef
+		gwNsName types.NamespacedName
+		expected *VerifyTLS
+		msg      string
+	}{
+		{
+			msg:      "both nil returns nil",
+			ref:      graph.BackendRef{},
+			gwNsName: testGateway,
+			expected: nil,
+		},
+		{
+			msg: "BackendTLS only",
+			ref: graph.BackendRef{
+				BackendTLS: backendTLS,
+			},
+			gwNsName: testGateway,
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				CertBundleID:       generateCertBundleID(caCertRef),
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+		},
+		{
+			msg: "BackendTLSPolicy only",
+			ref: graph.BackendRef{
+				BackendTLSPolicy: btp,
+			},
+			gwNsName: testGateway,
+			expected: &VerifyTLS{
+				Hostname:   "policy.example.com",
+				RootCAPath: AlpineSSLRootCAPath,
+			},
+		},
+		{
+			msg: "Both set - BackendTLS takes precedence",
+			ref: graph.BackendRef{
+				BackendTLS:       backendTLS,
+				BackendTLSPolicy: btp,
+			},
+			gwNsName: testGateway,
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				CertBundleID:       generateCertBundleID(caCertRef),
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+		},
+		{
+			msg: "BackendTLSPolicy valid but gateway does not match",
+			ref: graph.BackendRef{
+				BackendTLSPolicy: btp,
+			},
+			gwNsName: otherGateway,
+			expected: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.msg, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(verifyTLSForBackendRef(tc.ref, tc.gwNsName)).To(Equal(tc.expected))
+		})
+	}
+}
+
 func TestBuildTelemetry(t *testing.T) {
 	t.Parallel()
 	telemetryConfigured := &graph.EffectiveNginxProxy{
