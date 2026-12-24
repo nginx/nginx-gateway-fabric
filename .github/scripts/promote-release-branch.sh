@@ -59,6 +59,8 @@ DISPATCH=true
 
 GIT="${GIT:-git}"
 GH="${GH:-gh}"
+RETRY_SLEEP="${RETRY_SLEEP:-2}"
+RETRY_ATTEMPTS=4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FUNCTIONAL_RESULTS="${FUNCTIONAL_RESULTS:-${SCRIPT_DIR}/functional-results.sh}"
 
@@ -70,6 +72,24 @@ die() {
 fail() {
     echo "error: $*" >&2
     exit 1
+}
+
+# Retries transient git/GitHub API calls with exponential backoff. Captures
+# stdout per attempt so output from a failed attempt is discarded.
+retry() {
+    local attempt=1 wait_s="${RETRY_SLEEP}" out
+    while true; do
+        if out="$("$@")"; then
+            [ -n "${out}" ] && printf '%s\n' "${out}"
+            return 0
+        fi
+        if [ "${attempt}" -ge "${RETRY_ATTEMPTS}" ]; then
+            return 1
+        fi
+        sleep "${wait_s}"
+        attempt=$((attempt + 1))
+        wait_s=$((wait_s * 2))
+    done
 }
 
 usage() {
@@ -171,14 +191,20 @@ mirror_gh() {
 # re-run of prep supersedes the earlier one, unexpired because it must download.
 find_prep_run() {
     local version="$1"
-    mirror_gh api "repos/${MIRROR_REPO}/actions/artifacts?name=release-manifest-${version}&per_page=100" \
+    retry mirror_gh api "repos/${MIRROR_REPO}/actions/artifacts?name=release-manifest-${version}&per_page=100" \
         --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty'
+}
+
+download_manifest_once() {
+    local run_id="$1" version="$2" dir="$3"
+    rm -f "${dir}/release-manifest.json" "${dir}/release-manifest.sigstore.json"
+    mirror_gh run download "${run_id}" --repo "${MIRROR_REPO}" \
+        --name "release-manifest-${version}" --dir "${dir}"
 }
 
 fetch_manifest() {
     local run_id="$1" version="$2" dir="$3"
-    mirror_gh run download "${run_id}" --repo "${MIRROR_REPO}" \
-        --name "release-manifest-${version}" --dir "${dir}" ||
+    retry download_manifest_once "${run_id}" "${version}" "${dir}" ||
         fail "could not download release-manifest-${version} from run ${run_id} in ${MIRROR_REPO}"
     [ -f "${dir}/release-manifest.json" ] ||
         fail "run ${run_id} produced no release-manifest.json"
@@ -241,6 +267,21 @@ Re-run the failed jobs in that run, or promote with accept_failed_tests set to t
     summary "**Accepted** by @${GITHUB_ACTOR:-unknown}: ${ACCEPT_FAILED_TESTS}"
 }
 
+# Polls the ref API: GitHub can serve the pre-push SHA briefly after git push.
+confirm_landed() {
+    local want="$1" attempt=1 wait_s="${RETRY_SLEEP}" landed=""
+    while true; do
+        landed="$("${GH}" api "repos/${PUBLIC_REPO}/git/ref/heads/${RELEASE_BRANCH}" --jq .object.sha || true)"
+        [ "${landed}" = "${want}" ] && return 0
+        if [ "${attempt}" -ge "${RETRY_ATTEMPTS}" ]; then
+            fail "the push did not land: ${RELEASE_BRANCH} is at '${landed}', expected ${want}"
+        fi
+        sleep "${wait_s}"
+        attempt=$((attempt + 1))
+        wait_s=$((wait_s * 2))
+    done
+}
+
 # The version, the mode, and the sha256 of the manifest checked here. Publish
 # fetches the manifest stored under that sha256 and refuses other bytes, so it
 # publishes exactly what promote checked, never a later prep run's manifest.
@@ -281,8 +322,15 @@ main() {
     internal_sha="$("${GIT}" rev-parse --verify --quiet "origin/${internal_branch}" || true)"
     [ -n "${internal_sha}" ] || fail "${internal_branch} does not exist in this repository"
 
+    # Fetched directly rather than trusting the mirror sync, which can be behind.
+    # Reading public_sha from FETCH_HEAD avoids a separate REST call and keeps
+    # the SHA in sync with the fetched objects used by merge-base below.
+    retry "${GIT}" fetch --quiet "https://github.com/${PUBLIC_REPO}.git" \
+        "refs/heads/${RELEASE_BRANCH}" ||
+        fail "could not fetch ${RELEASE_BRANCH} from ${PUBLIC_REPO}"
+
     local public_sha
-    public_sha="$("${GH}" api "repos/${PUBLIC_REPO}/commits/${RELEASE_BRANCH}" --jq .sha 2>/dev/null || true)"
+    public_sha="$("${GIT}" rev-parse --verify --quiet FETCH_HEAD || true)"
     [ -n "${public_sha}" ] || fail "${RELEASE_BRANCH} does not exist in ${PUBLIC_REPO}"
 
     echo "internal ${internal_branch} ${internal_sha}"
@@ -291,13 +339,6 @@ main() {
         "| | |" "| --- | --- |" \
         "| internal \`${internal_branch}\` | \`${internal_sha}\` |" \
         "| public \`${RELEASE_BRANCH}\` before | \`${public_sha}\` |" ""
-
-    # Fetched directly rather than trusting the mirror sync, which can be behind.
-    # A failed fetch is reported as one: otherwise the ancestry check below
-    # cannot find the public commit and calls the branches diverged.
-    "${GIT}" fetch --quiet "https://github.com/${PUBLIC_REPO}.git" \
-        "refs/heads/${RELEASE_BRANCH}" ||
-        fail "could not fetch ${RELEASE_BRANCH} from ${PUBLIC_REPO}"
 
     local kind
     kind="$(promotion_kind "${internal_sha}" "${public_sha}")"
@@ -357,10 +398,7 @@ main() {
         }
 
         # Confirm from the other side rather than trusting the exit code.
-        local landed
-        landed="$("${GH}" api "repos/${PUBLIC_REPO}/commits/${RELEASE_BRANCH}" --jq .sha 2>/dev/null || true)"
-        [ "${landed}" = "${internal_sha}" ] ||
-            fail "the push did not land: ${RELEASE_BRANCH} is at '${landed}', expected ${internal_sha}"
+        confirm_landed "${internal_sha}"
         echo "promoted ${RELEASE_BRANCH} to ${internal_sha}"
     fi
 
