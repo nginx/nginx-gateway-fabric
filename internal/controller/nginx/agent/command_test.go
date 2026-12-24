@@ -564,7 +564,7 @@ func ensureAPIRequestWasSent(
 	g *WithT,
 	server *mockSubscribeServer,
 	expAction *pb.NGINXPlusAction,
-) {
+) *pb.ManagementPlaneRequest {
 	var req *pb.ManagementPlaneRequest
 	g.Eventually(func() *pb.ManagementPlaneRequest {
 		req = <-server.sendChan
@@ -574,6 +574,7 @@ func ensureAPIRequestWasSent(
 	g.Expect(req.GetActionRequest()).ToNot(BeNil())
 	action := req.GetActionRequest().GetNginxPlusAction()
 	g.Expect(action).To(Equal(expAction))
+	return req
 }
 
 func verifyResponse(
@@ -706,9 +707,13 @@ func TestSubscribe(t *testing.T) {
 	}
 
 	// ensure that the initial API request was sent when the Subscription connected
-	ensureAPIRequestWasSent(g, mockServer, initialAction)
-	// Respond to initial API request - this should NOT signal ResponseCh
+	initialAPIReq := ensureAPIRequestWasSent(g, mockServer, initialAction)
+	// Respond to initial API request with matching corrID so the demux can route
+	// the ack to the correct worker. This should NOT signal ResponseCh.
 	mockServer.recvChan <- &pb.DataPlaneResponse{
+		MessageMeta: &pb.MessageMeta{
+			CorrelationId: initialAPIReq.GetMessageMeta().GetCorrelationId(),
+		},
 		CommandResponse: &pb.CommandResponse{
 			Status: pb.CommandResponse_COMMAND_STATUS_OK,
 		},

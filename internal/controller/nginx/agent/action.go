@@ -2,36 +2,30 @@ package agent
 
 import (
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-func actionsEqual(a, b []*pb.NGINXPlusAction) bool {
-	if len(a) != len(b) {
-		return false
-	}
+// changedUpstreamActions returns the actions in desired whose server list differs from prev.
+func changedUpstreamActions(prev, desired []*pb.NGINXPlusAction) []*pb.NGINXPlusAction {
+	prevHTTP, prevStream := indexActionsByName(prev)
 
-	aHTTP, aStream := indexActionsByName(a)
-	bHTTP, bStream := indexActionsByName(b)
-
-	if len(aHTTP) != len(bHTTP) || len(aStream) != len(bStream) {
-		return false
-	}
-
-	for name, actionA := range aHTTP {
-		actionB, ok := bHTTP[name]
-		if !ok || !httpUpstreamsEqual(actionA, actionB) {
-			return false
+	var changed []*pb.NGINXPlusAction
+	for _, action := range desired {
+		switch a := action.Action.(type) {
+		case *pb.NGINXPlusAction_UpdateHttpUpstreamServers:
+			name := a.UpdateHttpUpstreamServers.GetHttpUpstreamName()
+			if p, ok := prevHTTP[name]; !ok || !httpUpstreamsEqual(p, a.UpdateHttpUpstreamServers) {
+				changed = append(changed, action)
+			}
+		case *pb.NGINXPlusAction_UpdateStreamServers:
+			name := a.UpdateStreamServers.GetUpstreamStreamName()
+			if p, ok := prevStream[name]; !ok || !streamUpstreamsEqual(p, a.UpdateStreamServers) {
+				changed = append(changed, action)
+			}
 		}
 	}
-
-	for name, actionA := range aStream {
-		actionB, ok := bStream[name]
-		if !ok || !streamUpstreamsEqual(actionA, actionB) {
-			return false
-		}
-	}
-
-	return true
+	return changed
 }
 
 // indexActionsByName splits a list of NGINXPlusActions into two maps, keyed by upstream name:
@@ -63,6 +57,9 @@ func httpUpstreamsEqual(a, b *pb.UpdateHTTPUpstreamServers) bool {
 		return false
 	}
 
+	// Index-based comparison is correct only because buildUpstreamServers sorts
+	// servers by their "server" field value. If that sort ever changes, this
+	// loop must be updated to compare by key rather than by position.
 	for i := range a.Servers {
 		if !structsEqual(a.Servers[i], b.Servers[i]) {
 			return false
@@ -114,6 +111,6 @@ func valuesEqual(a, b *structpb.Value) bool {
 		valueB, ok := b.Kind.(*structpb.Value_NumberValue)
 		return ok && valueA.NumberValue == valueB.NumberValue
 	default:
-		return false
+		return proto.Equal(a, b)
 	}
 }

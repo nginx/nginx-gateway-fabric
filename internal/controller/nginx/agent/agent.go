@@ -181,11 +181,18 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 		actions = append(actions, action)
 	}
 
-	if actionsEqual(deployment.GetNGINXPlusActions(), actions) {
+	changedActions := changedUpstreamActions(deployment.GetNGINXPlusActions(), actions)
+	if len(changedActions) == 0 {
+		// Prune the cache even when no server lists changed: a Service may have
+		// been deleted, leaving its action in the cache but absent from desired.
+		// Without this, setInitialConfig would replay the ghost entry on every
+		// reconnect, hitting a 30-second timeout for an upstream NGINX no longer
+		// has, and surfacing a spurious error in Gateway status.
+		deployment.SetNGINXPlusActions(actions)
 		return
 	}
 
-	for _, action := range actions {
+	for _, action := range changedActions {
 		msg := broadcast.NginxAgentMessage{
 			Type:            broadcast.APIRequest,
 			NGINXPlusAction: action,
