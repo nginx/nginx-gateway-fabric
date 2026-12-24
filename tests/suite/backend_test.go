@@ -166,7 +166,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 				for _, f := range []framework.ExpectedNginxField{
 					{Directive: "proxy_ssl_verify", Value: "on", File: "http.conf", Server: "cafe.example.com", Location: "/coffee-configmap"},
 					{Directive: "proxy_ssl_name", Value: secureCoffeeFQDN, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-configmap"},
-					{Directive: "proxy_ssl_trusted_certificate", Value: "/etc/nginx/secrets/", ValueSubstringAllowed: true, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-configmap"},
+					{Directive: "proxy_ssl_trusted_certificate", Value: fmt.Sprintf("/etc/nginx/secrets/cert_bundle_%s_backend-ca-configmap.crt", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-configmap"},
 				} {
 					Expect(framework.ValidateNginxFieldExists(conf, f)).To(Succeed())
 				}
@@ -196,7 +196,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 				for _, f := range []framework.ExpectedNginxField{
 					{Directive: "proxy_ssl_verify", Value: "on", File: "http.conf", Server: "cafe.example.com", Location: "/coffee-secret"},
 					{Directive: "proxy_ssl_name", Value: secureCoffeeFQDN, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-secret"},
-					{Directive: "proxy_ssl_trusted_certificate", Value: "/etc/nginx/secrets/", ValueSubstringAllowed: true, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-secret"},
+					{Directive: "proxy_ssl_trusted_certificate", Value: fmt.Sprintf("/etc/nginx/secrets/cert_bundle_%s_backend-tls-ca-secret.crt", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-secret"},
 				} {
 					Expect(framework.ValidateNginxFieldExists(conf, f)).To(Succeed())
 				}
@@ -247,9 +247,9 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 				for _, f := range []framework.ExpectedNginxField{
 					{Directive: "proxy_ssl_verify", Value: "on", File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
 					{Directive: "proxy_ssl_name", Value: secureCoffeeMtlsFQDN, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
-					{Directive: "proxy_ssl_trusted_certificate", Value: "/etc/nginx/secrets/", ValueSubstringAllowed: true, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
-					{Directive: "proxy_ssl_certificate", Value: "/etc/nginx/secrets/", ValueSubstringAllowed: true, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
-					{Directive: "proxy_ssl_certificate_key", Value: "/etc/nginx/secrets/", ValueSubstringAllowed: true, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
+					{Directive: "proxy_ssl_trusted_certificate", Value: fmt.Sprintf("/etc/nginx/secrets/cert_bundle_%s_backend-tls-ca-secret.crt", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
+					{Directive: "proxy_ssl_certificate", Value: fmt.Sprintf("/etc/nginx/secrets/ssl_keypair_%s_client-cert-secret.pem", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
+					{Directive: "proxy_ssl_certificate_key", Value: fmt.Sprintf("/etc/nginx/secrets/ssl_keypair_%s_client-cert-secret.pem", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls"},
 				} {
 					Expect(framework.ValidateNginxFieldExists(conf, f)).To(Succeed())
 				}
@@ -272,8 +272,8 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 				for _, f := range []framework.ExpectedNginxField{
 					{Directive: "proxy_ssl_verify", Value: "on", File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
 					{Directive: "proxy_ssl_name", Value: "mtls-app.backend.svc.cluster.local", File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
-					{Directive: "proxy_ssl_certificate", Value: "/etc/nginx/secrets/", ValueSubstringAllowed: true, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
-					{Directive: "proxy_ssl_certificate_key", Value: "/etc/nginx/secrets/", ValueSubstringAllowed: true, File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
+					{Directive: "proxy_ssl_certificate", Value: fmt.Sprintf("/etc/nginx/secrets/ssl_keypair_%s_client-cert-secret.pem", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
+					{Directive: "proxy_ssl_certificate_key", Value: fmt.Sprintf("/etc/nginx/secrets/ssl_keypair_%s_client-cert-secret.pem", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
 				} {
 					Expect(framework.ValidateNginxFieldExists(conf, f)).To(Succeed())
 				}

@@ -4568,7 +4568,7 @@ func TestHostnameMoreSpecific(t *testing.T) {
 	}
 }
 
-func TestConvertBackendTLS(t *testing.T) {
+func TestConvertBackendTLSPolicyConfig(t *testing.T) {
 	t.Parallel()
 
 	testGateway := types.NamespacedName{Namespace: "test", Name: "gateway"}

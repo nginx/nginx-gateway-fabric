@@ -428,6 +428,11 @@ func validateBackendClientCert(
 		valErr := field.NotSupported(path, *clientCertRef.Group, []string{"", "core"})
 		return fmt.Sprintf("Invalid Backend TLS client certificate: %s", valErr.Error())
 	}
+	if clientCertRef.Namespace != nil && string(*clientCertRef.Namespace) != namespace {
+		path := field.NewPath("spec", "tls", "clientCertificateRef", "namespace")
+		valErr := field.Invalid(path, *clientCertRef.Namespace, "cross-namespace secret references are not supported")
+		return fmt.Sprintf("Invalid Backend TLS client certificate: %s", valErr.Error())
+	}
 
 	clientNsName := types.NamespacedName{
 		Namespace: namespace,

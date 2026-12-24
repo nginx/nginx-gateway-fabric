@@ -153,9 +153,44 @@ func TestBuildReferencedBackends(t *testing.T) {
 		return map[types.NamespacedName]*apisx.XBackend{backendNsName: backend}
 	}
 
+	caConfigMap := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "ca-configmap"},
+		Data: map[string]string{
+			"ca.crt": `-----BEGIN CERTIFICATE-----
+MIIDSDCCAjACCQDKWvrpwiIyCDANBgkqhkiG9w0BAQsFADBmMQswCQYDVQQGEwJV
+UzELMAkGA1UECAwCQ0ExFjAUBgNVBAcMDVNhbiBGcmFuc2lzY28xDjAMBgNVBAoM
+BU5HSU5YMQwwCgYDVQQLDANLSUMxFDASBgNVBAMMC2V4YW1wbGUuY29tMB4XDTIw
+MTExMjIxMjg0MloXDTMwMTExMDIxMjg0MlowZjELMAkGA1UEBhMCVVMxCzAJBgNV
+BAgMAkNBMRYwFAYDVQQHDA1TYW4gRnJhbnNpc2NvMQ4wDAYDVQQKDAVOR0lOWDEM
+MAoGA1UECwwDS0lDMRQwEgYDVQQDDAtleGFtcGxlLmNvbTCCASIwDQYJKoZIhvcN
+AQEBBQADggEPADCCAQoCggEBAMrlKMqrHfMR4mgaL2zZG2DYYfKCFVmINjlYuOeC
+FDTcRgQKtu2YcCxZYBADwHZxEf6NIKtVsMWLhSNS/Nc0BmtiQM/IExhlCiDC6Sl8
+ONrI3w7qJzN6IUERB6tVlQt07rgM0V26UTYu0Ikv1Y8trfLYPZckzBkorQjpcium
+qoP2BJf4yyc9LqpxtlWKxelkunVL5ijMEzpj9gEE26TEHbsdEbhoR8g0OeHZqH7e
+mXCnSIBR0A/o/s6noGNX+F19lY7Tgw77jOuQQ5Ysi+7nhN2lKvcC819RX7oMpgvt
+V5B3nI0mF6BaznjeTs4yQcr1Sm3UTVBwX9ZuvL7RbIXkUm8CAwEAATANBgkqhkiG
+9w0BAQsFAAOCAQEAgm04w6OIWGj6tka9ccccnblF0oZzeEAIywjvR5sDcPdvLIeM
+eesJy6rFH4DBmMygpcIxJGrSOzZlF3LMvw7zK4stqNtm1HiprF8bzxfTffVYncg6
+hVKErHtZ2FZRj/2TMJ01aRDZSuVbL6UJiokpU6xxT7yy0dFZkKrjUR349gKxRqJw
+Am2as0bhi51EqK1GEx3m4c0un2vNh5qP2hv6e/Qze6P96vefNaSk9QMFfuB1kSAk
+fGpkiL7bjmjnhKwAmf8jDWDZltB6S56Qy2QjPR8JoOusbYxar4c6EcIwVHv6mdgP
+yZxWqQsgtSfFx+Pwon9IPKuq0jQYgeZPSxRMLA==
+-----END CERTIFICATE-----
+`,
+		},
+	}
+	caConfigMapResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+			ResourceType:   resolver.ResourceTypeConfigMap,
+		}: caConfigMap,
+	}
+
 	tests := []struct {
 		backends       map[types.NamespacedName]*apisx.XBackend
+		resources      map[resolver.ResourceKey]client.Object
 		expectSelector map[string]string
+		expectTLS      *BackendTLSConfig
 		name           string
 		expectMessage  string
 		routeRefs      []RouteBackendRef
@@ -290,6 +325,29 @@ func TestBuildReferencedBackends(t *testing.T) {
 			expectValid:    true,
 			expectSelector: map[string]string{"app": "app1"},
 		},
+		{
+			name:      "XBackend with valid ServerOnly TLS populates TLS config",
+			routeRefs: []RouteBackendRef{backendRef},
+			backends: backendWith(func(b *apisx.XBackend) {
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname: "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{
+							{Kind: "ConfigMap", Name: "ca-configmap"},
+						},
+					},
+				}
+			}),
+			resources:      caConfigMapResources,
+			expectSource:   true,
+			expectValid:    true,
+			expectSelector: map[string]string{"app": "app1"},
+			expectTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+				Hostname:  "backend.example.com",
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -301,7 +359,7 @@ func TestBuildReferencedBackends(t *testing.T) {
 			gws := createBackendTestGateway(gwNsName)
 
 			referenced := buildReferencedBackends(
-				routes, gws, test.backends, nil, resolver.NewResourceResolver(nil), emptyMockValidator, logr.Discard(),
+				routes, gws, test.backends, nil, resolver.NewResourceResolver(test.resources), emptyMockValidator, logr.Discard(),
 			)
 
 			if test.expectNilMap {
@@ -331,6 +389,7 @@ func TestBuildReferencedBackends(t *testing.T) {
 
 			g.Expect(refBackend.Valid).To(Equal(test.expectValid))
 			g.Expect(refBackend.PodSelector).To(Equal(test.expectSelector))
+			g.Expect(refBackend.TLS).To(Equal(test.expectTLS))
 
 			if !test.expectSource {
 				g.Expect(refBackend.Conditions).To(BeEmpty())
@@ -1743,6 +1802,26 @@ yRE=
 			}(),
 			res:              resolver.NewResourceResolver(caResources),
 			expectErrContain: "Invalid Backend TLS client certificate",
+		},
+		{
+			name: "ClientAndServer with cross-namespace clientCertificateRef",
+			backend: func() *apisx.XBackend {
+				b := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeClientAndServer,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname:          "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+					},
+					ClientCertificateRef: &gatewayv1.SecretObjectReference{
+						Namespace: helpers.GetPointer[gatewayv1.Namespace]("other-namespace"),
+						Name:      "client-secret",
+					},
+				}
+				return b
+			}(),
+			res:              resolver.NewResourceResolver(caResources),
+			expectErrContain: "cross-namespace secret references are not supported",
 		},
 		{
 			name: "ClientAndServer without clientCertificateRef",
