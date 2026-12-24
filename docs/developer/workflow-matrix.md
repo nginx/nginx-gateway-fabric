@@ -209,6 +209,7 @@ on your own machine, so nothing it prints reaches a public log.
 | `helm.yml` `helm-test-remote` | Schedule only | Public only |
 | `codeql-analysis.yml` | Schedule, push, pull request | Public only |
 | `scorecards.yml`, `stale.yml`, `update-docker-images.yml` | Various | Public only |
+| `ci-analysis.yml` | Daily, 04:30 UTC: `ci.yml` functional results of two days back, as artifact `ci-analysis-<day>` | Public only |
 
 `nfr.yml` and `gatewaylink.yml` restrict only their **cron**, and by event rather than by
 repository: `!(github.event_name == 'schedule' && github.repository != 'nginx/nginx-gateway-fabric')`.
