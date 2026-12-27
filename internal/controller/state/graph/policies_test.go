@@ -51,15 +51,8 @@ func TestAttachPolicies(t *testing.T) {
 			})
 		}
 		return &Policy{
-			Valid: true,
-			Source: &policiesfakes.PolicyMock{
-				GetPolicyStatusFunc: func() v1.PolicyStatus { return v1.PolicyStatus{} },
-				GetObjectKindFunc: func() schema.ObjectKind {
-					return &policiesfakes.ObjectKindMock{
-						GroupVersionKindFunc: func() schema.GroupVersionKind { return policyGVK },
-					}
-				},
-			},
+			Valid:      true,
+			Source:     createTestPolicy(policyGVK, "policy"),
 			TargetRefs: targetRefs,
 		}
 	}
@@ -292,6 +285,66 @@ func TestAttachPolicies(t *testing.T) {
 				expect(g, graph)
 			}
 		})
+	}
+}
+
+func TestAttachPolicies_Order(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: testNs, Name: "gateway"}
+	ref := PolicyTargetRef{Kind: kinds.Gateway, Group: v1.GroupName, Nsname: gwNsName}
+	created := metav1.Now()
+
+	addPolicy := func(ngfPolicies map[PolicyKey]*Policy, kind, name string, creationTime metav1.Time) policies.Policy {
+		gvk := schema.GroupVersionKind{Group: "Group", Version: "Version", Kind: kind}
+		source, ok := createTestPolicy(gvk, name).(*policiesfakes.PolicyMock)
+		if !ok {
+			t.Fatal("createTestPolicy does not return a PolicyMock")
+		}
+		source.GetCreationTimestampFunc = func() metav1.Time { return creationTime }
+		ngfPolicies[createTestPolicyKey(gvk, name)] = &Policy{
+			Valid:      true,
+			Source:     source,
+			TargetRefs: []PolicyTargetRef{ref},
+		}
+		return source
+	}
+
+	// The iteration order of a map is random, so one run could pass by chance.
+	for range 20 {
+		g := NewWithT(t)
+
+		ngfPolicies := make(map[PolicyKey]*Policy)
+		expected := []policies.Policy{
+			addPolicy(ngfPolicies, "KindB", "z-oldest", metav1.NewTime(created.Add(-time.Hour))),
+			addPolicy(ngfPolicies, "KindB", "a", created),
+			// Same name and age as the next one, different kind.
+			addPolicy(ngfPolicies, "KindA", "b", created),
+			addPolicy(ngfPolicies, "KindB", "b", created),
+			addPolicy(ngfPolicies, "KindA", "c", created),
+		}
+
+		gw := &Gateway{
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Name: gwNsName.Name, Namespace: gwNsName.Namespace},
+			},
+			Valid:               true,
+			EffectiveNginxProxy: &EffectiveNginxProxy{},
+		}
+		graph := &Graph{
+			Gateways:    map[types.NamespacedName]*Gateway{gwNsName: gw},
+			NGFPolicies: ngfPolicies,
+		}
+		graph.attachPolicies(&policiesfakes.FakeValidator{}, "nginx-gateway", logr.Discard())
+
+		attached := make([]policies.Policy, 0, len(gw.Policies))
+		for _, policy := range gw.Policies {
+			attached = append(attached, policy.Source)
+		}
+		g.Expect(attached).To(HaveLen(len(expected)))
+		for i := range expected {
+			g.Expect(attached[i]).To(BeIdenticalTo(expected[i]))
+		}
 	}
 }
 
@@ -2947,6 +3000,9 @@ func TestNGFPolicyAncestorLimitHandling(t *testing.T) {
 		GetNamespaceFunc: func() string {
 			return "test"
 		},
+		GetCreationTimestampFunc: func() metav1.Time {
+			return metav1.Time{}
+		},
 		GetPolicyStatusFunc: func() v1.PolicyStatus {
 			return v1.PolicyStatus{
 				Ancestors: fullAncestors,
@@ -2977,6 +3033,9 @@ func TestNGFPolicyAncestorLimitHandling(t *testing.T) {
 		},
 		GetNamespaceFunc: func() string {
 			return "test"
+		},
+		GetCreationTimestampFunc: func() metav1.Time {
+			return metav1.Time{}
 		},
 		GetPolicyStatusFunc: func() v1.PolicyStatus {
 			return v1.PolicyStatus{

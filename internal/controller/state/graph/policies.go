@@ -335,7 +335,10 @@ func (g *Graph) attachPolicies(validator validation.PolicyValidator, ctlrName st
 		return
 	}
 
-	for _, policy := range g.NGFPolicies {
+	// The order of attachment becomes the order of the policies in the NGINX config, so it has to be the
+	// same for the same set of policies.
+	for _, key := range sortedPolicyKeys(g.NGFPolicies) {
+		policy := g.NGFPolicies[key]
 		for _, ref := range policy.TargetRefs {
 			switch ref.Kind {
 			case kinds.Gateway:
@@ -364,6 +367,28 @@ func (g *Graph) attachPolicies(validator validation.PolicyValidator, ctlrName st
 			}
 		}
 	}
+}
+
+// sortedPolicyKeys returns the keys of the policies sorted by the age and then the name of the policy.
+// Policies of different kinds can have the same age and name, those are sorted by kind.
+func sortedPolicyKeys(ngfPolicies map[PolicyKey]*Policy) []PolicyKey {
+	keys := make([]PolicyKey, 0, len(ngfPolicies))
+	for key := range ngfPolicies {
+		keys = append(keys, key)
+	}
+
+	sort.Slice(keys, func(i, j int) bool {
+		source1, source2 := ngfPolicies[keys[i]].Source, ngfPolicies[keys[j]].Source
+		if ngfsort.LessClientObject(source1, source2) {
+			return true
+		}
+		if ngfsort.LessClientObject(source2, source1) {
+			return false
+		}
+		return keys[i].GVK.String() < keys[j].GVK.String()
+	})
+
+	return keys
 }
 
 // inferencePoolServiceNsName returns the name of the headless Service NGF creates for an InferencePool.
