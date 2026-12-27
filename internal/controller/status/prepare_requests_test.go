@@ -789,6 +789,151 @@ func TestPrepareRouteStatusIncludesEndpointPickerTLSWarning(t *testing.T) {
 	}
 }
 
+func TestRemoveDuplicateIndexParentRefs(t *testing.T) {
+	t.Parallel()
+
+	noMatchingHostname := conditions.NewRouteNoMatchingListenerHostname()
+	unsupportedBackend := conditions.NewRouteBackendRefUnsupportedValue("unsupported backend")
+
+	unattached := &graph.ParentRefAttachmentStatus{
+		FailedConditions: []conditions.Condition{noMatchingHostname},
+	}
+	attachedWithFailedConds := &graph.ParentRefAttachmentStatus{
+		Attached:         true,
+		FailedConditions: []conditions.Condition{unsupportedBackend},
+	}
+	attached := &graph.ParentRefAttachmentStatus{Attached: true}
+
+	parentRefs := func(attachments ...*graph.ParentRefAttachmentStatus) []graph.ParentRef {
+		refs := make([]graph.ParentRef, 0, len(attachments))
+		for i, attachment := range attachments {
+			refs = append(refs, graph.ParentRef{
+				Idx:            0,
+				SectionName:    helpers.GetPointer(v1.SectionName(fmt.Sprintf("listener-%d", i))),
+				Attachment:     attachment,
+				Kind:           kinds.Gateway,
+				NamespacedName: gwNsName,
+				GatewayNsName:  gwNsName,
+			})
+		}
+
+		return refs
+	}
+
+	tests := []struct {
+		expected   *graph.ParentRefAttachmentStatus
+		name       string
+		parentRefs []graph.ParentRef
+	}{
+		{
+			name:       "unattached first, attached with failed conditions second",
+			parentRefs: parentRefs(unattached, attachedWithFailedConds),
+			expected:   attachedWithFailedConds,
+		},
+		{
+			name:       "attached with failed conditions first, unattached second",
+			parentRefs: parentRefs(attachedWithFailedConds, unattached),
+			expected:   attachedWithFailedConds,
+		},
+		{
+			name:       "attached with failed conditions first, attached second",
+			parentRefs: parentRefs(attachedWithFailedConds, attached),
+			expected:   attached,
+		},
+		{
+			name:       "attached first, attached with failed conditions second",
+			parentRefs: parentRefs(attached, attachedWithFailedConds),
+			expected:   attached,
+		},
+		{
+			name:       "unattached first, attached last",
+			parentRefs: parentRefs(unattached, attachedWithFailedConds, attached),
+			expected:   attached,
+		},
+		{
+			name:       "no attached parentRef",
+			parentRefs: parentRefs(unattached, unattached),
+			expected:   unattached,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := removeDuplicateIndexParentRefs(test.parentRefs)
+
+			g.Expect(result).To(HaveLen(1))
+			g.Expect(result[0].SectionName).To(BeNil())
+			g.Expect(result[0].Attachment).To(BeIdenticalTo(test.expected))
+		})
+	}
+}
+
+func TestPrepareRouteStatusAttachedListenerWithInvalidBackend(t *testing.T) {
+	t.Parallel()
+
+	// A Route without a sectionName is expanded into one ParentRef per listener. It matches the hostname of only
+	// one of them, and its backend is not supported for the Gateway, so the attached ParentRef carries a failed
+	// condition. The reported status must not depend on which listener comes first.
+	unattached := graph.ParentRef{
+		Idx:            0,
+		SectionName:    helpers.GetPointer[v1.SectionName]("admin-http"),
+		Kind:           kinds.Gateway,
+		NamespacedName: gwNsName,
+		GatewayNsName:  gwNsName,
+		Attachment: &graph.ParentRefAttachmentStatus{
+			FailedConditions: []conditions.Condition{conditions.NewRouteNoMatchingListenerHostname()},
+		},
+	}
+	attached := graph.ParentRef{
+		Idx:            0,
+		SectionName:    helpers.GetPointer[v1.SectionName]("app-http"),
+		Kind:           kinds.Gateway,
+		NamespacedName: gwNsName,
+		GatewayNsName:  gwNsName,
+		Attachment: &graph.ParentRefAttachmentStatus{
+			Attached: true,
+			FailedConditions: []conditions.Condition{
+				conditions.NewRouteBackendRefUnsupportedValue("unsupported backend"),
+			},
+		},
+	}
+
+	tests := []struct {
+		name       string
+		parentRefs []graph.ParentRef
+	}{
+		{name: "unattached listener first", parentRefs: []graph.ParentRef{unattached, attached}},
+		{name: "attached listener first", parentRefs: []graph.ParentRef{attached, unattached}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			status := prepareRouteStatus(gatewayCtlrName, test.parentRefs, nil, transitionTime, 3, nil, nil)
+
+			g.Expect(status.Parents).To(HaveLen(1))
+			g.Expect(status.Parents[0].ParentRef.SectionName).To(BeNil())
+
+			conds := status.Parents[0].Conditions
+			g.Expect(conds).To(ContainElement(And(
+				HaveField("Type", string(v1.RouteConditionAccepted)),
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", string(v1.RouteReasonAccepted)),
+			)))
+			g.Expect(conds).To(ContainElement(And(
+				HaveField("Type", string(v1.RouteConditionResolvedRefs)),
+				HaveField("Status", metav1.ConditionFalse),
+				HaveField("Reason", string(v1.RouteReasonUnsupportedValue)),
+			)))
+		})
+	}
+}
+
 func TestPrepareRouteStatusNoReadyEndpoints(t *testing.T) {
 	t.Parallel()
 
