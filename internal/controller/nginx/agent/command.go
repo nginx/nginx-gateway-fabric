@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -32,8 +31,12 @@ import (
 )
 
 const (
-	connectionWaitTimeout              = 30 * time.Second
-	defaultConfigAckTimeout            = 30 * time.Second
+	connectionWaitTimeout   = 30 * time.Second
+	defaultConfigAckTimeout = 30 * time.Second
+	// Stop starting initial replay requests after two minutes. An in-flight
+	// request still has its own 30s acknowledgment budget; unfinished replay
+	// continues through the ordinary config retry path.
+	defaultInitialConfigTimeout        = 2 * time.Minute
 	defaultInitialUpstreamPollInterval = 500 * time.Millisecond
 	defaultSlowAckThreshold            = 10 * time.Second
 	configPushPhaseInitial             = "initial"
@@ -61,6 +64,7 @@ type commandService struct {
 	logger                      logr.Logger
 	connectionTimeout           time.Duration
 	configAckTimeout            time.Duration
+	initialConfigTimeout        time.Duration
 	initialUpstreamPollInterval time.Duration
 }
 
@@ -80,6 +84,7 @@ func newCommandService(
 	return &commandService{
 		connectionTimeout:           connectionWaitTimeout,
 		configAckTimeout:            defaultConfigAckTimeout,
+		initialConfigTimeout:        defaultInitialConfigTimeout,
 		initialUpstreamPollInterval: defaultInitialUpstreamPollInterval,
 		k8sReader:                   reader,
 		logger:                      logger,
@@ -235,11 +240,7 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	deployment.FileLock.RLock()
 	// subscribe to the deployment broadcaster to get file updates
 	broadcaster := deployment.GetBroadcaster()
-	timeoutState := &subscriptionTimeoutState{}
-	channels := broadcaster.Subscribe(func() {
-		// Record using this subscriber's pod key before either side wakes.
-		timeoutState.recordEviction(deployment, grpcInfo.ConnectionKey())
-	})
+	channels := broadcaster.Subscribe()
 
 	if err := cs.setInitialConfig(ctx, &grpcInfo, deployment, conn, msgr); err != nil {
 		// Cancel subscription BEFORE releasing lock, this should help in cleaning
@@ -254,79 +255,7 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	deployment.FileLock.RUnlock()
 	defer broadcaster.CancelSubscription(channels.ID)
 
-	return cs.serveSubscription(ctx, &grpcInfo, deployment, conn, msgr, broadcaster, channels, timeoutState)
-}
-
-// subscriptionTimeoutState arbitrates the subscription's terminal timeout and
-// response handling. Only the first timeout records a failure; a late response
-// cannot clear it or count as an acknowledgment.
-type subscriptionTimeoutState struct {
-	mu      sync.Mutex
-	outcome subscriptionTimeoutOutcome
-}
-
-type subscriptionTimeoutOutcome uint8
-
-const (
-	subscriptionActive subscriptionTimeoutOutcome = iota
-	subscriptionLocalTimeout
-	subscriptionEvicted
-	subscriptionClosed
-)
-
-func (s *subscriptionTimeoutState) recordEviction(deployment *Deployment, pod string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.outcome != subscriptionActive {
-		return
-	}
-	s.outcome = subscriptionEvicted
-	deployment.RecordPodPushTimeout(pod, errBroadcasterAckTimeout)
-}
-
-// recordLocalTimeout records the local deadline only if eviction did not win.
-// It returns true when the broadcaster has already recorded the timeout.
-func (s *subscriptionTimeoutState) recordLocalTimeout(deployment *Deployment, pod string, err error) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.outcome == subscriptionActive {
-		s.outcome = subscriptionLocalTimeout
-		deployment.SetPodErrorStatus(pod, err)
-		deployment.RecordPodPushTimeout(pod, err)
-	}
-	return s.outcome == subscriptionEvicted
-}
-
-func (s *subscriptionTimeoutState) isEvicted() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.outcome == subscriptionEvicted
-}
-
-// closeOrEvicted claims an ordinary terminal exit unless a timeout has already
-// been recorded. A subsequent eviction callback must not report a closed stream.
-func (s *subscriptionTimeoutState) closeOrEvicted() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.outcome == subscriptionActive {
-		s.outcome = subscriptionClosed
-	}
-	return s.outcome == subscriptionEvicted
-}
-
-func (s *subscriptionTimeoutState) recordResponse(
-	deployment *Deployment, pod string, err error, clearTimeout bool,
-) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.outcome != subscriptionActive {
-		return false
-	}
-	deployment.SetPodErrorStatus(pod, err)
-	if clearTimeout && err == nil {
-		deployment.ClearPodPushTimeout(pod)
-	}
-	return true
+	return cs.serveSubscription(ctx, &grpcInfo, deployment, conn, msgr, broadcaster, channels)
 }
 
 func (cs *commandService) serveSubscription(
@@ -337,7 +266,6 @@ func (cs *commandService) serveSubscription(
 	msgr messenger.Messenger,
 	broadcaster broadcast.Broadcaster,
 	channels broadcast.SubscriberChannels,
-	timeoutState *subscriptionTimeoutState,
 ) error {
 	// pendingCorrelationID tracks the correlation ID of the in-flight broadcast request so that
 	// a stray or duplicate response (e.g. a delayed response from a previous request) can be
@@ -352,64 +280,25 @@ func (cs *commandService) serveSubscription(
 	var ackTimer subscriptionAckTimer
 	defer ackTimer.stop()
 
-	handleEvictionTimeout := func() error {
-		elapsed := evictionElapsed(cs.configAckTimeout, pendingCorrelationID, ackStart)
-		return cs.handleBroadcasterEvictionTimeout(
-			grpcInfo,
-			deployment,
-			conn,
-			pendingCorrelationID,
-			elapsed,
-			broadcaster,
-			channels.ID,
-		)
-	}
-
-	finishOrdinary := func(finish func() error) error {
-		if timeoutState.closeOrEvicted() {
-			return handleEvictionTimeout()
-		}
-		return finish()
-	}
-
 	for {
-		if timeoutState.isEvicted() {
-			return handleEvictionTimeout()
-		}
 		// When a message is received over the ListenCh, it is assumed and required that the
 		// deployment object is already LOCKED. This lock is acquired by the event handler before calling
 		// `updateNginxConfig`. The entire transaction (as described in above in the function comment)
 		// must be locked to prevent the deployment files from changing during the transaction.
 		// This means that the lock is held until we receive either an error or response from agent
 		// (via msgr.Errors() or msgr.Messages()) and respond back, finally returning to the event handler
-		// which releases the lock.
+		// which releases the lock. A canceled or failed stream releases the
+		// publisher through CancelSubscription, never by signaling a false ack.
 		select {
 		case <-ctx.Done():
-			return finishOrdinary(func() error {
-				signalPendingSubscriptionResponse(pendingCorrelationID, channels.ResponseCh)
-				return grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
-			})
+			return grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
 		case <-cs.resetConnChan:
-			return finishOrdinary(func() error {
-				signalPendingSubscriptionResponse(pendingCorrelationID, channels.ResponseCh)
-				return grpcStatus.Error(codes.Unavailable, "TLS files updated")
-			})
-		case <-channels.TimedOut:
-			ackTimer.stop()
-			return handleEvictionTimeout()
+			return grpcStatus.Error(codes.Unavailable, "TLS files updated")
 		case <-channels.Done:
-			ackTimer.stop()
-			select {
-			case <-channels.TimedOut:
-				return handleEvictionTimeout()
-			default:
-			}
-			return finishOrdinary(func() error {
-				return grpcStatus.Error(codes.Aborted, "broadcaster subscription canceled")
-			})
+			return grpcStatus.Error(codes.Aborted, "broadcaster subscription canceled")
 		case msg := <-channels.ListenCh:
 			correlationID, started, remaining, err := cs.sendSubscriptionBroadcast(
-				ctx, grpcInfo, deployment, conn, msgr, broadcaster, channels, msg, timeoutState,
+				ctx, grpcInfo, deployment, conn, msgr, broadcaster, channels, msg,
 			)
 			if err != nil {
 				return err
@@ -426,16 +315,20 @@ func (cs *commandService) serveSubscription(
 				time.Since(ackStart),
 				broadcaster,
 				channels.ID,
-				timeoutState,
 			)
 		case err := <-msgr.Errors():
-			return finishOrdinary(func() error {
-				return cs.subscriptionConnectionError(grpcInfo, deployment, conn, channels, pendingCorrelationID, err)
-			})
+			return cs.subscriptionConnectionError(grpcInfo, deployment, conn, pendingCorrelationID, err)
 		case msg := <-msgr.Messages():
+			// The timer and response can become ready together. A response
+			// after the deadline must not clear or count as a successful ack.
+			if pendingCorrelationID != "" && time.Since(ackStart) >= cs.configAckTimeout {
+				return cs.handleBroadcastTimeout(
+					grpcInfo, deployment, conn, pendingCorrelationID, time.Since(ackStart), broadcaster, channels.ID,
+				)
+			}
 			if !cs.recordSubscriptionResponse(
 				grpcInfo, deployment, msg.GetMessageMeta().GetCorrelationId(), msg.GetCommandResponse(),
-				pendingCorrelationID, pendingMsgType, timeoutState,
+				pendingCorrelationID, pendingMsgType,
 			) {
 				continue
 			}
@@ -444,10 +337,9 @@ func (cs *commandService) serveSubscription(
 			// Initial config responses are ignored to prevent spurious success messages.
 			if pendingCorrelationID != "" {
 				ackTimer.stop()
-				// An eviction can race with response delivery. Count an ACK only
-				// when the broadcaster actually receives it.
+				// Count an acknowledgment only after notifying the waiting publisher.
 				if !signalBroadcastResponse(ctx, channels.ResponseCh, channels.Done) {
-					continue
+					return grpcStatus.Error(codes.Aborted, "broadcaster subscription canceled")
 				}
 				cs.observeConfigAck(
 					configPushPhaseBroadcast,
@@ -489,19 +381,6 @@ func (t *subscriptionAckTimer) stop() {
 	t.ch = nil
 }
 
-func signalPendingSubscriptionResponse(correlationID string, ch chan<- struct{}) {
-	if correlationID != "" {
-		trySignalBroadcastResponse(ch)
-	}
-}
-
-func evictionElapsed(ackTimeout time.Duration, correlationID string, started time.Time) time.Duration {
-	if correlationID == "" || started.IsZero() {
-		return ackTimeout
-	}
-	return time.Since(started)
-}
-
 func (cs *commandService) sendSubscriptionBroadcast(
 	ctx context.Context,
 	grpcInfo *grpcContext.GrpcInfo,
@@ -511,7 +390,6 @@ func (cs *commandService) sendSubscriptionBroadcast(
 	broadcaster broadcast.Broadcaster,
 	channels broadcast.SubscriberChannels,
 	msg broadcast.NginxAgentMessage,
-	timeoutState *subscriptionTimeoutState,
 ) (string, time.Time, time.Duration, error) {
 	var req *pb.ManagementPlaneRequest
 	switch msg.Type {
@@ -550,11 +428,7 @@ func (cs *commandService) sendSubscriptionBroadcast(
 	err := msgr.Send(sendCtx, req)
 	sendCancel()
 	correlationID := req.GetMessageMeta().GetCorrelationId()
-	if timeoutState.isEvicted() {
-		return "", time.Time{}, 0, cs.handleBroadcasterEvictionTimeout(
-			grpcInfo, deployment, conn, correlationID, time.Since(ackStart), broadcaster, channels.ID,
-		)
-	}
+
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
 			return "", time.Time{}, 0, cs.handleBroadcastTimeout(
@@ -565,17 +439,11 @@ func (cs *commandService) sendSubscriptionBroadcast(
 				time.Since(ackStart),
 				broadcaster,
 				channels.ID,
-				timeoutState,
 			)
 		}
-		if timeoutState.closeOrEvicted() {
-			return "", time.Time{}, 0, cs.handleBroadcasterEvictionTimeout(
-				grpcInfo, deployment, conn, correlationID, time.Since(ackStart), broadcaster, channels.ID,
-			)
-		}
+
 		cs.logger.Error(err, "Error sending request to agent")
 		deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-		trySignalBroadcastResponse(channels.ResponseCh)
 
 		return "", time.Time{}, 0, grpcStatus.Error(codes.Internal, err.Error())
 	}
@@ -592,7 +460,6 @@ func (cs *commandService) sendSubscriptionBroadcast(
 			time.Since(ackStart),
 			broadcaster,
 			channels.ID,
-			timeoutState,
 		)
 	}
 	return correlationID, ackStart, remaining, nil
@@ -602,7 +469,6 @@ func (cs *commandService) subscriptionConnectionError(
 	grpcInfo *grpcContext.GrpcInfo,
 	deployment *Deployment,
 	conn *agentgrpc.Connection,
-	channels broadcast.SubscriberChannels,
 	pendingCorrelationID string,
 	err error,
 ) error {
@@ -611,7 +477,6 @@ func (cs *commandService) subscriptionConnectionError(
 		"uuid", grpcInfo.UUID)
 	deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 	if pendingCorrelationID != "" {
-		trySignalBroadcastResponse(channels.ResponseCh)
 		cs.logger.V(1).Info(
 			"Connection error during pending request, operation failed",
 			"uuid", grpcInfo.UUID,
@@ -631,7 +496,6 @@ func (cs *commandService) recordSubscriptionResponse(
 	res *pb.CommandResponse,
 	pendingCorrelationID string,
 	pendingMsgType broadcast.MessageType,
-	timeoutState *subscriptionTimeoutState,
 ) bool {
 	if pendingCorrelationID != "" && correlationID != "" && correlationID != pendingCorrelationID {
 		cs.logger.V(1).Info(
@@ -652,16 +516,9 @@ func (cs *commandService) recordSubscriptionResponse(
 		err = fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
 	}
 	clearTimeout := pendingCorrelationID != "" && pendingMsgType != broadcast.APIRequest
-	return timeoutState.recordResponse(deployment, grpcInfo.ConnectionKey(), err, clearTimeout)
+	deployment.recordSubscriptionResponse(grpcInfo.ConnectionKey(), err, clearTimeout)
+	return true
 }
-
-type configAckTimeoutSource int
-
-const (
-	configAckTimeoutBroadcast configAckTimeoutSource = iota
-	configAckTimeoutEviction
-	configAckTimeoutInitial
-)
 
 func (cs *commandService) handleBroadcastTimeout(
 	grpcInfo *grpcContext.GrpcInfo,
@@ -671,34 +528,13 @@ func (cs *commandService) handleBroadcastTimeout(
 	elapsed time.Duration,
 	broadcaster broadcast.Broadcaster,
 	subscriptionID string,
-	timeoutState *subscriptionTimeoutState,
 ) error {
 	timeoutErr := fmt.Errorf("timed out waiting for agent configuration acknowledgment after %s", cs.configAckTimeout)
-	if timeoutState.recordLocalTimeout(deployment, grpcInfo.ConnectionKey(), timeoutErr) {
-		return cs.handleBroadcasterEvictionTimeout(
-			grpcInfo, deployment, conn, correlationID, elapsed, broadcaster, subscriptionID,
-		)
-	}
 	err := cs.handleConfigAckTimeout(
-		grpcInfo, deployment, conn, correlationID, elapsed, configAckTimeoutBroadcast, timeoutErr,
+		grpcInfo, deployment, conn, correlationID, elapsed, configPushPhaseBroadcast, timeoutErr,
 	)
-	// Do not count the timed-out pod as acknowledged.
-	broadcaster.CancelSubscription(subscriptionID)
-	return err
-}
-
-func (cs *commandService) handleBroadcasterEvictionTimeout(
-	grpcInfo *grpcContext.GrpcInfo,
-	deployment *Deployment,
-	conn *agentgrpc.Connection,
-	correlationID string,
-	elapsed time.Duration,
-	broadcaster broadcast.Broadcaster,
-	subscriptionID string,
-) error {
-	err := cs.handleConfigAckTimeout(
-		grpcInfo, deployment, conn, correlationID, elapsed, configAckTimeoutEviction, errBroadcasterAckTimeout,
-	)
+	// Record the failure before canceling so Send cannot complete with a clean
+	// status. Do not count the timed-out pod as acknowledged.
 	broadcaster.CancelSubscription(subscriptionID)
 	return err
 }
@@ -711,11 +547,10 @@ func (cs *commandService) handleInitialConfigTimeout(
 	elapsed time.Duration,
 ) error {
 	timeoutErr := fmt.Errorf(
-		"timed out waiting for initial agent configuration acknowledgment within %s initial phase budget",
-		cs.configAckTimeout,
+		"timed out waiting for initial agent configuration acknowledgment after %s", cs.configAckTimeout,
 	)
 	return cs.handleConfigAckTimeout(
-		grpcInfo, deployment, conn, correlationID, elapsed, configAckTimeoutInitial, timeoutErr,
+		grpcInfo, deployment, conn, correlationID, elapsed, configPushPhaseInitial, timeoutErr,
 	)
 }
 
@@ -725,13 +560,9 @@ func (cs *commandService) handleConfigAckTimeout(
 	conn *agentgrpc.Connection,
 	correlationID string,
 	elapsed time.Duration,
-	source configAckTimeoutSource,
+	phase string,
 	timeoutErr error,
 ) error {
-	phase := configPushPhaseBroadcast
-	if source == configAckTimeoutInitial {
-		phase = configPushPhaseInitial
-	}
 	cs.logger.Error(
 		timeoutErr,
 		"Timed out waiting for nginx agent configuration acknowledgment",
@@ -742,21 +573,9 @@ func (cs *commandService) handleConfigAckTimeout(
 		"correlationId", correlationID,
 		"elapsed", elapsed.String(),
 	)
-	cs.observeConfigPushTimeout(phase, elapsed)
-
-	if source == configAckTimeoutInitial {
-		cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
-	} else {
-		// The subscription gate recorded the winning broadcast timeout. Do not
-		// record it again: the affected pod could have recovered in the meantime.
-		cs.publishConfigPushTimeout(deployment, conn)
-	}
-	return grpcStatus.Error(codes.DeadlineExceeded, timeoutErr.Error())
-}
-
-func (cs *commandService) observeConfigPushTimeout(phase string, elapsed time.Duration) {
-	cs.metrics.ObserveConfigAckDuration(phase, elapsed)
 	cs.metrics.IncConfigPushTimeout(phase)
+	cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
+	return grpcStatus.Error(codes.DeadlineExceeded, timeoutErr.Error())
 }
 
 func (cs *commandService) recordConfigPushTimeout(
@@ -765,28 +584,12 @@ func (cs *commandService) recordConfigPushTimeout(
 	conn *agentgrpc.Connection,
 	timeoutErr error,
 ) {
-	deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), timeoutErr)
-	deployment.RecordPodPushTimeout(grpcInfo.ConnectionKey(), timeoutErr)
-	cs.publishConfigPushTimeout(deployment, conn)
-}
-
-func (cs *commandService) publishConfigPushTimeout(deployment *Deployment, conn *agentgrpc.Connection) {
-	// Keep the error snapshot and publication together so a successful reconnect
-	// cannot clear the timeout and publish success before this queued error.
-	deployment.errLock.Lock()
-	defer deployment.errLock.Unlock()
-	configErr := deployment.getConfigurationStatus()
-	if configErr == nil {
-		// A reconnect or clean broadcast has already superseded this notification.
-		return
-	}
-	deployment.latestConfigError = configErr
-
-	cs.enqueueConfigStatus(deployment, conn, configErr)
-
-	if cs.configRetry != nil {
-		cs.configRetry.Reconcile(conn.ParentName, configErr)
-	}
+	deployment.recordConfigPushTimeout(grpcInfo.ConnectionKey(), timeoutErr, func(configErr error) {
+		cs.enqueueConfigStatus(deployment, conn, configErr)
+		if cs.configRetry != nil {
+			cs.configRetry.Reconcile(conn.ParentName, configErr)
+		}
+	})
 }
 
 func (cs *commandService) enqueueConfigStatus(deployment *Deployment, conn *agentgrpc.Connection, configErr error) {
@@ -822,13 +625,6 @@ func (cs *commandService) observeConfigAck(
 			"elapsed", elapsed.String(),
 			"threshold", defaultSlowAckThreshold.String(),
 		)
-	}
-}
-
-func trySignalBroadcastResponse(responseCh chan<- struct{}) {
-	select {
-	case responseCh <- struct{}{}:
-	default:
 	}
 }
 
@@ -895,11 +691,6 @@ func (cs *commandService) setInitialConfig(
 	conn *agentgrpc.Connection,
 	msgr messenger.Messenger,
 ) error {
-	// Subscribe holds FileLock.RLock throughout this phase. Share one deadline
-	// across the configuration apply and all initial upstream actions.
-	ctx, cancel := context.WithTimeoutCause(ctx, cs.configAckTimeout, errInitialConfigDeadline)
-	defer cancel()
-
 	podName := types.NamespacedName{Namespace: conn.ParentName.Namespace, Name: conn.PodName}
 	if err := cs.validatePodImageVersion(
 		ctx,
@@ -908,12 +699,14 @@ func (cs *commandService) setInitialConfig(
 		conn.ParentType,
 		deployment.imageVersion,
 	); err != nil {
-		if errors.Is(context.Cause(ctx), errInitialConfigDeadline) {
-			return cs.handleInitialPhaseTimeout(grpcInfo, deployment, conn, err)
-		}
 		cs.logAndSendErrorStatus(grpcInfo, deployment, conn, err)
 		return grpcStatus.Errorf(codes.FailedPrecondition, "nginx image version validation failed: %s", err.Error())
 	}
+
+	// API validation has its own timeout and is not an agent acknowledgment.
+	// Bound the initial phase independently; never cut short an already sent
+	// request, since reconnecting would have to replay the same prefix again.
+	phaseDeadline := time.Now().Add(cs.initialConfigTimeout)
 
 	fileOverviews, configVersion := deployment.GetFileOverviews()
 
@@ -931,20 +724,22 @@ func (cs *commandService) setInitialConfig(
 		return connErr
 	}
 
-	errs := []error{applyErr}
-	upstreamErrs, upstreamConnErr := cs.applyInitialNGINXPlusActions(ctx, grpcInfo, deployment, conn, msgr)
-	errs = append(errs, upstreamErrs...)
-	allErr := errors.Join(errs...)
-	if upstreamConnErr != nil {
-		if errors.Is(upstreamConnErr, errInitialConfigDeadline) {
-			return cs.handleInitialPhaseTimeout(grpcInfo, deployment, conn, allErr)
-		}
+	upstreamErrs, upstreamConnErr := cs.applyInitialNGINXPlusActions(ctx, grpcInfo, deployment, conn, msgr, phaseDeadline)
+	if upstreamConnErr != nil && !errors.Is(upstreamConnErr, errInitialConfigDeadline) {
 		return upstreamConnErr
 	}
-	if allErr != nil && errors.Is(context.Cause(ctx), errInitialConfigDeadline) {
-		return cs.handleInitialPhaseTimeout(grpcInfo, deployment, conn, allErr)
+
+	var deferredReplayErr error
+	if errors.Is(upstreamConnErr, errInitialConfigDeadline) {
+		// There is no in-flight acknowledgment. Stay subscribed and let the
+		// ordinary config retry replay the remaining desired upstream actions.
+		deferredReplayErr = errors.Join(append(upstreamErrs, upstreamConnErr)...)
 	}
-	cs.finishInitialConfig(grpcInfo, deployment, conn, applyErr, allErr)
+	allErr := errors.Join(append([]error{applyErr}, upstreamErrs...)...)
+	if deferredReplayErr != nil {
+		allErr = errors.Join(applyErr, deferredReplayErr)
+	}
+	cs.finishInitialConfig(grpcInfo, deployment, conn, applyErr, allErr, deferredReplayErr)
 	return nil
 }
 
@@ -952,55 +747,33 @@ func (cs *commandService) finishInitialConfig(
 	grpcInfo *grpcContext.GrpcInfo,
 	deployment *Deployment,
 	conn *agentgrpc.Connection,
-	applyErr, allErr error,
+	applyErr, allErr, deferredReplayErr error,
 ) {
-	cs.logInitialConfigResult(grpcInfo, conn, allErr)
-
-	// Publish the aggregate status and reconcile the retry atomically with
-	// timeout recording. A healthy reconnect must not cancel another pod's retry.
-	deployment.errLock.Lock()
-	defer deployment.errLock.Unlock()
-	// Initial configuration only replays the last cached upstream actions. If a desired update
-	// failed, keep the timeout so its scheduled retry cannot be cancelled by this reconnect.
-	if allErr == nil && deployment.latestUpstreamError == nil {
-		delete(deployment.timedOutPods, grpcInfo.ConnectionKey())
+	if deferredReplayErr != nil {
+		cs.logger.Error(
+			deferredReplayErr, "Initial upstream replay budget exhausted; scheduling retry", "uuid", grpcInfo.UUID,
+		)
+	} else {
+		cs.logInitialConfigResult(grpcInfo, conn, allErr)
 	}
-	deployment.podStatuses[grpcInfo.ConnectionKey()] = allErr
-	configErr := deployment.getConfigurationStatus()
-	deployment.latestConfigError = configErr
-	cs.enqueueConfigStatus(deployment, conn, configErr)
 
-	if applyErr != nil {
-		deployment.config.appliedVersion = ""
-
-		if cs.configRetry != nil {
-			cs.configRetry.Reconcile(conn.ParentName, applyErr)
-		}
-	} else if configErr == nil && deployment.latestUpstreamError == nil && cs.configRetry != nil {
-		cs.configRetry.Reconcile(conn.ParentName, nil)
-	}
+	deployment.finishInitialConfig(grpcInfo.ConnectionKey(), applyErr, allErr, deferredReplayErr,
+		func(configErr error) {
+			cs.enqueueConfigStatus(deployment, conn, configErr)
+		},
+		func(retryErr error) {
+			if cs.configRetry != nil {
+				cs.configRetry.Reconcile(conn.ParentName, retryErr)
+			}
+		},
+	)
 }
 
 var errInitialConfigDeadline = errors.New("initial configuration phase deadline exceeded")
 
 // initialAckTimedOut distinguishes a control-plane deadline from remote cancellation.
 func initialAckTimedOut(ctx, ackCtx context.Context) bool {
-	return errors.Is(context.Cause(ctx), errInitialConfigDeadline) ||
-		(ctx.Err() == nil && errors.Is(ackCtx.Err(), context.DeadlineExceeded))
-}
-
-// A phase deadline can expire between acknowledged actions. Record the failed
-// initial configuration and retry it, but do not count it as a missing ACK.
-func (cs *commandService) handleInitialPhaseTimeout(
-	grpcInfo *grpcContext.GrpcInfo,
-	deployment *Deployment,
-	conn *agentgrpc.Connection,
-	err error,
-) error {
-	timeoutErr := errors.Join(errInitialConfigDeadline, err)
-	cs.logger.Error(timeoutErr, "Timed out setting initial nginx agent configuration", "uuid", grpcInfo.UUID)
-	cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
-	return grpcStatus.Error(codes.DeadlineExceeded, timeoutErr.Error())
+	return ctx.Err() == nil && errors.Is(ackCtx.Err(), context.DeadlineExceeded)
 }
 
 func (cs *commandService) sendAndWaitInitialConfig(
@@ -1011,9 +784,6 @@ func (cs *commandService) sendAndWaitInitialConfig(
 	msgr messenger.Messenger,
 	req *pb.ManagementPlaneRequest,
 ) (applyErr error, connErr error) {
-	if errors.Is(context.Cause(ctx), errInitialConfigDeadline) {
-		return nil, cs.handleInitialPhaseTimeout(grpcInfo, deployment, conn, nil)
-	}
 	correlationID := req.GetMessageMeta().GetCorrelationId()
 	initialCtx, cancel := context.WithTimeout(ctx, cs.configAckTimeout)
 	defer cancel()
@@ -1051,26 +821,22 @@ func (cs *commandService) applyInitialNGINXPlusActions(
 	deployment *Deployment,
 	conn *agentgrpc.Connection,
 	msgr messenger.Messenger,
+	phaseDeadline time.Time,
 ) ([]error, error) {
 	var errs []error
 	for _, action := range deployment.GetNGINXPlusActions() {
-		// A per-action timer may wake just before the phase context's timer
-		// goroutine runs. Do not start another action after its deadline.
-		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-			<-ctx.Done()
-		}
 		if ctx.Err() != nil {
-			if errors.Is(context.Cause(ctx), errInitialConfigDeadline) {
-				return errs, errInitialConfigDeadline
-			}
 			return errs, grpcStatus.FromContextError(ctx.Err()).Err()
 		}
-		applyErr, connErr := cs.applyInitialNGINXPlusAction(ctx, grpcInfo, deployment, conn, msgr, action)
-		if connErr != nil {
-			return nil, connErr
+		if !time.Now().Before(phaseDeadline) {
+			return errs, errInitialConfigDeadline
 		}
+		applyErr, connErr := cs.applyInitialNGINXPlusAction(ctx, grpcInfo, deployment, conn, msgr, action, phaseDeadline)
 		if applyErr != nil {
 			errs = append(errs, applyErr)
+		}
+		if connErr != nil {
+			return errs, connErr
 		}
 	}
 	return errs, nil
@@ -1083,48 +849,37 @@ func (cs *commandService) applyInitialNGINXPlusAction(
 	conn *agentgrpc.Connection,
 	msgr messenger.Messenger,
 	action *pb.NGINXPlusAction,
+	phaseDeadline time.Time,
 ) (error, error) {
-	// retry the API update request because sometimes nginx isn't quite ready after the config apply reload
-	timeoutCtx, cancel := context.WithTimeout(ctx, cs.configAckTimeout)
+	// NGINX may not be ready immediately after a reload. Bound the period
+	// for starting retries but give each sent request its full ack timeout.
+	// Neither the poll budget nor the overall phase cuts off an in-flight ack.
+	deadline := time.Now().Add(cs.configAckTimeout)
+	if phaseDeadline.Before(deadline) {
+		deadline = phaseDeadline
+	}
+	pollCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
-	start := time.Now()
 	var overallUpstreamApplyErr error
-	var lastCorrelationID string
-	var ackTimedOut bool
-
 	err := wait.PollUntilContextCancel(
-		timeoutCtx,
+		pollCtx,
 		cs.initialUpstreamPollInterval,
-		true, // poll immediately
+		true,
 		func(pollCtx context.Context) (bool, error) {
 			if err := pollCtx.Err(); err != nil {
 				return false, err
 			}
-			plusReq := buildPlusAPIRequest(action, conn.InstanceID)
-			lastCorrelationID = plusReq.GetMessageMeta().GetCorrelationId()
-			if err := msgr.Send(pollCtx, plusReq); err != nil {
-				if initialAckTimedOut(ctx, timeoutCtx) {
-					ackTimedOut = true
-					return false, grpcStatus.Error(codes.DeadlineExceeded, err.Error())
-				}
-				cs.logAndSendErrorStatus(grpcInfo, deployment, conn, err)
-
-				return false, grpcStatus.Error(codes.Internal, err.Error())
+			if !time.Now().Before(deadline) {
+				return false, context.DeadlineExceeded
 			}
-
-			upstreamApplyErr, connErr := cs.waitForInitialConfigApply(
-				pollCtx, msgr, lastCorrelationID,
-			)
+			plusReq := buildPlusAPIRequest(action, conn.InstanceID)
+			applyErr, connErr := cs.sendAndWaitInitialConfig(ctx, grpcInfo, deployment, conn, msgr, plusReq)
 			if connErr != nil {
-				if initialAckTimedOut(ctx, timeoutCtx) {
-					ackTimedOut = true
-				}
 				return false, connErr
 			}
-
-			if upstreamApplyErr != nil {
-				overallUpstreamApplyErr = errors.Join(overallUpstreamApplyErr, upstreamApplyErr)
+			if applyErr != nil {
+				overallUpstreamApplyErr = errors.Join(overallUpstreamApplyErr, applyErr)
 				return false, nil
 			}
 			return true, nil
@@ -1133,20 +888,14 @@ func (cs *commandService) applyInitialNGINXPlusAction(
 	if err == nil {
 		return nil, nil //nolint:nilnil // both nil indicates the action succeeded
 	}
-
-	// Treat deadline exhaustion as an ack timeout whenever the final attempt did not receive a response.
-	if ackTimedOut {
-		return nil, cs.handleInitialConfigTimeout(
-			grpcInfo, deployment, conn, lastCorrelationID, time.Since(start),
-		)
-	}
-	if overallUpstreamApplyErr != nil && initialAckTimedOut(ctx, timeoutCtx) {
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		// Polling ended between requests. An agent that acknowledged earlier
+		// requests did not stall; defer remaining replay if the phase is over.
+		if !time.Now().Before(phaseDeadline) || overallUpstreamApplyErr == nil {
+			return overallUpstreamApplyErr, errInitialConfigDeadline
+		}
 		return overallUpstreamApplyErr, nil
 	}
-	cs.logger.Error(
-		err, "Error setting initial configuration",
-		"uuid", grpcInfo.UUID,
-	)
 	return nil, err
 }
 
@@ -1176,6 +925,11 @@ func (cs *commandService) waitForInitialConfigApply(
 			}
 			return nil, grpcStatus.Error(codes.Internal, err.Error())
 		case msg := <-msgr.Messages():
+			// The deadline and a late reply may both be ready. Never accept
+			// a response after the request's acknowledgment context expires.
+			if ctx.Err() != nil {
+				return nil, grpcStatus.FromContextError(ctx.Err()).Err()
+			}
 			correlationID := msg.GetMessageMeta().GetCorrelationId()
 			if correlationID != "" && correlationID != expectedCorrelationID {
 				cs.logger.V(1).Info(
@@ -1210,10 +964,9 @@ func (cs *commandService) logAndSendErrorStatus(
 	err error,
 ) {
 	cs.logInitialConfigResult(grpcInfo, conn, err)
-	deployment.errLock.Lock()
-	defer deployment.errLock.Unlock()
-	deployment.podStatuses[grpcInfo.ConnectionKey()] = err
-	cs.enqueueConfigStatus(deployment, conn, deployment.getConfigurationStatus())
+	deployment.recordPodErrorStatus(grpcInfo.ConnectionKey(), err, func(configErr error) {
+		cs.enqueueConfigStatus(deployment, conn, configErr)
+	})
 }
 
 func (cs *commandService) logInitialConfigResult(

@@ -155,7 +155,9 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 
 	broadcaster := deployment.GetBroadcaster()
 
-	// reset the latest error to nil now that we're applying new config
+	// Retry even when the desired actions equal the cache if a newly
+	// subscribed pod could not complete its initial replay.
+	retryUpstreams := deployment.GetLatestUpstreamError() != nil
 	deployment.SetLatestUpstreamError(nil)
 
 	var errs []error
@@ -190,7 +192,7 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 		actions = append(actions, action)
 	}
 
-	if actionsEqual(deployment.GetNGINXPlusActions(), actions) {
+	if !retryUpstreams && actionsEqual(deployment.GetNGINXPlusActions(), actions) {
 		return
 	}
 

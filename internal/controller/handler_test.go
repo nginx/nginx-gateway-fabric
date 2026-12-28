@@ -697,6 +697,16 @@ var _ = Describe("eventHandler", func() {
 				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
 			})
 
+			It("does not start a new periodic retry for an ordinary upstream-only error", func() {
+				depNsName := types.NamespacedName{}
+				deployment := handler.cfg.nginxDeployments.LoadOrStore(ctx, depNsName, "gateway")
+				deployment.SetLatestUpstreamError(errors.New("persistent upstream business error"))
+
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
+				Consistently(retryEventCh).ShouldNot(Receive())
+			})
+
 			It("does not schedule a retry for a Deployment without a config apply error", func() {
 				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
 
