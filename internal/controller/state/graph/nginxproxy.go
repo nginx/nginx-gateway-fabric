@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
@@ -119,8 +118,10 @@ func cleanupTelemetry(local, global *EffectiveNginxProxy) {
 	if len(local.Telemetry.DisabledFeatures) == 0 && local.Telemetry.DisabledFeatures != nil {
 		global.Telemetry.DisabledFeatures = []ngfAPIv1alpha2.DisableTelemetryFeature{}
 	}
-	if len(local.Telemetry.SpanAttributes) == 0 && local.Telemetry.SpanAttributes != nil {
-		global.Telemetry.SpanAttributes = []ngfAPIv1alpha1.SpanAttribute{}
+	// Span attributes are copied as a whole, because JSON unmarshal reuses the existing slice elements, so a
+	// Gateway attribute without a value would keep the value of the GatewayClass attribute at the same index.
+	if local.Telemetry.SpanAttributes != nil {
+		global.Telemetry.SpanAttributes = slices.Clone(local.Telemetry.SpanAttributes)
 	}
 }
 

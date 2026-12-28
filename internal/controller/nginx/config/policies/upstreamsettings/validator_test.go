@@ -95,6 +95,28 @@ func TestValidator_Validate(t *testing.T) {
 			},
 		},
 		{
+			name: "invalid target ref; Service with inference group",
+			policy: createModifiedPolicy(func(p *ngfAPI.UpstreamSettingsPolicy) *ngfAPI.UpstreamSettingsPolicy {
+				p.Spec.TargetRefs[0].Group = "inference.networking.k8s.io"
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid("spec.targetRefs[0].group: Unsupported value: " +
+					"\"inference.networking.k8s.io\": supported values: \"\", \"core\""),
+			},
+		},
+		{
+			name: "invalid target ref; InferencePool with core group",
+			policy: createModifiedPolicy(func(p *ngfAPI.UpstreamSettingsPolicy) *ngfAPI.UpstreamSettingsPolicy {
+				p.Spec.TargetRefs[0].Kind = kinds.InferencePool
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid("spec.targetRefs[0].group: Unsupported value: \"core\": " +
+					"supported values: \"inference.networking.k8s.io\""),
+			},
+		},
+		{
 			name: "invalid target ref; unsupported kind",
 			policy: createModifiedPolicy(func(p *ngfAPI.UpstreamSettingsPolicy) *ngfAPI.UpstreamSettingsPolicy {
 				p.Spec.TargetRefs = append(
@@ -108,7 +130,7 @@ func TestValidator_Validate(t *testing.T) {
 			}),
 			expConditions: []conditions.Condition{
 				conditions.NewPolicyInvalid("spec.targetRefs[1].kind: Unsupported value: \"Unsupported\": " +
-					"supported values: \"Service\""),
+					"supported values: \"Service\", \"InferencePool\""),
 			},
 		},
 		{

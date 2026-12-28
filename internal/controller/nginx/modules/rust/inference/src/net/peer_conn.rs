@@ -4,12 +4,14 @@
 //! can drive HTTP/2 framing directly on nginx's event loop. On `EAGAIN`, wakers are
 //! stored and nginx event handlers wake the task when the socket becomes ready.
 
+use core::cell::Cell;
 use core::ffi::{CStr, c_int};
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::task::{self, Poll};
 use core::{fmt, future, mem};
 use std::io;
+use std::rc::Rc;
 
 use nginx_sys::{
     ngx_addr_t, ngx_connection_t, ngx_destroy_pool, ngx_event_connect_peer, ngx_event_get_peer,
@@ -47,6 +49,27 @@ pub(crate) struct PeerConnection {
     pc: ngx_peer_connection_t,
     rev: Option<task::Waker>,
     wev: Option<task::Waker>,
+    socket: SocketHandle,
+}
+
+/// Shared view of a connection's socket, so its owner can control reuse
+/// without borrowing the connection. Cleared when the socket closes.
+#[derive(Clone, Default)]
+pub(crate) struct SocketHandle(Rc<Cell<*mut ngx_connection_t>>);
+
+impl SocketHandle {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.get().is_null()
+    }
+
+    /// Let nginx close the socket when it runs low on connections, as it does
+    /// for idle client connections.
+    pub(crate) fn set_reusable(&self, reusable: bool) {
+        let c = self.0.get();
+        if !c.is_null() {
+            unsafe { nginx_sys::ngx_reusable_connection(c, reusable.into()) };
+        }
+    }
 }
 
 // -- tokio::io::AsyncRead implementation --
@@ -165,6 +188,7 @@ impl PeerConnection {
             pc: unsafe { mem::zeroed() },
             rev: None,
             wev: None,
+            socket: SocketHandle::default(),
         };
 
         let pc = &mut this.pc;
@@ -210,6 +234,7 @@ impl PeerConnection {
             return rc;
         }
 
+        self.socket.0.set(self.pc.connection);
         let c = unsafe { &mut *self.pc.connection };
         c.data = ptr::from_mut(self).cast();
 
@@ -221,6 +246,11 @@ impl PeerConnection {
             (*c.log).connection = c.number;
             (*c.read).handler = Some(ngx_peer_conn_read_handler);
             (*c.write).handler = Some(ngx_peer_conn_write_handler);
+        }
+
+        // Small h2 frames must not wait on Nagle; failure is logged by nginx and non-fatal.
+        if unsafe { (*self.pc.sockaddr).sa_family } != libc::AF_UNIX as nginx_sys::sa_family_t {
+            unsafe { nginx_sys::ngx_tcp_nodelay(c) };
         }
 
         rc
@@ -425,6 +455,8 @@ impl PeerConnection {
         };
 
         if !c.ssl.is_null() {
+            // A drain would call the SSL shutdown handler, which ignores `close`.
+            unsafe { nginx_sys::ngx_reusable_connection(c.as_mut(), 0) };
             let rc = Status(unsafe { ngx_ssl_shutdown(c.as_mut()) });
             if rc == Status::NGX_AGAIN {
                 unsafe { (*c.ssl).handler = Some(ngx_peer_conn_ssl_shutdown_handler) };
@@ -445,10 +477,15 @@ impl PeerConnection {
         let pool = c.pool;
         c.close();
         self.pc.connection = ptr::null_mut();
+        self.socket.0.set(ptr::null_mut());
 
         if !pool.is_null() && !ptr::eq::<ngx_pool_t>(self.pool.as_ptr(), pool) {
             unsafe { ngx_destroy_pool(pool) };
         }
+    }
+
+    pub(crate) fn socket(&self) -> SocketHandle {
+        self.socket.clone()
     }
 
     /// Get a mutable reference to the underlying connection, if one exists.
@@ -552,9 +589,19 @@ unsafe fn peer_of(c: *mut ngx_connection_t) -> Option<&'static mut PeerConnectio
 
 unsafe extern "C" fn ngx_peer_conn_read_handler(ev: *mut nginx_sys::ngx_event_t) {
     unsafe {
-        if let Some(this) = peer_of((*ev).data.cast())
-            && let Some(waker) = this.rev.take()
-        {
+        let c: *mut ngx_connection_t = (*ev).data.cast();
+        let Some(this) = peer_of(c) else {
+            return;
+        };
+        // nginx reclaims a reusable connection by setting `close`; it must be
+        // freed before this returns. The owner sees the closed socket on wakeup.
+        if (*c).close() != 0 {
+            this.close();
+            if let Some(waker) = this.wev.take() {
+                waker.wake();
+            }
+        }
+        if let Some(waker) = this.rev.take() {
             waker.wake();
         }
     }

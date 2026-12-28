@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -4214,6 +4215,13 @@ func TestBuildUpstreams(t *testing.T) {
 		},
 	}
 
+	poolEndpoints := []resolver.Endpoint{
+		{
+			Address: "17.0.0.0",
+			Port:    80,
+		},
+	}
+
 	createBackendRefs := func(sp *graph.SessionPersistenceConfig, serviceNames ...string) []graph.BackendRef {
 		var backends []graph.BackendRef
 		for _, name := range serviceNames {
@@ -4258,6 +4266,20 @@ func TestBuildUpstreams(t *testing.T) {
 
 	hr4Refs1 := createBackendRefs(nil, "baz2")
 
+	// Invalid InferencePool references to baz2 get no inference_peer upstream, so baz2 stays unmarked.
+	hr4Refs2 := createBackendRefs(nil, "baz2", "baz2")
+	hr4Refs2[0].Valid = false
+	hr4Refs2[1].InvalidForGateways = map[types.NamespacedName]conditions.Condition{
+		{Namespace: "test", Name: "gateway"}: {},
+	}
+	for i := range hr4Refs2 {
+		hr4Refs2[i].IsInferencePool = true
+	}
+
+	// The pool's Service is referenced directly before the InferencePool reference.
+	poolRefs := createBackendRefs(nil, "pool", "pool")
+	poolRefs[1].IsInferencePool = true
+
 	hr5Refs0 := createBackendRefs(nil, "ipv6-endpoints")
 
 	nonExistingRefs := createBackendRefs(nil, "non-existing")
@@ -4291,7 +4313,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{NamespacedName: types.NamespacedName{Name: "hr3", Namespace: "test"}}: {
 			Valid: true,
 			Spec: graph.L7RouteSpec{
-				Rules: refsToValidRules(hr3Refs0),
+				Rules: refsToValidRules(hr3Refs0, poolRefs),
 			},
 		},
 	}
@@ -4300,7 +4322,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{NamespacedName: types.NamespacedName{Name: "hr4", Namespace: "test"}}: {
 			Valid: true,
 			Spec: graph.L7RouteSpec{
-				Rules: refsToValidRules(hr4Refs0, hr4Refs1),
+				Rules: refsToValidRules(hr4Refs0, hr4Refs1, hr4Refs2),
 			},
 		},
 	}
@@ -4395,6 +4417,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{Name: "empty-endpoints", Namespace: "test"}:     {},
 		{Name: "nil-endpoints", Namespace: "test"}:       {},
 		{Name: "ipv6-endpoints", Namespace: "test"}:      {},
+		{Name: "pool", Namespace: "test"}:                {},
 		{Name: "policies", Namespace: "test"}: {
 			Policies: []*graph.Policy{
 				{
@@ -4472,6 +4495,12 @@ func TestBuildUpstreams(t *testing.T) {
 			ErrorMsg:     nilEndpointsErrMsg,
 			StateFileKey: "test_nil-endpoints_80",
 		},
+		{
+			Name:          "test_pool_80",
+			Endpoints:     poolEndpoints,
+			StateFileKey:  "test_pool_80",
+			InferencePool: true,
+		},
 
 		{
 			Name:               "test_policies_80_policies-sp",
@@ -4511,6 +4540,8 @@ func TestBuildUpstreams(t *testing.T) {
 			return ipv6Endpoints, nil
 		case "policies":
 			return policyEndpoints, nil
+		case "pool":
+			return poolEndpoints, nil
 		default:
 			return nil, fmt.Errorf("unexpected service %s", svcNsName.Name)
 		}
@@ -4856,6 +4887,40 @@ func TestBuildTelemetry(t *testing.T) {
 		},
 	}
 
+	telemetryMCP := &graph.EffectiveNginxProxy{
+		Telemetry: telemetryConfigured.Telemetry.DeepCopy(),
+	}
+	telemetryMCP.Telemetry.SpanAttributes = append(
+		telemetryMCP.Telemetry.SpanAttributes,
+		ngfAPIv1alpha1.SpanAttribute{Key: "mcp.method.name"},
+	)
+
+	// mcpRoutes returns an HTTPRoute attached to gw, with an ObservabilityPolicy that has a generated MCP key.
+	mcpRoutes := func(gw types.NamespacedName, valid bool) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "route"}}: {
+				Valid:     true,
+				RouteType: graph.RouteTypeHTTP,
+				ParentRefs: []graph.ParentRef{
+					{GatewayNsName: gw, Attachment: &graph.ParentRefAttachmentStatus{Attached: true}},
+				},
+				Policies: []*graph.Policy{
+					{
+						Valid: valid,
+						Source: &ngfAPIv1alpha2.ObservabilityPolicy{
+							ObjectMeta: metav1.ObjectMeta{Name: "obsPolicy", Namespace: "ns"},
+							Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+								Tracing: &ngfAPIv1alpha2.Tracing{
+									SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{{Key: "gen_ai.tool.name"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
 	createTelemetry := func() Telemetry {
 		return Telemetry{
 			Endpoint:    "my-otel.svc:4563",
@@ -5113,6 +5178,111 @@ func TestBuildTelemetry(t *testing.T) {
 			},
 			expTelemetry: createTelemetry(),
 			msg:          "Telemetry configured with zero observability policy ratio",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryMCP,
+					},
+				},
+			},
+			expTelemetry: createModifiedTelemetry(func(t Telemetry) Telemetry {
+				t.SpanAttributes = []SpanAttribute{
+					{Key: "key", Value: "value"},
+					{Key: "mcp.method.name", Value: ""},
+				}
+				t.MCPEnabled = true
+				return t
+			}),
+			msg: "NginxProxy span attributes use a generated MCP key",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, true),
+			},
+			expTelemetry: createModifiedTelemetry(func(t Telemetry) Telemetry {
+				t.MCPEnabled = true
+				return t
+			}),
+			msg: "Valid observability policy on an attached route uses a generated MCP key",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "other-gw"}, true),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Observability policy with a generated MCP key on another Gateway's route is ignored",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, false),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Invalid observability policy with a generated MCP key is ignored",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: func() map[graph.RouteKey]*graph.L7Route {
+					routes := mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, true)
+					for _, r := range routes {
+						r.RouteType = graph.RouteTypeGRPC
+					}
+					return routes
+				}(),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Observability policy with a generated MCP key on a GRPCRoute is ignored",
 		},
 	}
 
@@ -14836,23 +15006,186 @@ func TestDetectModuleFlags(t *testing.T) {
 
 	g := NewWithT(t)
 
-	flags := detectModuleFlags()
+	flags := detectModuleFlags(nil)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither)
+	flags = detectModuleFlags([]Upstream{{Name: "svc"}}, withNeither)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither, withGuardrails)
+	flags = detectModuleFlags(nil, withNeither, withGuardrails)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither, withInference)
+	flags = detectModuleFlags(nil, withNeither, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
 
-	flags = detectModuleFlags(withGuardrails, withInference)
+	flags = detectModuleFlags(nil, withGuardrails, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
+
+	// A route with empty matches gets no path rule, but its pool upstream still needs the module.
+	flags = detectModuleFlags([]Upstream{{Name: "pool", InferencePool: true}}, withNeither)
+	g.Expect(flags.InferenceEnabled).To(BeTrue())
+}
+
+func TestAnnotateObservabilityPolicies(t *testing.T) {
+	t.Parallel()
+
+	obs := &ngfAPIv1alpha2.ObservabilityPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "obs", Namespace: "ns"},
+	}
+	csp := &ngfAPIv1alpha1.ClientSettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "csp", Namespace: "ns"},
+	}
+
+	tests := []struct {
+		expAnnotations map[string]string
+		name           string
+		grpc           bool
+		bufferSizeSet  bool
+	}{
+		{
+			name: "no annotations",
+		},
+		{
+			name: "gRPC",
+			grpc: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+		{
+			name:          "buffer size set",
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+		{
+			name:          "both",
+			grpc:          true,
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey:          ObservabilityAnnotationValueTrue,
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := annotateObservabilityPolicies([]policies.Policy{obs, csp}, test.grpc, test.bufferSizeSet)
+			g.Expect(result).To(HaveLen(2))
+			g.Expect(result[1]).To(BeIdenticalTo(csp))
+
+			annotated, ok := result[0].(*ngfAPIv1alpha2.ObservabilityPolicy)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(annotated.Annotations).To(Equal(test.expAnnotations))
+			g.Expect(obs.Annotations).To(BeNil())
+		})
+	}
+}
+
+func TestAnnotateObservabilityPoliciesRemovesUserAnnotations(t *testing.T) {
+	t.Parallel()
+
+	userAnnotations := map[string]string{
+		ObservabilityGRPCAnnotationKey:          ObservabilityAnnotationValueTrue,
+		ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+		"user":                                  "value",
+	}
+
+	tests := []struct {
+		expAnnotations map[string]string
+		name           string
+		grpc           bool
+		bufferSizeSet  bool
+	}{
+		{
+			name:           "HTTPRoute without a buffer size",
+			expAnnotations: map[string]string{"user": "value"},
+		},
+		{
+			name:          "buffer size set",
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+				"user":                                  "value",
+			},
+		},
+		{
+			name: "gRPC",
+			grpc: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey: ObservabilityAnnotationValueTrue,
+				"user":                         "value",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			obs := &ngfAPIv1alpha2.ObservabilityPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "obs", Namespace: "ns", Annotations: maps.Clone(userAnnotations)},
+			}
+
+			result := annotateObservabilityPolicies([]policies.Policy{obs}, test.grpc, test.bufferSizeSet)
+
+			annotated, ok := result[0].(*ngfAPIv1alpha2.ObservabilityPolicy)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(annotated).ToNot(BeIdenticalTo(obs))
+			g.Expect(annotated.Annotations).To(Equal(test.expAnnotations))
+			g.Expect(obs.Annotations).To(Equal(userAnnotations))
+		})
+	}
+}
+
+func TestClientBodyBufferSizeSet(t *testing.T) {
+	t.Parallel()
+
+	gwSource := &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "ns"}}
+	cspPolicy := func(bufferSize *ngfAPIv1alpha1.Size) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ClientSettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "csp", Namespace: "ns"},
+				Spec: ngfAPIv1alpha1.ClientSettingsPolicySpec{
+					Body: &ngfAPIv1alpha1.ClientBody{BufferSize: bufferSize},
+				},
+			},
+			InvalidForGateways: map[types.NamespacedName]struct{}{},
+		}
+	}
+	size := helpers.GetPointer[ngfAPIv1alpha1.Size]("8k")
+
+	tests := []struct {
+		name          string
+		routePolicies []*graph.Policy
+		gwPolicies    []*graph.Policy
+		expected      bool
+	}{
+		{name: "no policies"},
+		{name: "route policy sets buffer size", routePolicies: []*graph.Policy{cspPolicy(size)}, expected: true},
+		{name: "gateway policy sets buffer size", gwPolicies: []*graph.Policy{cspPolicy(size)}, expected: true},
+		{name: "policy without buffer size", routePolicies: []*graph.Policy{cspPolicy(nil)}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			gw := &graph.Gateway{Source: gwSource, Policies: test.gwPolicies}
+			g.Expect(clientBodyBufferSizeSet(test.routePolicies, gw)).To(Equal(test.expected))
+		})
+	}
 }

@@ -1,0 +1,184 @@
+# A mock MCP server for the MCP tracing test. It answers MCP Streamable HTTP requests (JSON-RPC 2.0 over POST) with
+# fixed responses, using NGINX and njs, so no MCP SDK image is needed.
+#
+#   initialize              -> result with serverInfo.name "weather-server"
+#   tools/list              -> result with two tools
+#   tools/call get_forecast -> result with forecast text
+#   tools/call get_alerts   -> result after a 300ms delay
+#   tools/call bad_args     -> JSON-RPC error -32602 (HTTP 200)
+#   tools/call crash        -> HTTP 503
+#   tools/call tool_error   -> result with isError true (HTTP 200)
+#   tools/call stream       -> SSE (text/event-stream) response containing a JSON-RPC error
+#   anything else           -> JSON-RPC error -32601 (method not found)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-server
+data:
+  nginx.conf: |
+    load_module modules/ngx_http_js_module.so;
+    events {}
+    http {
+        js_import mcp from /etc/nginx/mcp/server.js;
+        server {
+            listen 8080;
+            location /mcp {
+                default_type application/json;
+                js_content mcp.handle;
+            }
+            location /healthz {
+                return 200 ok;
+            }
+        }
+    }
+  server.js: |
+    function reply(r, id, result) {
+        r.return(200, JSON.stringify({ jsonrpc: '2.0', id: id, result: result }));
+    }
+
+    function fail(r, id, code, message) {
+        r.return(200, JSON.stringify({ jsonrpc: '2.0', id: id, error: { code: code, message: message } }));
+    }
+
+    async function handle(r) {
+        let msg;
+        try {
+            msg = JSON.parse(r.requestText);
+        } catch (e) {
+            return fail(r, null, -32700, 'Parse error');
+        }
+
+        const id = msg.id === undefined ? null : msg.id;
+        const params = msg.params || {};
+
+        if (msg.id === undefined) {
+            // notification
+            return r.return(202);
+        }
+
+        switch (msg.method) {
+        case 'initialize':
+            return reply(r, id, {
+                protocolVersion: params.protocolVersion || '2025-06-18',
+                capabilities: { tools: {} },
+                serverInfo: { name: 'weather-server', version: '1.0.0' },
+            });
+        case 'tools/list':
+            return reply(r, id, {
+                tools: [
+                    { name: 'get_forecast', inputSchema: { type: 'object' } },
+                    { name: 'get_alerts', inputSchema: { type: 'object' } },
+                ],
+            });
+        case 'tools/call':
+            switch (params.name) {
+            case 'get_forecast':
+                return reply(r, id, { content: [{ type: 'text', text: 'Sunny, 22C' }] });
+            case 'get_alerts':
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                return reply(r, id, { content: [{ type: 'text', text: 'No alerts' }] });
+            case 'bad_args':
+                return fail(r, id, -32602, 'Invalid params');
+            case 'crash':
+                return r.return(503, '{}');
+            case 'tool_error':
+                return reply(r, id, {
+                    content: [{ type: 'text', text: 'Weather service unavailable' }],
+                    isError: true,
+                });
+            case 'stream':
+                r.headersOut['Content-Type'] = 'text/event-stream';
+                return r.return(200, 'event: message\ndata: ' + JSON.stringify({
+                    jsonrpc: '2.0', id: id, error: { code: -32602, message: 'Invalid params' },
+                }) + '\n\n');
+            default:
+                return fail(r, id, -32602, 'Unknown tool');
+            }
+        default:
+            return fail(r, id, -32601, 'Method not found');
+        }
+    }
+
+    export default { handle };
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-server
+  template:
+    metadata:
+      labels:
+        app: mcp-server
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:alpine
+        ports:
+        - containerPort: 8080
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+        volumeMounts:
+        - name: config
+          mountPath: /etc/nginx/nginx.conf
+          subPath: nginx.conf
+        - name: config
+          mountPath: /etc/nginx/mcp/server.js
+          subPath: server.js
+      volumes:
+      - name: config
+        configMap:
+          name: mcp-server
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server
+spec:
+  ports:
+  - port: 80
+    targetPort: 8080
+    protocol: TCP
+    name: http
+  selector:
+    app: mcp-server
+---
+# A plain HTTP app, used to check that routes without MCP keys are unaffected.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hello
+  template:
+    metadata:
+      labels:
+        app: hello
+    spec:
+      containers:
+      - name: hello
+        image: nginxdemos/nginx-hello:plain-text
+        ports:
+        - containerPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello
+spec:
+  ports:
+  - port: 80
+    targetPort: 8080
+    protocol: TCP
+    name: http
+  selector:
+    app: hello

@@ -34,7 +34,7 @@ LOGCHECK_VERSION = v1.156.0
 # renovate: datasource=docker depName=kindest/node
 KIND_K8S_VERSION = v1.37.0
 # renovate: datasource=github-tags depName=norwoodj/helm-docs
-HELM_DOCS_VERSION = v1.15.1
+HELM_DOCS_VERSION = v1.16.1
 # helm unit-test download URL for helm 4
 HELM_UNITTEST_INSTALL = https://github.com/helm-unittest/helm-unittest.git --verify=false
 # renovate: datasource=github-tags depName=ahmetb/gen-crd-api-reference-docs
@@ -50,7 +50,7 @@ NODE_VERSION = 26
 # renovate: datasource=docker depName=quay.io/helmpack/chart-testing
 CHART_TESTING_VERSION = v3.15.0
 # renovate: datasource=github-tags depName=dadav/helm-schema
-HELM_SCHEMA_VERSION = 0.24.0
+HELM_SCHEMA_VERSION = 0.25.0
 # renovate: datasource=docker depName=rust
 RUST_VERSION = 1.100
 

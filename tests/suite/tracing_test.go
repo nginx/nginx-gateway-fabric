@@ -91,7 +91,10 @@ var _ = Describe("Tracing", FlakeAttempts(2), Ordered, Label("functional", "trac
 
 		Expect(resourceManager.Apply([]client.Object{ns})).To(Succeed())
 		Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
-		Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*timeoutConfig.CreateTimeout)
+		defer cancel()
+		Expect(resourceManager.WaitForAppsToBeReadyWithCtx(ctx, namespace)).To(Succeed())
 
 		nginxPodNames, err := resourceManager.GetReadyNginxPodNames(
 			namespace,
