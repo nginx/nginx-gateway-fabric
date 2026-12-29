@@ -297,6 +297,10 @@ pub fn merge_lists(
             failures,
         );
     }
+    // A list missing a failed member's tools must not be cached.
+    if !failures.is_empty() {
+        ttl = None;
+    }
     let next_cursor = cursors
         .iter()
         .any(Option::is_some)
@@ -708,7 +712,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["a__t", "b__u"]);
         assert_eq!(got["result"]["resultType"], "complete");
-        assert_eq!(got["result"]["ttlMs"], 100);
+        assert_eq!(got["result"]["ttlMs"], 0);
         assert_eq!(got["result"]["cacheScope"], "public");
         assert_eq!(Some(&got["result"]["_meta"]), meta(&s).as_ref());
 
@@ -724,14 +728,19 @@ mod tests {
         let s = settings();
         let id = raw(&1);
 
-        let page = |scope: &str| {
+        let page = |ttl: u32, scope: &str| {
             Outcome::Fetched(
-                format!(r#"{{"result":{{"tools":[],"ttlMs":5{scope}}}}}"#).into_bytes(),
+                format!(r#"{{"result":{{"tools":[],"ttlMs":{ttl}{scope}}}}}"#).into_bytes(),
             )
         };
-        let (resp, _) = merge_lists(&id, vec![page(r#","cacheScope":"public""#), page("")], &s);
+        let (resp, _) = merge_lists(
+            &id,
+            vec![page(5, r#","cacheScope":"public""#), page(3, "")],
+            &s,
+        );
         let got = json_of(&resp.body);
         assert_eq!(got["result"]["cacheScope"], "private");
+        assert_eq!(got["result"]["ttlMs"], 3);
         assert!(got["result"].get("nextCursor").is_none());
 
         let (resp, failures) = merge_lists(

@@ -1493,6 +1493,8 @@ func createMCPMemberLocations(
 				loc := http.Location{Path: createInternalMCPMemberPath(group, i, suffix), Type: http.InternalLocationType}
 				loc = updateLocationRewriteFilter(loc, member.Filters.RequestURLRewrite, rule)
 				loc = updateLocationProxySettings(loc, member, false, false, keepAliveCheck, disableBaseProxySetHeaders)
+				// The member locations proxy for the aggregator, so the location snippets apply to them as well.
+				loc.Includes = createIncludesFromLocationSnippetsFilters(r.Filters.SnippetsFilters)
 				loc.MCP = createMCPMemberConfig(m, mcpReadTimeout, clearAuthorization)
 				if suffix == mcpListSuffix {
 					// The aggregator parses list responses, so they must not be compressed.

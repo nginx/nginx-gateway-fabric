@@ -10878,32 +10878,41 @@ func TestExecuteServers_MCPSnippetsFilter(t *testing.T) {
 	g := NewWithT(t)
 
 	credentialSecret := types.NamespacedName{Namespace: "test", Name: "token"}
-	rendered, _ := renderServers(dataplane.Configuration{
-		HTTPServers: []dataplane.VirtualServer{{
-			Hostname: "mcp.example.com",
-			Port:     8080,
-			PathRules: []dataplane.PathRule{{
-				Path:     "/mcp",
-				PathType: dataplane.PathTypeExact,
-				MatchRules: []dataplane.MatchRule{{
-					MCP: &dataplane.MCPSettings{Members: []dataplane.MCPMember{{
-						CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
-						CredentialSecret: credentialSecret,
-					}}},
-					BackendGroup: dataplane.BackendGroup{
-						Source:   types.NamespacedName{Namespace: "test", Name: "mcp"},
-						Backends: []dataplane.Backend{{UpstreamName: "test_backend_80", Valid: true, Weight: 1}},
-					},
-					Filters: dataplane.HTTPFilters{
-						SnippetsFilters: []dataplane.SnippetsFilter{{
-							LocationSnippet: &dataplane.Snippet{Name: "location-snippet", Contents: "location snippet contents"},
-							ServerSnippet:   &dataplane.Snippet{Name: "server-snippet", Contents: "server snippet contents"},
-						}},
-					},
+	render := func(members []dataplane.MCPMember, backends []dataplane.Backend) string {
+		rendered, _ := renderServers(dataplane.Configuration{
+			HTTPServers: []dataplane.VirtualServer{{
+				Hostname: "mcp.example.com",
+				Port:     8080,
+				PathRules: []dataplane.PathRule{{
+					Path:     "/mcp",
+					PathType: dataplane.PathTypeExact,
+					MatchRules: []dataplane.MatchRule{{
+						MCP: &dataplane.MCPSettings{Members: members},
+						BackendGroup: dataplane.BackendGroup{
+							Source:   types.NamespacedName{Namespace: "test", Name: "mcp"},
+							Backends: backends,
+						},
+						Filters: dataplane.HTTPFilters{
+							SnippetsFilters: []dataplane.SnippetsFilter{{
+								LocationSnippet: &dataplane.Snippet{Name: "location-snippet", Contents: "location snippet contents"},
+								ServerSnippet:   &dataplane.Snippet{Name: "server-snippet", Contents: "server snippet contents"},
+							}},
+						},
+					}},
 				}},
 			}},
-		}},
-	})
+		})
+
+		return rendered
+	}
+	backend := func(name string) dataplane.Backend {
+		return dataplane.Backend{UpstreamName: name, Valid: true, Weight: 1}
+	}
+
+	rendered := render([]dataplane.MCPMember{{
+		CredentialFileID: dataplane.GenerateMCPCredentialFileID("test", "token"),
+		CredentialSecret: credentialSecret,
+	}}, []dataplane.Backend{backend("test_backend_80")})
 
 	loc := locationBlock(rendered, "= /mcp")
 	g.Expect(loc).To(ContainSubstring("include " + includesFolder + "/location-snippet.conf;"))
@@ -10915,6 +10924,24 @@ func TestExecuteServers_MCPSnippetsFilter(t *testing.T) {
 	g.Expect(server).To(ContainSubstring("listen 8080;"))
 	g.Expect(server).To(ContainSubstring("include " + includesFolder + "/server-snippet.conf;"))
 	g.Expect(loc).ToNot(ContainSubstring("server-snippet.conf"))
+
+	// With multiple members, the member locations that proxy for the aggregator get the location snippet too.
+	rendered = render(
+		[]dataplane.MCPMember{{Prefix: "a", Path: "/a"}, {Prefix: "b", Path: "/b"}},
+		[]dataplane.Backend{backend("a_80"), backend("b_80")},
+	)
+	backendGroup := dataplane.BackendGroup{Source: types.NamespacedName{Namespace: "test", Name: "mcp"}}
+	group := backendGroup.Name()
+	for _, path := range []string{
+		"= /mcp",
+		createInternalMCPMemberPath(group, 0, mcpListSuffix),
+		createInternalMCPMemberPath(group, 0, mcpCallSuffix),
+		createInternalMCPMemberPath(group, 1, mcpListSuffix),
+		createInternalMCPMemberPath(group, 1, mcpCallSuffix),
+	} {
+		g.Expect(locationBlock(rendered, path)).
+			To(ContainSubstring("include "+includesFolder+"/location-snippet.conf;"), path)
+	}
 }
 
 func TestRuleHasGRPC(t *testing.T) {
