@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"sync"
 
+	"github.com/go-logr/logr"
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
 	"google.golang.org/grpc/codes"
 	grpcStatus "google.golang.org/grpc/status"
@@ -15,19 +15,11 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/grpc/messenger"
 )
 
-// ackResult carries the outcome of a single NGINX Plus API action as routed by responseRouter.
-// At most one field is non-nil: applyErr when the agent rejected the action but the stream is
-// healthy (retryable), connErr when the stream itself is broken (fatal).
-type ackResult struct {
-	applyErr error
-	connErr  error
-}
-
 // responseRouter demultiplexes DataPlaneResponse messages from a single gRPC stream to the
 // individual goroutines that sent each request. It is safe for concurrent use.
 type responseRouter struct {
 	closeErr error
-	pending  map[string]chan ackResult
+	pending  map[string]chan error
 	cancelFn func()
 	mu       sync.Mutex
 	closed   bool
@@ -35,22 +27,22 @@ type responseRouter struct {
 
 func newResponseRouter(cancelFn func()) *responseRouter {
 	return &responseRouter{
-		pending:  make(map[string]chan ackResult),
+		pending:  make(map[string]chan error),
 		cancelFn: cancelFn,
 	}
 }
 
 // register allocates a 1-buffered reply channel for corrID and returns it.
-// If the router is already closed (stream broken), the channel is pre-loaded
-// with the fatal error so the caller never blocks.
-func (r *responseRouter) register(corrID string) <-chan ackResult {
-	ch := make(chan ackResult, 1)
+// If the router is already closed (stream broken), the channel is returned
+// without being added to the pending map; the caller will see ctx.Done()
+// and check streamErr().
+func (r *responseRouter) register(corrID string) <-chan error {
+	ch := make(chan error, 1)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.closed {
-		ch <- ackResult{connErr: r.closeErr}
 		return ch
 	}
 
@@ -77,10 +69,10 @@ func (r *responseRouter) unregister(corrID string) {
 	r.mu.Unlock()
 }
 
-// deliver routes result to the goroutine waiting on corrID and reports whether a
+// deliver routes err to the goroutine waiting on corrID and reports whether a
 // matching registration was found. Unknown corrIDs return false (stale ack from
 // a previous retry attempt).
-func (r *responseRouter) deliver(corrID string, result ackResult) bool {
+func (r *responseRouter) deliver(corrID string, err error) bool {
 	r.mu.Lock()
 	ch, ok := r.pending[corrID]
 	if ok {
@@ -89,14 +81,14 @@ func (r *responseRouter) deliver(corrID string, result ackResult) bool {
 	r.mu.Unlock()
 
 	if ok {
-		ch <- result // never blocks: channel is buffered with capacity 1
+		ch <- err // never blocks: channel is buffered with capacity 1
 	}
 	return ok
 }
 
-// cancelAll marks the router closed, cancels the pool context, and delivers
-// connErr to every goroutine still waiting for an ack. Any register call
-// after cancelAll returns a pre-loaded channel so callers never block.
+// cancelAll marks the router closed, records the stream error, clears the
+// pending map, and cancels the pool context. Workers will see ctx.Done()
+// and check streamErr().
 func (r *responseRouter) cancelAll(connErr error) {
 	r.mu.Lock()
 	if r.closed {
@@ -105,39 +97,40 @@ func (r *responseRouter) cancelAll(connErr error) {
 	}
 	r.closed = true
 	r.closeErr = connErr
-
-	pending := r.pending
-	r.pending = make(map[string]chan ackResult)
+	r.pending = make(map[string]chan error)
 	r.mu.Unlock()
 
-	// Write to channels before canceling the context so workers always
-	// see the specific stream error rather than a generic "context canceled".
-	for _, ch := range pending {
-		ch <- ackResult{connErr: connErr}
-	}
-
 	r.cancelFn()
+}
+
+// streamErrToStatus converts a stream error to a gRPC status error.
+// EOF is mapped to Aborted; everything else to Internal.
+func streamErrToStatus(err error) error {
+	if errors.Is(err, io.EOF) {
+		return grpcStatus.Error(codes.Aborted, err.Error())
+	}
+	return grpcStatus.Error(codes.Internal, err.Error())
+}
+
+// ackError extracts an error from a CommandResponse that does not have OK status.
+// Returns nil if the response status is OK.
+func ackError(res *pb.CommandResponse) error {
+	if res.GetStatus() == pb.CommandResponse_COMMAND_STATUS_OK {
+		return nil
+	}
+	return fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
 }
 
 // runDemux is the sole reader of msgr.Messages() and msgr.Errors() during the
 // parallel upstream-action phase. It routes each ack to the correct worker via
 // router and propagates stream errors to all waiting workers.
-func runDemux(ctx context.Context, msgr messenger.Messenger, router *responseRouter) {
+func runDemux(ctx context.Context, msgr messenger.Messenger, router *responseRouter, logger logr.Logger) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case err, ok := <-msgr.Errors():
-			if !ok {
-				err = io.EOF
-			}
-			var connErr error
-			if errors.Is(err, io.EOF) {
-				connErr = grpcStatus.Error(codes.Aborted, err.Error())
-			} else {
-				connErr = grpcStatus.Error(codes.Internal, err.Error())
-			}
-			router.cancelAll(connErr)
+		case err := <-msgr.Errors():
+			router.cancelAll(streamErrToStatus(err))
 			return
 		case msg, ok := <-msgr.Messages():
 			if !ok {
@@ -146,12 +139,8 @@ func runDemux(ctx context.Context, msgr messenger.Messenger, router *responseRou
 			}
 			corrID := msg.GetMessageMeta().GetCorrelationId()
 			res := msg.GetCommandResponse()
-			result := ackResult{}
-			if res.GetStatus() != pb.CommandResponse_COMMAND_STATUS_OK {
-				result.applyErr = fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
-			}
-			if !router.deliver(corrID, result) {
-				slog.DebugContext(ctx, "Dropped response with unregistered correlation ID",
+			if !router.deliver(corrID, ackError(res)) {
+				logger.V(1).Info("Dropped response with unregistered correlation ID",
 					"correlationId", corrID)
 			}
 		}

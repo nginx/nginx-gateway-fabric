@@ -4,15 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcStatus "google.golang.org/grpc/status"
@@ -20,7 +19,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/broadcast"
@@ -332,10 +330,7 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 				)
 			}
 
-			if errors.Is(err, io.EOF) {
-				return grpcStatus.Error(codes.Aborted, err.Error())
-			}
-			return grpcStatus.Error(codes.Internal, err.Error())
+			return streamErrToStatus(err)
 		case msg := <-msgr.Messages():
 			correlationID := msg.GetMessageMeta().GetCorrelationId()
 			if pendingCorrelationID != "" && correlationID != "" && correlationID != pendingCorrelationID {
@@ -354,7 +349,7 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 					// we don't care about these messages, so ignore them
 					continue
 				}
-				err := fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
+				err := ackError(res)
 				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 			} else {
 				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), nil)
@@ -500,7 +495,6 @@ func (cs *commandService) setInitialConfig(
 	)
 	if connErr != nil {
 		cs.logger.Error(connErr, "Error setting initial configuration", "uuid", grpcInfo.UUID)
-		cs.logAndSendErrorStatus(grpcInfo, deployment, conn, connErr)
 		return connErr
 	}
 	errs = append(errs, upstreamErrs...)
@@ -541,10 +535,7 @@ func (cs *commandService) waitForInitialConfigApply(
 		case <-ctx.Done():
 			return nil, grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
 		case err := <-msgr.Errors():
-			if errors.Is(err, io.EOF) {
-				return nil, grpcStatus.Error(codes.Aborted, err.Error())
-			}
-			return nil, grpcStatus.Error(codes.Internal, err.Error())
+			return nil, streamErrToStatus(err)
 		case msg := <-msgr.Messages():
 			correlationID := msg.GetMessageMeta().GetCorrelationId()
 			if correlationID != "" && correlationID != expectedCorrelationID {
@@ -558,7 +549,7 @@ func (cs *commandService) waitForInitialConfigApply(
 
 			res := msg.GetCommandResponse()
 			if res.GetStatus() != pb.CommandResponse_COMMAND_STATUS_OK {
-				applyErr := fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
+				applyErr := ackError(res)
 				cs.logger.Error(applyErr, "Received initial config response with error")
 				return applyErr, nil
 			}
@@ -586,9 +577,8 @@ func (cs *commandService) applyUpstreamActionsParallel(
 		return nil, nil
 	}
 
-	// poolCtx inherits from ctx, which is the per-connection gRPC stream context.
-	// Canceling it stops all workers and the demux without affecting anything outside
-	// this call; the stream context itself is owned by Subscribe.
+	// poolCtx owns the demux goroutine. Canceling it stops the demux without
+	// affecting the outer stream context owned by Subscribe.
 	poolCtx, cancelPool := context.WithCancel(ctx)
 	defer cancelPool()
 
@@ -598,72 +588,47 @@ func (cs *commandService) applyUpstreamActionsParallel(
 	demuxWg.Add(1)
 	go func() {
 		defer demuxWg.Done()
-		runDemux(poolCtx, msgr, router)
+		runDemux(poolCtx, msgr, router, cs.logger)
 	}()
-	// Always wait for the demux to exit so it does not outlive this call.
 	defer func() {
 		cancelPool()
 		demuxWg.Wait()
 	}()
 
-	// Pre-load a closed channel so workers pull actions without synchronization.
-	actionCh := make(chan *pb.NGINXPlusAction, len(actions))
-	for _, a := range actions {
-		actionCh <- a
-	}
-	close(actionCh)
-
-	workers := min(upstreamWorkerCount, len(actions))
+	// gCtx is canceled when any g.Go returns a non-nil error (fatal).
+	// Workers use gCtx; the demux uses poolCtx.
+	g, gCtx := errgroup.WithContext(poolCtx)
+	g.SetLimit(upstreamWorkerCount)
 
 	var (
-		mu        sync.Mutex
-		errList   []error
-		fatal     error
-		workerWg  sync.WaitGroup
-		completed atomic.Int64
+		mu      sync.Mutex
+		errList []error
 	)
-	total := len(actions)
 
-	workerWg.Add(workers)
-	for range workers {
-		go func() {
-			defer workerWg.Done()
-			for action := range actionCh {
-				ae, ce := cs.applyOneUpstreamAction(poolCtx, conn, msgr, router, action)
-				if ce != nil {
-					mu.Lock()
-					if fatal == nil {
-						fatal = ce
-					}
-					mu.Unlock()
-					cancelPool()
-					return
-				}
-				n := completed.Add(1)
-				cs.logger.V(1).Info("Applied upstream action",
-					"completed", n,
-					"total", total,
-					"podName", conn.PodName,
-				)
-				if ae != nil {
-					mu.Lock()
-					errList = append(errList, ae)
-					mu.Unlock()
-				}
+	for _, action := range actions {
+		g.Go(func() error {
+			ae, ce := cs.applyOneUpstreamAction(gCtx, conn, msgr, router, action)
+			if ce != nil {
+				cancelPool()
+				return ce
 			}
-		}()
+			if ae != nil {
+				mu.Lock()
+				errList = append(errList, ae)
+				mu.Unlock()
+			}
+			return nil
+		})
 	}
-	workerWg.Wait()
 
+	fatal := g.Wait()
 	return errList, fatal
 }
 
 // applyOneUpstreamAction sends a single NGINX Plus API action to the agent and waits for its ack
-// via the responseRouter. It preserves the existing retry semantics: a 30-second timeout with a
-// 500 ms poll interval, retrying when the agent returns an error (NGINX Plus may not be ready
-// immediately after a config reload).
+// via the responseRouter, retrying on apply errors until the timeout expires.
 //
-// Two errors are returned, mirroring waitForInitialConfigApply:
+// Two errors are returned:
 //   - applyErr:  the action failed after all retries (non-fatal for the stream)
 //   - connErr:   the gRPC stream broke (fatal)
 func (cs *commandService) applyOneUpstreamAction(
@@ -676,81 +641,73 @@ func (cs *commandService) applyOneUpstreamAction(
 	timeoutCtx, cancel := context.WithTimeout(ctx, cs.upstreamRetryTimeout)
 	defer cancel()
 
-	var overallApplyErr error
-	// connErrSeen is set when the poll function returns a fatal stream error so the
-	// outer guard can distinguish a stream break from a plain timeout, even when
-	// overallApplyErr is non-nil from earlier retries.
-	var connErrSeen bool
+	var lastApplyErr error
 
-	if err := wait.PollUntilContextCancel(
-		timeoutCtx,
-		cs.upstreamRetryInterval,
-		true, // poll immediately
-		func(ctx context.Context) (bool, error) {
-			plusReq := buildPlusAPIRequest(action, conn.InstanceID)
-			corrID := plusReq.GetMessageMeta().GetCorrelationId()
-
-			// Register before Send: the ack could arrive before the select below
-			// if the agent is very fast, so the channel must exist in the map first.
-			replyCh := router.register(corrID)
-
-			if err := msgr.Send(ctx, plusReq); err != nil {
-				router.unregister(corrID)
-				connErrSeen = true
-				// When the stream breaks, cancelAll stores the specific error and
-				// cancels the pool context. Workers blocked in Send see ctx.Err()
-				// which is a generic "context canceled". Prefer the router's stream
-				// error so the caller sees the real cause (e.g. EOF → Aborted).
-				if se := router.streamErr(); se != nil {
-					return false, se
-				}
-				return false, grpcStatus.Error(codes.Internal, err.Error())
-			}
-
-			select {
-			case <-ctx.Done():
-				router.unregister(corrID)
-				// cancelAll writes to replyCh before canceling the context, so drain
-				// it here to surface the specific stream error rather than a generic
-				// "context canceled".
-				select {
-				case result := <-replyCh:
-					if result.connErr != nil {
-						connErrSeen = true
-						return false, result.connErr
-					}
-				default:
-				}
-				return false, grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
-			case result := <-replyCh:
-				if result.connErr != nil {
-					connErrSeen = true
-					return false, result.connErr
-				}
-				if result.applyErr != nil {
-					cs.logger.V(1).Info("Upstream action apply error, retrying",
-						"error", result.applyErr,
-						"podName", conn.PodName,
-					)
-					overallApplyErr = errors.Join(overallApplyErr, result.applyErr)
-					// applyErr is accumulated in overallApplyErr; returning nil signals PollUntilContextCancel to retry
-					return false, nil //nolint:nilerr
-				}
-				return true, nil
-			}
-		},
-	); err != nil {
-		// A stream break must always be treated as fatal even when earlier retries
-		// accumulated a non-nil overallApplyErr (e.g. NGINX Plus was not ready).
-		// Without this guard the stream error would be swallowed and misclassified
-		// as a non-fatal apply failure.
-		if overallApplyErr != nil && !connErrSeen {
-			return overallApplyErr, nil
+	for {
+		ae, ce := cs.sendAndAwaitAck(timeoutCtx, conn, msgr, router, action)
+		if ce != nil {
+			return nil, ce
 		}
-		return nil, err
+		if ae == nil {
+			return nil, nil
+		}
+
+		cs.logger.V(1).Info("Upstream action apply error, retrying",
+			"error", ae,
+			"podName", conn.PodName,
+		)
+		lastApplyErr = errors.Join(lastApplyErr, ae)
+
+		retryTimer := time.NewTimer(cs.upstreamRetryInterval)
+		select {
+		case <-timeoutCtx.Done():
+			retryTimer.Stop()
+			return lastApplyErr, nil
+		case <-retryTimer.C:
+		}
+	}
+}
+
+// sendAndAwaitAck sends a single NGINX Plus API request and waits for the agent's ack.
+func (cs *commandService) sendAndAwaitAck(
+	ctx context.Context,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	router *responseRouter,
+	action *pb.NGINXPlusAction,
+) (applyErr, connErr error) {
+	plusReq := buildPlusAPIRequest(action, conn.InstanceID)
+	corrID := plusReq.GetMessageMeta().GetCorrelationId()
+
+	replyCh := router.register(corrID)
+
+	if err := msgr.Send(ctx, plusReq); err != nil {
+		router.unregister(corrID)
+		if se := router.streamErr(); se != nil {
+			return nil, se
+		}
+		return nil, grpcStatus.Error(codes.Internal, err.Error())
 	}
 
-	return nil, nil
+	select {
+	case <-ctx.Done():
+		router.unregister(corrID)
+		if se := router.streamErr(); se != nil {
+			return nil, se
+		}
+		// Distinguish a per-action retry timeout (DeadlineExceeded) from a
+		// real pool cancellation. A timeout is non-fatal: only this action
+		// failed, other workers should continue.
+		if ctx.Err() == context.DeadlineExceeded {
+			return grpcStatus.Error(codes.DeadlineExceeded, context.Cause(ctx).Error()), nil
+		}
+		return nil, grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
+	case err := <-replyCh:
+		if err != nil {
+			return err, nil
+		}
+		return nil, nil
+	}
 }
 
 // logAndSendErrorStatus logs an error, sets it on the Deployment object for that Pod, and then sends

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,8 +20,6 @@ import (
 	nginxTypes "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/types"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/status"
 )
-
-// --- helpers ---
 
 func makeHTTPUpstreamActions(n int) []*pb.NGINXPlusAction {
 	actions := make([]*pb.NGINXPlusAction, n)
@@ -104,7 +103,34 @@ func newEchoMessenger(
 	}
 }
 
-// --- responseRouter unit tests ---
+// runParallel is a test helper that runs applyUpstreamActionsParallel with the
+// given actions and a respond function that maps each request to an ack.
+func runParallel(
+	t *testing.T,
+	actions []*pb.NGINXPlusAction,
+	respond func(req *pb.ManagementPlaneRequest) *pb.DataPlaneResponse,
+) (applyErrs []error, sendCount int, connErr error) {
+	t.Helper()
+
+	n := len(actions)
+	sentReqs := make(chan *pb.ManagementPlaneRequest, n*2)
+	msgCh := make(chan *pb.DataPlaneResponse, n*2)
+	errCh := make(chan error)
+
+	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
+
+	go func() {
+		for req := range sentReqs {
+			msgCh <- respond(req)
+		}
+	}()
+
+	cs := newTestCS(t)
+	applyErrs, connErr = cs.applyUpstreamActionsParallel(t.Context(), newTestConn(), msgr, actions)
+	close(sentReqs)
+
+	return applyErrs, len(msgr.SendCalls()), connErr
+}
 
 func TestResponseRouter(t *testing.T) {
 	t.Parallel()
@@ -115,30 +141,24 @@ func TestResponseRouter(t *testing.T) {
 
 		router := newResponseRouter(func() {})
 		ch := router.register("corr-1")
-		router.deliver("corr-1", ackResult{applyErr: errors.New("nginx rejected")})
+		router.deliver("corr-1", errors.New("nginx rejected"))
 
-		result := <-ch
-		g.Expect(result.applyErr).To(MatchError("nginx rejected"))
-		g.Expect(result.connErr).ToNot(HaveOccurred())
+		err := <-ch
+		g.Expect(err).To(MatchError("nginx rejected"))
 	})
 
-	t.Run("cancelAll delivers the error to every waiting channel and calls cancelFn once", func(t *testing.T) {
+	t.Run("cancelAll calls cancelFn once and records the error", func(t *testing.T) {
 		t.Parallel()
 		g := NewWithT(t)
 
 		calls := 0
 		router := newResponseRouter(func() { calls++ })
 
-		ch1 := router.register("corr-1")
-		ch2 := router.register("corr-2")
-		ch3 := router.register("corr-3")
+		router.register("corr-1")
+		router.register("corr-2")
 		router.cancelAll(errors.New("stream broken"))
 
-		for _, ch := range []<-chan ackResult{ch1, ch2, ch3} {
-			result := <-ch
-			g.Expect(result.connErr).To(MatchError("stream broken"))
-			g.Expect(result.applyErr).ToNot(HaveOccurred())
-		}
+		g.Expect(router.streamErr()).To(MatchError("stream broken"))
 		g.Expect(calls).To(Equal(1))
 	})
 
@@ -149,109 +169,58 @@ func TestResponseRouter(t *testing.T) {
 		calls := 0
 		router := newResponseRouter(func() { calls++ })
 
-		ch := router.register("corr-1")
+		router.register("corr-1")
 		router.cancelAll(errors.New("first"))
 		router.cancelAll(errors.New("second"))
 
-		result := <-ch
-		g.Expect(result.connErr).To(MatchError("first"))
+		g.Expect(router.streamErr()).To(MatchError("first"))
 		g.Expect(calls).To(Equal(1))
 	})
 
-	t.Run("register after cancelAll returns a pre-loaded channel", func(t *testing.T) {
+	t.Run("unregister before deliver returns false", func(t *testing.T) {
 		t.Parallel()
 		g := NewWithT(t)
 
 		router := newResponseRouter(func() {})
-		router.cancelAll(errors.New("already dead"))
-
-		ch := router.register("corr-late")
-		result := <-ch
-		g.Expect(result.connErr).To(MatchError("already dead"))
-	})
-
-	t.Run("unregister before deliver prevents the result from arriving", func(t *testing.T) {
-		t.Parallel()
-
-		router := newResponseRouter(func() {})
 		router.register("corr-x")
 		router.unregister("corr-x")
-		router.deliver("corr-x", ackResult{applyErr: errors.New("should not arrive")})
-		// If deliver blocked or panicked the test would not reach this point.
+		g.Expect(router.deliver("corr-x", errors.New("should not arrive"))).To(BeFalse())
 	})
 
-	t.Run("deliver with an unknown corrID is a no-op", func(t *testing.T) {
+	t.Run("deliver with an unknown corrID returns false", func(t *testing.T) {
 		t.Parallel()
+		g := NewWithT(t)
 
 		router := newResponseRouter(func() {})
-		router.deliver("unknown", ackResult{applyErr: errors.New("dropped")})
-		// If deliver blocked or panicked the test would not reach this point.
+		g.Expect(router.deliver("unknown", errors.New("dropped"))).To(BeFalse())
 	})
 }
 
-// --- applyUpstreamActionsParallel integration tests ---
-
-func TestApplyUpstreamActionsParallel_AllSucceed(t *testing.T) {
+func TestApplyUpstreamActionsParallel_AllSucceedAndWorkerCap(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	const n = 20
+	// Use more actions than upstreamWorkerCount to verify the cap.
+	const n = upstreamWorkerCount + 5
 	actions := makeHTTPUpstreamActions(n)
 
 	sentReqs := make(chan *pb.ManagementPlaneRequest, n)
 	msgCh := make(chan *pb.DataPlaneResponse, n)
 	errCh := make(chan error)
 
-	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
 
-	// Simulator: for every upstream send, echo an OK ack with the matching corrID.
-	go func() {
-		for range n {
-			req := <-sentReqs
-			msgCh <- makeOKAck(req.GetMessageMeta().GetCorrelationId())
-		}
-	}()
-
-	cs := newTestCS(t)
-	applyErrs, connErr := cs.applyUpstreamActionsParallel(t.Context(), newTestConn(), msgr, actions)
-	close(sentReqs)
-
-	g.Expect(connErr).ToNot(HaveOccurred())
-	g.Expect(applyErrs).To(BeEmpty())
-}
-
-func TestApplyUpstreamActionsParallel_EmptyActionsIsNoop(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	msgr := &messengerfakes.MessengerMock{}
-	cs := newTestCS(t)
-
-	applyErrs, connErr := cs.applyUpstreamActionsParallel(t.Context(), newTestConn(), msgr, nil)
-
-	g.Expect(connErr).ToNot(HaveOccurred())
-	g.Expect(applyErrs).To(BeEmpty())
-	g.Expect(msgr.SendCalls()).To(BeEmpty())
-}
-
-func TestApplyUpstreamActionsParallel_SomeRetry(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	const n = 5
-	const failFirst = 2 // fail the first 2 upstream sends
-
-	actions := makeHTTPUpstreamActions(n)
-
-	// Use extra capacity: n actions + failFirst retries.
-	sentReqs := make(chan *pb.ManagementPlaneRequest, n+failFirst)
-	msgCh := make(chan *pb.DataPlaneResponse, n+failFirst)
-	errCh := make(chan error)
-
-	var sendCount atomic.Int32
+	// Track in-flight in SendFunc (called from worker goroutines concurrently).
 	msgr := &messengerfakes.MessengerMock{
 		SendFunc: func(_ context.Context, req *pb.ManagementPlaneRequest) error {
-			sendCount.Add(1)
+			cur := inFlight.Add(1)
+			for {
+				old := maxInFlight.Load()
+				if cur <= old || maxInFlight.CompareAndSwap(old, cur) {
+					break
+				}
+			}
 			sentReqs <- req
 			return nil
 		},
@@ -259,16 +228,24 @@ func TestApplyUpstreamActionsParallel_SomeRetry(t *testing.T) {
 		ErrorsFunc:   func() <-chan error { return errCh },
 	}
 
-	// Simulator: fail the first failFirst sends, succeed the rest.
-	var ackedCount atomic.Int32
+	// Hold acks until upstreamWorkerCount sends have arrived to prove
+	// the pool reaches the cap.
 	go func() {
-		for req := range sentReqs {
-			corrID := req.GetMessageMeta().GetCorrelationId()
-			if ackedCount.Add(1) <= int32(failFirst) {
-				msgCh <- makeErrAck(corrID, "nginx not ready yet")
-			} else {
-				msgCh <- makeOKAck(corrID)
+		batch := make([]*pb.ManagementPlaneRequest, 0, upstreamWorkerCount)
+		for range n {
+			req := <-sentReqs
+			batch = append(batch, req)
+			if len(batch) == upstreamWorkerCount {
+				for _, r := range batch {
+					inFlight.Add(-1)
+					msgCh <- makeOKAck(r.GetMessageMeta().GetCorrelationId())
+				}
+				batch = batch[:0]
 			}
+		}
+		for _, r := range batch {
+			inFlight.Add(-1)
+			msgCh <- makeOKAck(r.GetMessageMeta().GetCorrelationId())
 		}
 	}()
 
@@ -278,15 +255,87 @@ func TestApplyUpstreamActionsParallel_SomeRetry(t *testing.T) {
 
 	g.Expect(connErr).ToNot(HaveOccurred())
 	g.Expect(applyErrs).To(BeEmpty())
-	// n actions plus failFirst retries.
-	g.Expect(int(sendCount.Load())).To(Equal(n + failFirst))
+	g.Expect(msgr.SendCalls()).To(HaveLen(n))
+	g.Expect(int(maxInFlight.Load())).To(BeNumerically("<=", upstreamWorkerCount))
+	g.Expect(int(maxInFlight.Load())).To(BeNumerically(">=", upstreamWorkerCount),
+		"pool should reach the worker count cap")
+}
+
+func TestApplyUpstreamActionsParallel_EmptyActionsAndSomeRetry(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty actions is noop", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		msgr := &messengerfakes.MessengerMock{}
+		cs := newTestCS(t)
+
+		applyErrs, connErr := cs.applyUpstreamActionsParallel(t.Context(), newTestConn(), msgr, nil)
+		g.Expect(connErr).ToNot(HaveOccurred())
+		g.Expect(applyErrs).To(BeEmpty())
+		g.Expect(msgr.SendCalls()).To(BeEmpty())
+	})
+
+	t.Run("retries succeed after transient errors", func(t *testing.T) {
+		t.Parallel()
+		g := NewWithT(t)
+
+		const n = 5
+		const failFirst = 2
+
+		var acked atomic.Int32
+		applyErrs, sendCount, connErr := runParallel(t, makeHTTPUpstreamActions(n),
+			func(req *pb.ManagementPlaneRequest) *pb.DataPlaneResponse {
+				corrID := req.GetMessageMeta().GetCorrelationId()
+				if acked.Add(1) <= int32(failFirst) {
+					return makeErrAck(corrID, "nginx not ready yet")
+				}
+				return makeOKAck(corrID)
+			},
+		)
+
+		g.Expect(connErr).ToNot(HaveOccurred())
+		g.Expect(applyErrs).To(BeEmpty())
+		g.Expect(sendCount).To(Equal(n + failFirst))
+	})
+}
+
+func TestApplyUpstreamActionsParallel_AllAcksFail(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	actions := makeHTTPUpstreamActions(3)
+
+	cs := newTestCS(t)
+	cs.upstreamRetryTimeout = 100 * time.Millisecond
+	cs.upstreamRetryInterval = 10 * time.Millisecond
+
+	sentReqs := make(chan *pb.ManagementPlaneRequest, 100)
+	msgCh := make(chan *pb.DataPlaneResponse, 100)
+	errCh := make(chan error)
+	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
+
+	go func() {
+		for req := range sentReqs {
+			msgCh <- makeErrAck(req.GetMessageMeta().GetCorrelationId(), "permanent failure")
+		}
+	}()
+
+	applyErrs, connErr := cs.applyUpstreamActionsParallel(t.Context(), newTestConn(), msgr, actions)
+	close(sentReqs)
+
+	g.Expect(connErr).ToNot(HaveOccurred())
+	g.Expect(applyErrs).To(HaveLen(3))
+	for _, ae := range applyErrs {
+		g.Expect(ae.Error()).To(ContainSubstring("permanent failure"))
+	}
 }
 
 func TestApplyUpstreamActionsParallel_NoCorrIDCrossContamination(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	// Use exactly upstreamWorkerCount actions so all workers are busy simultaneously.
 	const n = upstreamWorkerCount
 	actions := makeHTTPUpstreamActions(n)
 
@@ -296,10 +345,7 @@ func TestApplyUpstreamActionsParallel_NoCorrIDCrossContamination(t *testing.T) {
 
 	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
 
-	// Simulator: collect all n requests, then deliver acks in reverse order.
-	// If the demux routes by corrID correctly every worker gets its own ack.
-	// If there is cross-contamination some workers will time out waiting for a
-	// corrID that never arrives for them.
+	// Collect all n requests, then deliver acks in reverse order.
 	go func() {
 		reqs := make([]*pb.ManagementPlaneRequest, 0, n)
 		for range n {
@@ -331,10 +377,8 @@ func TestApplyUpstreamActionsParallel_StreamErrorUnblocksAllWorkers(t *testing.T
 
 	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
 
-	// Simulator: let one worker send its request, then inject a stream error.
-	// All other workers must also unblock — none may deadlock.
 	go func() {
-		<-sentReqs // consume one send to ensure at least one worker is waiting
+		<-sentReqs
 		errCh <- errors.New("stream broken")
 	}()
 
@@ -347,55 +391,10 @@ func TestApplyUpstreamActionsParallel_StreamErrorUnblocksAllWorkers(t *testing.T
 	g.Expect(applyErrs).To(BeEmpty())
 }
 
-func TestApplyUpstreamActionsParallel_WorkersRespectWorkerCountCap(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	// Use more actions than upstreamWorkerCount to verify the cap.
-	const n = upstreamWorkerCount + 5
-	actions := makeHTTPUpstreamActions(n)
-
-	sentReqs := make(chan *pb.ManagementPlaneRequest, n)
-	msgCh := make(chan *pb.DataPlaneResponse, n)
-	errCh := make(chan error)
-
-	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
-
-	var maxInFlight atomic.Int32
-	var inFlight atomic.Int32
-
-	go func() {
-		for range n {
-			req := <-sentReqs
-			cur := inFlight.Add(1)
-			for {
-				old := maxInFlight.Load()
-				if cur <= old || maxInFlight.CompareAndSwap(old, cur) {
-					break
-				}
-			}
-			inFlight.Add(-1)
-			msgCh <- makeOKAck(req.GetMessageMeta().GetCorrelationId())
-		}
-	}()
-
-	cs := newTestCS(t)
-	applyErrs, connErr := cs.applyUpstreamActionsParallel(t.Context(), newTestConn(), msgr, actions)
-	close(sentReqs)
-
-	g.Expect(connErr).ToNot(HaveOccurred())
-	g.Expect(applyErrs).To(BeEmpty())
-	g.Expect(msgr.SendCalls()).To(HaveLen(n))
-	g.Expect(int(maxInFlight.Load())).To(BeNumerically("<=", upstreamWorkerCount))
-}
-
 func TestApplyUpstreamActionsParallel_StreamErrorAfterRetryIsFatal(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
-	// Single action: first attempt returns an applyErr (NGINX Plus not ready),
-	// then a stream error arrives on the retry. The result must be classified as
-	// fatal (connErr), not swallowed as a non-fatal apply error.
 	actions := makeHTTPUpstreamActions(1)
 
 	sentReqs := make(chan *pb.ManagementPlaneRequest, 4)
@@ -404,14 +403,22 @@ func TestApplyUpstreamActionsParallel_StreamErrorAfterRetryIsFatal(t *testing.T)
 
 	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
 
+	var mu sync.Mutex
+	firstSeen := false
 	go func() {
-		// First send: respond with an applyErr to trigger a retry.
-		req := <-sentReqs
-		msgCh <- makeErrAck(req.GetMessageMeta().GetCorrelationId(), "nginx not ready yet")
+		for req := range sentReqs {
+			mu.Lock()
+			seen := firstSeen
+			firstSeen = true
+			mu.Unlock()
 
-		// Second send (retry): inject a stream error instead of an ack.
-		<-sentReqs
-		errCh <- errors.New("stream broken after retry")
+			if !seen {
+				msgCh <- makeErrAck(req.GetMessageMeta().GetCorrelationId(), "nginx not ready yet")
+			} else {
+				errCh <- errors.New("stream broken after retry")
+				return
+			}
+		}
 	}()
 
 	cs := newTestCS(t)
@@ -421,4 +428,75 @@ func TestApplyUpstreamActionsParallel_StreamErrorAfterRetryIsFatal(t *testing.T)
 	g.Expect(connErr).To(HaveOccurred())
 	g.Expect(connErr.Error()).To(ContainSubstring("stream broken after retry"))
 	g.Expect(applyErrs).To(BeEmpty())
+}
+
+func TestApplyUpstreamActionsParallel_TimeoutIsNonFatal(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	// Two actions: action-0 always fails (ack never arrives), action-1 succeeds immediately.
+	// With a very short timeout, action-0 should time out as a non-fatal applyErr
+	// while action-1 completes normally.
+	actions := makeHTTPUpstreamActions(2)
+
+	sentReqs := make(chan *pb.ManagementPlaneRequest, 10)
+	msgCh := make(chan *pb.DataPlaneResponse, 10)
+	errCh := make(chan error)
+
+	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
+
+	// Track which action each corrID belongs to by send order.
+	// errgroup with SetLimit processes actions in order, so the first send is action-0.
+	var sendCount atomic.Int32
+	go func() {
+		for req := range sentReqs {
+			corrID := req.GetMessageMeta().GetCorrelationId()
+			n := sendCount.Add(1)
+			if n == 1 {
+				// First send is action-0 — never ack it, let it time out.
+				continue
+			}
+			msgCh <- makeOKAck(corrID)
+		}
+	}()
+
+	cs := newTestCS(t)
+	cs.upstreamRetryTimeout = 200 * time.Millisecond
+	cs.upstreamRetryInterval = 50 * time.Millisecond
+
+	applyErrs, connErr := cs.applyUpstreamActionsParallel(t.Context(), newTestConn(), msgr, actions)
+	close(sentReqs)
+
+	// Timeout must NOT be treated as fatal — other workers should complete.
+	g.Expect(connErr).ToNot(HaveOccurred())
+	g.Expect(applyErrs).To(HaveLen(1))
+	g.Expect(applyErrs[0].Error()).To(ContainSubstring("DeadlineExceeded"))
+}
+
+func TestApplyUpstreamActionsParallel_ParentContextCanceled(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	actions := makeHTTPUpstreamActions(5)
+
+	sentReqs := make(chan *pb.ManagementPlaneRequest, 10)
+	msgCh := make(chan *pb.DataPlaneResponse, 10)
+	errCh := make(chan error)
+
+	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	// Let one send through, then cancel the parent context.
+	go func() {
+		<-sentReqs
+		cancel()
+	}()
+
+	cs := newTestCS(t)
+	_, connErr := cs.applyUpstreamActionsParallel(ctx, newTestConn(), msgr, actions)
+	close(sentReqs)
+
+	g.Expect(connErr).To(HaveOccurred())
+	g.Expect(connErr.Error()).To(ContainSubstring("Canceled"))
 }

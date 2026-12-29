@@ -181,25 +181,28 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 		actions = append(actions, action)
 	}
 
-	changedActions := changedUpstreamActions(deployment.GetNGINXPlusActions(), actions)
-	if len(changedActions) == 0 {
-		// Prune the cache even when no server lists changed: a Service may have
-		// been deleted, leaving its action in the cache but absent from desired.
-		// Without this, setInitialConfig would replay the ghost entry on every
-		// reconnect, hitting a 30-second timeout for an upstream NGINX no longer
-		// has, and surfacing a spurious error in Gateway status.
-		deployment.SetNGINXPlusActions(actions)
-		return
+	prevActions := deployment.GetNGINXPlusActions()
+	changedActions := changedUpstreamActions(prevActions, actions)
+
+	// Pointer set: changedUpstreamActions returns pointers from the desired
+	// slice, so pointer identity against actions is safe and avoids the
+	// name-collision issue between HTTP and stream upstreams.
+	changedSet := make(map[*pb.NGINXPlusAction]struct{}, len(changedActions))
+	for _, a := range changedActions {
+		changedSet[a] = struct{}{}
 	}
 
-	changedNames := make(map[string]bool, len(changedActions))
-	for _, a := range changedActions {
-		changedNames[upstreamNameFromAction(a)] = true
+	// Index previous cache so failed upstreams keep their last-known-good entry.
+	// Uses type-qualified keys to avoid collision between HTTP and stream upstreams
+	// that share the same name.
+	prevByKey := make(map[string]*pb.NGINXPlusAction, len(prevActions))
+	for _, a := range prevActions {
+		prevByKey[upstreamKeyFromAction(a)] = a
 	}
 
 	cache := make([]*pb.NGINXPlusAction, 0, len(actions))
 	for _, action := range actions {
-		if !changedNames[upstreamNameFromAction(action)] {
+		if _, changed := changedSet[action]; !changed {
 			cache = append(cache, action)
 			continue
 		}
@@ -214,12 +217,18 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 			errs = append(errs, fmt.Errorf(
 				"couldn't update upstream via the API: %w", err,
 			))
+			// Keep the previous cached entry so reconnecting pods get
+			// last-known-good servers rather than nothing.
+			if prev, ok := prevByKey[upstreamKeyFromAction(action)]; ok {
+				cache = append(cache, prev)
+			}
 		} else {
 			cache = append(cache, action)
 		}
 		applied = applied || requestApplied
 	}
 
+	// Prune deleted upstreams: actions not in desired are absent from cache.
 	deployment.SetNGINXPlusActions(cache)
 
 	if len(errs) != 0 {

@@ -40,6 +40,19 @@ func upstreamNameFromAction(action *pb.NGINXPlusAction) string {
 	}
 }
 
+// upstreamKeyFromAction returns a type-qualified key for an NGINXPlusAction,
+// distinguishing HTTP and stream upstreams that may share the same name.
+func upstreamKeyFromAction(action *pb.NGINXPlusAction) string {
+	switch a := action.Action.(type) {
+	case *pb.NGINXPlusAction_UpdateHttpUpstreamServers:
+		return "http:" + a.UpdateHttpUpstreamServers.GetHttpUpstreamName()
+	case *pb.NGINXPlusAction_UpdateStreamServers:
+		return "stream:" + a.UpdateStreamServers.GetUpstreamStreamName()
+	default:
+		return ""
+	}
+}
+
 // indexActionsByName splits a list of NGINXPlusActions into two maps, keyed by upstream name:
 // one for HTTP upstream actions and one for stream upstream actions.
 func indexActionsByName(

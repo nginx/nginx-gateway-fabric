@@ -508,159 +508,111 @@ func TestUpdateUpstreamServers_NoListenersCachesActions(t *testing.T) {
 	g.Expect(deployment.GetNGINXPlusActions()).NotTo(BeEmpty())
 }
 
-func TestUpdateUpstreamServers_NoChange(t *testing.T) {
+func TestUpdateUpstreamServers_DiffAndCache(t *testing.T) {
 	t.Parallel()
-	g := NewWithT(t)
 
-	fakeBroadcaster := newFakeBroadcaster()
-
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
-	updater.retryTimeout = 0
-
-	deployment := &Deployment{
-		broadcaster: fakeBroadcaster,
-		podStatuses: make(map[string]error),
-	}
-
-	conf := dataplane.Configuration{
-		Upstreams: []dataplane.Upstream{
-			{
-				Name: "test-upstream",
-				Endpoints: []resolver.Endpoint{
-					{
-						Address: "1.2.3.4",
-						Port:    8080,
-					},
-				},
-			},
-			{
-				Name: "resolve-upstream",
-				Endpoints: []resolver.Endpoint{
-					{
-						Address: "external.example.com",
-						Port:    80,
-						Resolve: true,
-					},
-				},
-			},
-		},
-		StreamUpstreams: []dataplane.Upstream{
-			{
-				Name: "test-stream-upstream",
-				Endpoints: []resolver.Endpoint{
-					{
-						Address: "5.6.7.8",
-					},
-				},
-			},
-			{
-				Name: "resolve-stream-upstream",
-				Endpoints: []resolver.Endpoint{
-					{
-						Address: "external.example.com",
-						Resolve: true,
-					},
-				},
-			},
-		},
-	}
-
-	initialActions := []*pb.NGINXPlusAction{
+	tests := []struct {
+		name           string
+		expSentNames   []string
+		expCachedNames []string
+		seedConf       dataplane.Configuration
+		newConf        dataplane.Configuration
+	}{
 		{
-			Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
-				UpdateHttpUpstreamServers: &pb.UpdateHTTPUpstreamServers{
-					HttpUpstreamName: "test-upstream",
-					Servers: []*structpb.Struct{
-						{
-							Fields: map[string]*structpb.Value{
-								"server":       structpb.NewStringValue("1.2.3.4:8080"),
-								"max_fails":    structpb.NewNumberValue(float64(1)),
-								"fail_timeout": structpb.NewStringValue("10s"),
-							},
-						},
-					},
+			name: "no change sends nothing",
+			seedConf: dataplane.Configuration{
+				Upstreams: []dataplane.Upstream{
+					{Name: "up-a", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
+				},
+				StreamUpstreams: []dataplane.Upstream{
+					{Name: "stream-a", Endpoints: []resolver.Endpoint{{Address: "2.0.0.1", Port: 90}}},
 				},
 			},
+			newConf: dataplane.Configuration{
+				Upstreams: []dataplane.Upstream{
+					{Name: "up-a", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
+				},
+				StreamUpstreams: []dataplane.Upstream{
+					{Name: "stream-a", Endpoints: []resolver.Endpoint{{Address: "2.0.0.1", Port: 90}}},
+				},
+			},
+			expSentNames:   nil,
+			expCachedNames: []string{"up-a", "stream-a"},
 		},
 		{
-			Action: &pb.NGINXPlusAction_UpdateStreamServers{
-				UpdateStreamServers: &pb.UpdateStreamServers{
-					UpstreamStreamName: "test-stream-upstream",
-					Servers: []*structpb.Struct{
-						{
-							Fields: map[string]*structpb.Value{
-								"server": structpb.NewStringValue("5.6.7.8"),
-							},
-						},
-					},
+			name: "deleted upstream is pruned from cache",
+			seedConf: dataplane.Configuration{
+				Upstreams: []dataplane.Upstream{
+					{Name: "up-keep", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
+					{Name: "up-deleted", Endpoints: []resolver.Endpoint{{Address: "2.0.0.1", Port: 80}}},
 				},
 			},
+			newConf: dataplane.Configuration{
+				Upstreams: []dataplane.Upstream{
+					{Name: "up-keep", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
+				},
+			},
+			expSentNames:   nil,
+			expCachedNames: []string{"up-keep"},
 		},
-	}
-	deployment.SetNGINXPlusActions(initialActions)
-
-	// Call UpdateUpstreamServers with the same configuration and external name only
-	// Upstream servers pointing to external endpoints with resolve should not update via API
-	updater.UpdateUpstreamServers(deployment, conf)
-
-	// Verify that no new actions were sent
-	g.Expect(fakeBroadcaster.SendCalls()).To(BeEmpty())
-}
-
-func TestUpdateUpstreamServers_DeletedUpstreamPrunesCache(t *testing.T) {
-	t.Parallel()
-	g := NewWithT(t)
-
-	fakeBroadcaster := newFakeBroadcaster()
-
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
-	updater.retryTimeout = 0
-
-	deployment := &Deployment{
-		broadcaster: fakeBroadcaster,
-		podStatuses: make(map[string]error),
-	}
-
-	// First call: populate the cache via a real UpdateUpstreamServers call so the
-	// stored structs are exactly what buildHTTPUpstreamServers produces, without
-	// hand-crafting the internal field format.
-	initialConf := dataplane.Configuration{
-		Upstreams: []dataplane.Upstream{
-			{
-				Name:      "upstream-keep",
-				Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}},
+		{
+			name: "only changed upstream is sent",
+			seedConf: dataplane.Configuration{
+				Upstreams: []dataplane.Upstream{
+					{Name: "up-a", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
+					{Name: "up-b", Endpoints: []resolver.Endpoint{{Address: "2.0.0.1", Port: 80}}},
+				},
+				StreamUpstreams: []dataplane.Upstream{
+					{Name: "stream-a", Endpoints: []resolver.Endpoint{{Address: "3.0.0.1", Port: 90}}},
+				},
 			},
-			{
-				Name:      "upstream-deleted",
-				Endpoints: []resolver.Endpoint{{Address: "2.0.0.1", Port: 80}},
+			newConf: dataplane.Configuration{
+				Upstreams: []dataplane.Upstream{
+					{Name: "up-a", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
+					{Name: "up-b", Endpoints: []resolver.Endpoint{{Address: "2.0.0.9", Port: 80}}},
+				},
+				StreamUpstreams: []dataplane.Upstream{
+					{Name: "stream-a", Endpoints: []resolver.Endpoint{{Address: "3.0.0.1", Port: 90}}},
+				},
 			},
-		},
-	}
-	updater.UpdateUpstreamServers(deployment, initialConf)
-	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
-
-	// Swap to a fresh broadcaster so the send count starts from zero for the deletion call.
-	freshBroadcaster := newFakeBroadcaster()
-	deployment.broadcaster = freshBroadcaster
-
-	// Second call: upstream-deleted is gone; upstream-keep is unchanged.
-	conf := dataplane.Configuration{
-		Upstreams: []dataplane.Upstream{
-			{
-				Name:      "upstream-keep",
-				Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}},
-			},
+			expSentNames:   []string{"up-b"},
+			expCachedNames: []string{"up-a", "up-b", "stream-a"},
 		},
 	}
 
-	updater.UpdateUpstreamServers(deployment, conf)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
 
-	// No API calls: the surviving upstream didn't change.
-	g.Expect(freshBroadcaster.SendCalls()).To(BeEmpty())
+			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+			updater.retryTimeout = 0
 
-	cached := deployment.GetNGINXPlusActions()
-	g.Expect(cached).To(HaveLen(1))
-	g.Expect(cached[0].GetUpdateHttpUpstreamServers().GetHttpUpstreamName()).To(Equal("upstream-keep"))
+			deployment := &Deployment{
+				broadcaster: newFakeBroadcaster(),
+				podStatuses: make(map[string]error),
+			}
+
+			updater.UpdateUpstreamServers(deployment, tt.seedConf)
+
+			fakeBroadcaster := newFakeBroadcaster()
+			deployment.broadcaster = fakeBroadcaster
+
+			updater.UpdateUpstreamServers(deployment, tt.newConf)
+
+			var sentNames []string
+			for _, call := range fakeBroadcaster.SendCalls() {
+				sentNames = append(sentNames, upstreamNameFromAction(call.NginxAgentMessage.NGINXPlusAction))
+			}
+			g.Expect(sentNames).To(Equal(tt.expSentNames))
+
+			var cachedNames []string
+			for _, a := range deployment.GetNGINXPlusActions() {
+				cachedNames = append(cachedNames, upstreamNameFromAction(a))
+			}
+			g.Expect(cachedNames).To(ConsistOf(tt.expCachedNames))
+		})
+	}
 }
 
 func TestUpdateUpstreamServers_PartialFailureCachesSucceeded(t *testing.T) {
@@ -713,15 +665,20 @@ func TestUpdateUpstreamServers_PartialFailureCachesSucceeded(t *testing.T) {
 	}
 	updater.UpdateUpstreamServers(deployment, conf)
 
-	// upstream-a and upstream-c should be cached; upstream-b should NOT.
+	// All three should be cached: upstream-a and upstream-c with new IPs,
+	// upstream-b with its previous (last-known-good) entry.
 	cached := deployment.GetNGINXPlusActions()
-	cachedNames := make(map[string]bool, len(cached))
+	g.Expect(cached).To(HaveLen(3))
+
+	cachedServers := make(map[string]string, len(cached))
 	for _, a := range cached {
-		cachedNames[upstreamNameFromAction(a)] = true
+		name := upstreamNameFromAction(a)
+		srv := a.GetUpdateHttpUpstreamServers().GetServers()[0].Fields["server"].GetStringValue()
+		cachedServers[name] = srv
 	}
-	g.Expect(cachedNames).To(HaveKey("upstream-a"))
-	g.Expect(cachedNames).To(HaveKey("upstream-c"))
-	g.Expect(cachedNames).NotTo(HaveKey("upstream-b"))
+	g.Expect(cachedServers["upstream-a"]).To(Equal("1.0.0.9:80"))
+	g.Expect(cachedServers["upstream-c"]).To(Equal("3.0.0.9:80"))
+	g.Expect(cachedServers["upstream-b"]).To(Equal("2.0.0.1:80")) // previous cached entry
 	g.Expect(deployment.GetLatestUpstreamError()).To(HaveOccurred())
 
 	// Retry: clear the error. Only upstream-b should be re-sent.
@@ -739,7 +696,7 @@ func TestUpdateUpstreamServers_PartialFailureCachesSucceeded(t *testing.T) {
 	g.Expect(deployment.GetLatestUpstreamError()).ToNot(HaveOccurred())
 }
 
-func TestUpdateUpstreamServers_PartialChange(t *testing.T) {
+func TestUpdateUpstreamServers_SameNameHTTPAndStreamKeepCorrectPrevOnFailure(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
 
@@ -751,53 +708,56 @@ func TestUpdateUpstreamServers_PartialChange(t *testing.T) {
 		podStatuses: make(map[string]error),
 	}
 
-	// Seed the cache via a real call so stored structs stay in sync with
-	// buildHTTPUpstreamServers / buildStreamUpstreamServers.
+	// Seed cache: HTTP upstream "shared" and stream upstream "shared" (same name, different types).
 	seedConf := dataplane.Configuration{
 		Upstreams: []dataplane.Upstream{
-			{Name: "upstream-a", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
-			{Name: "upstream-b", Endpoints: []resolver.Endpoint{{Address: "2.0.0.1", Port: 80}}},
+			{Name: "shared", Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}}},
 		},
 		StreamUpstreams: []dataplane.Upstream{
-			{Name: "stream-a", Endpoints: []resolver.Endpoint{{Address: "3.0.0.1", Port: 90}}},
+			{Name: "shared", Endpoints: []resolver.Endpoint{{Address: "2.0.0.1", Port: 90}}},
 		},
 	}
 	updater.UpdateUpstreamServers(deployment, seedConf)
-	g.Expect(deployment.GetNGINXPlusActions()).To(HaveLen(3))
+	g.Expect(deployment.GetNGINXPlusActions()).To(HaveLen(2))
 
-	// Swap broadcaster so send count starts from zero.
-	fakeBroadcaster := newFakeBroadcaster()
-	deployment.broadcaster = fakeBroadcaster
-
-	// Only upstream-b's IP changes; upstream-a and stream-a are unchanged.
-	conf := dataplane.Configuration{
-		Upstreams: []dataplane.Upstream{
-			{
-				Name:      "upstream-a",
-				Endpoints: []resolver.Endpoint{{Address: "1.0.0.1", Port: 80}},
-			},
-			{
-				Name:      "upstream-b",
-				Endpoints: []resolver.Endpoint{{Address: "2.0.0.9", Port: 80}}, // changed IP
-			},
-		},
-		StreamUpstreams: []dataplane.Upstream{
-			{
-				Name:      "stream-a",
-				Endpoints: []resolver.Endpoint{{Address: "3.0.0.1", Port: 90}},
-			},
+	// Change both endpoints. Make the HTTP upstream fail.
+	failBroadcaster := &broadcastfakes.BroadcasterMock{
+		SendFunc: func(msg broadcast.NginxAgentMessage) bool {
+			if msg.NGINXPlusAction.GetUpdateHttpUpstreamServers() != nil {
+				deployment.SetPodErrorStatus("pod1", errors.New("http send failed"))
+			} else {
+				deployment.SetPodErrorStatus("pod1", nil)
+			}
+			return true
 		},
 	}
+	deployment.broadcaster = failBroadcaster
 
+	conf := dataplane.Configuration{
+		Upstreams: []dataplane.Upstream{
+			{Name: "shared", Endpoints: []resolver.Endpoint{{Address: "1.0.0.9", Port: 80}}},
+		},
+		StreamUpstreams: []dataplane.Upstream{
+			{Name: "shared", Endpoints: []resolver.Endpoint{{Address: "2.0.0.9", Port: 90}}},
+		},
+	}
 	updater.UpdateUpstreamServers(deployment, conf)
 
-	// Only upstream-b should have been sent.
-	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
-	sentAction := fakeBroadcaster.SendCalls()[0].NginxAgentMessage.NGINXPlusAction
-	httpUpstream := sentAction.GetUpdateHttpUpstreamServers()
-	g.Expect(httpUpstream).NotTo(BeNil())
-	g.Expect(httpUpstream.HttpUpstreamName).To(Equal("upstream-b"))
-	g.Expect(httpUpstream.Servers[0].Fields["server"].GetStringValue()).To(Equal("2.0.0.9:80"))
+	cached := deployment.GetNGINXPlusActions()
+	g.Expect(cached).To(HaveLen(2))
+
+	// The failed HTTP upstream should keep its previous HTTP entry (1.0.0.1),
+	// NOT the stream entry. The stream upstream should have the new value (2.0.0.9).
+	for _, a := range cached {
+		if http := a.GetUpdateHttpUpstreamServers(); http != nil {
+			g.Expect(http.HttpUpstreamName).To(Equal("shared"))
+			g.Expect(http.Servers[0].Fields["server"].GetStringValue()).To(Equal("1.0.0.1:80"))
+		}
+		if stream := a.GetUpdateStreamServers(); stream != nil {
+			g.Expect(stream.UpstreamStreamName).To(Equal("shared"))
+			g.Expect(stream.Servers[0].Fields["server"].GetStringValue()).To(Equal("2.0.0.9:90"))
+		}
+	}
 }
 
 func TestGetPortAndIPFormat(t *testing.T) {
