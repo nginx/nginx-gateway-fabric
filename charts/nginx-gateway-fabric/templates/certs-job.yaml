@@ -146,6 +146,10 @@ spec:
         image: {{ .Values.nginxGateway.image.repository }}:{{ default .Chart.AppVersion .Values.nginxGateway.image.tag }}
         imagePullPolicy: {{ .Values.nginxGateway.image.pullPolicy }}
         name: cert-generator
+        {{- if .Values.certGenerator.resources }}
+        resources:
+        {{- toYaml .Values.certGenerator.resources | nindent 10 }}
+        {{- end }}
         securityContext:
           seccompProfile:
             type: RuntimeDefault

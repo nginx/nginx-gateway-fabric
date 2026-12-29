@@ -229,3 +229,35 @@ tests:
           value:
             - test
             - deploy
+
+  - it: should not render resources when not set
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].resources
+
+  - it: should render resources when set
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      certGenerator:
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
