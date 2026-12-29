@@ -1579,10 +1579,7 @@ var _ = Describe("getGatewayAddresses", func() {
 		Expect(addrs[0].Value).To(Equal("12.13.14.15"))
 	})
 
-	It("empty spec IPAddress on a LoadBalancer service does not poll for Ingress entries", func() {
-		// An empty IPAddress value is an automatic assignment request (GatewayAddressEmpty).
-		// gatewayExpectsLoadBalancerIngress must return false so the polling loop does not
-		// wait for provisioner-patched Ingress entries that will never arrive.
+	It("does not poll for Ingress entries when a LoadBalancer Service has no spec IPAddress", func() {
 		gateway := &graph.Gateway{
 			Source: &gatewayv1.Gateway{
 				ObjectMeta: metav1.ObjectMeta{
@@ -1626,14 +1623,11 @@ var _ = Describe("getGatewayAddresses", func() {
 })
 
 var _ = Describe("getGatewayAddressesForStatus", func() {
-	It("empty spec IPAddress on a ClusterIP service uses the ClusterIP", func() {
-		// When spec.addresses contains an IPAddressType entry with no value,
-		// the implementation should automatically assign the service's ClusterIP
-		// (GatewayAddressEmpty feature).
+	It("uses the Service's ClusterIP when the spec IPAddress is empty on a ClusterIP Service", func() {
 		specAddresses := []gatewayv1.GatewaySpecAddress{
 			{
 				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
-				Value: "", // empty — should be replaced by service IP
+				Value: "",
 			},
 		}
 
@@ -1650,11 +1644,11 @@ var _ = Describe("getGatewayAddressesForStatus", func() {
 		Expect(*addrs[0].Type).To(Equal(gatewayv1.IPAddressType))
 	})
 
-	It("empty spec IPAddress on a LoadBalancer service uses the LoadBalancer IP", func() {
+	It("uses the LoadBalancer IP when a LoadBalancer Service has no spec IPAddress", func() {
 		specAddresses := []gatewayv1.GatewaySpecAddress{
 			{
 				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
-				Value: "", // empty — should be replaced by LB IP
+				Value: "",
 			},
 		}
 
@@ -1677,8 +1671,7 @@ var _ = Describe("getGatewayAddressesForStatus", func() {
 		Expect(*addrs[0].Type).To(Equal(gatewayv1.IPAddressType))
 	})
 
-	It("empty spec IPAddress on a LoadBalancer service with no IP yet returns no addresses", func() {
-		// Before the LB assigns an IP, the status should have no addresses rather than an empty one.
+	It("returns no addresses when a LoadBalancer Service has no spec IPAddress or assigned IP", func() {
 		specAddresses := []gatewayv1.GatewaySpecAddress{
 			{
 				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
@@ -1691,7 +1684,7 @@ var _ = Describe("getGatewayAddressesForStatus", func() {
 				Type: v1.ServiceTypeLoadBalancer,
 			},
 			Status: v1.ServiceStatus{
-				LoadBalancer: v1.LoadBalancerStatus{}, // no ingress yet
+				LoadBalancer: v1.LoadBalancerStatus{},
 			},
 		}
 
@@ -1699,9 +1692,7 @@ var _ = Describe("getGatewayAddressesForStatus", func() {
 		Expect(addrs).To(BeEmpty())
 	})
 
-	It("explicit IP plus empty IPAddress on a ClusterIP service includes both", func() {
-		// When spec.addresses has an explicit IP and an empty IPAddress entry,
-		// the ClusterIP must still be auto-assigned for the empty entry.
+	It("includes both the explicit IP and the ClusterIP when a ClusterIP Service has no spec IPAddress", func() {
 		specAddresses := []gatewayv1.GatewaySpecAddress{
 			{
 				Type:  helpers.GetPointer(gatewayv1.IPAddressType),

@@ -2338,9 +2338,6 @@ func TestBuildGatewayStatuses(t *testing.T) {
 			},
 		},
 		{
-			// An empty spec.addresses value is treated as a request for automatic address assignment.
-			// The Gateway is programmed normally; the service IP is filled in by getRoutableAddresses.
-			// No AddressNotAssigned condition is set.
 			name: "valid gateway; valid listeners; gateway addresses value unspecified — auto-assigned",
 			gateway: &graph.Gateway{
 				Source: createGatewayWithAddresses([]v1.GatewaySpecAddress{
