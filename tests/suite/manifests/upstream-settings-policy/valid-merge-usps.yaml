@@ -40,9 +40,9 @@ spec:
 apiVersion: gateway.nginx.org/v1alpha1
 kind: UpstreamSettingsPolicy
 metadata:
-  name: z-usp
+  name: a-usp-wins
 spec:
-  zoneSize: 64k
+  zoneSize: 128k
   targetRefs:
     - group: core
       kind: Service
@@ -51,9 +51,9 @@ spec:
 apiVersion: gateway.nginx.org/v1alpha1
 kind: UpstreamSettingsPolicy
 metadata:
-  name: a-usp-wins
+  name: z-usp
 spec:
-  zoneSize: 128k
+  zoneSize: 64k
   targetRefs:
     - group: core
       kind: Service

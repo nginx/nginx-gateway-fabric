@@ -3,219 +3,306 @@ package config
 import (
 	"testing"
 
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 )
 
-func TestZoneSize(t *testing.T) {
-	t.Parallel()
-	RegisterFailHandler(Fail)
-	RunSpecs(t, "ZoneSize Suite")
-}
-
 func strPtr(s string) *string { return &s }
 
-var _ = Describe("ZoneSizeCalculator", func() {
-	var calc *ZoneSizeCalculator
+func TestZoneSizeCalculatorResolve(t *testing.T) {
+	t.Parallel()
 
-	BeforeEach(func() {
-		calc = NewZoneSizeCalculator(nil, shared.DefaultZoneSizeMaxSize)
-	})
+	tests := []struct {
+		overrides map[string]int64
+		explicit  *string
+		name      string
+		expected  string
+		profile   ZoneSizeProfile
+	}{
+		{
+			name:     "nil (unset) HTTP OSS uses static default",
+			profile:  HTTPOSS,
+			expected: "512k",
+		},
+		{
+			name:     "nil (unset) HTTP Plus uses static default",
+			profile:  HTTPPlus,
+			expected: "2m",
+		},
+		{
+			name:     "nil (unset) Stream OSS uses static default",
+			profile:  StreamOSS,
+			expected: "512k",
+		},
+		{
+			name:     "nil (unset) Stream Plus uses static default",
+			profile:  StreamPlus,
+			expected: "1m",
+		},
+		{
+			name:     `explicit "auto" HTTP OSS uses 64k cold start`,
+			explicit: strPtr("auto"),
+			profile:  HTTPOSS,
+			expected: "64k",
+		},
+		{
+			name:     `explicit "auto" HTTP Plus uses 64k cold start`,
+			explicit: strPtr("auto"),
+			profile:  HTTPPlus,
+			expected: "64k",
+		},
+		{
+			name:     `explicit "auto" Stream OSS uses 64k cold start`,
+			explicit: strPtr("auto"),
+			profile:  StreamOSS,
+			expected: "64k",
+		},
+		{
+			name:     `explicit "auto" Stream Plus uses 64k cold start`,
+			explicit: strPtr("auto"),
+			profile:  StreamPlus,
+			expected: "64k",
+		},
+		{
+			name:     "explicit static size ignores profile default",
+			explicit: strPtr("10m"),
+			profile:  HTTPOSS,
+			expected: "10m",
+		},
+		{
+			name:      "nil (unset) ignores override and uses static default",
+			overrides: map[string]int64{"my-upstream": 4 * 1024 * 1024},
+			profile:   HTTPOSS,
+			expected:  "512k",
+		},
+		{
+			name:      `explicit "auto" uses override when one exists`,
+			overrides: map[string]int64{"my-upstream": 4 * 1024 * 1024},
+			explicit:  strPtr("auto"),
+			profile:   HTTPOSS,
+			expected:  "4m",
+		},
+		{
+			name:      "explicit static size ignores override",
+			overrides: map[string]int64{"my-upstream": 4 * 1024 * 1024},
+			explicit:  strPtr("10m"),
+			profile:   HTTPOSS,
+			expected:  "10m",
+		},
+		{
+			name:      "does not apply another upstream's override",
+			overrides: map[string]int64{"other-upstream": 4 * 1024 * 1024},
+			profile:   HTTPOSS,
+			expected:  "512k",
+		},
+	}
 
-	Context("Resolve", func() {
-		DescribeTable(
-			"per-profile static defaults for nil (unset) explicit, when no override exists",
-			func(explicit *string, profile ZoneSizeProfile, expected string) {
-				result := calc.Resolve("my-upstream", explicit, profile)
-				Expect(result).To(Equal(expected))
-			},
-			Entry("nil (unset) HTTP OSS", nil, HTTPOSS, "512k"),
-			Entry("nil (unset) HTTP Plus", nil, HTTPPlus, "2m"),
-			Entry("nil (unset) Stream OSS", nil, StreamOSS, "512k"),
-			Entry("nil (unset) Stream Plus", nil, StreamPlus, "1m"),
-		)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := gomega.NewWithT(t)
 
-		DescribeTable(
-			"flat 64k cold start for explicit \"auto\", regardless of profile, when no override exists",
-			func(explicit *string, profile ZoneSizeProfile, expected string) {
-				result := calc.Resolve("my-upstream", explicit, profile)
-				Expect(result).To(Equal(expected))
-			},
-			Entry(`"auto" HTTP OSS`, strPtr("auto"), HTTPOSS, "64k"),
-			Entry(`"auto" HTTP Plus`, strPtr("auto"), HTTPPlus, "64k"),
-			Entry(`"auto" Stream OSS`, strPtr("auto"), StreamOSS, "64k"),
-			Entry(`"auto" Stream Plus`, strPtr("auto"), StreamPlus, "64k"),
-		)
-
-		It("resolves nil and \"auto\" to different sizes when no override exists (nil stays at the "+
-			"static per-profile default; auto cold-starts at a flat 64k)", func() {
-			Expect(calc.Resolve("my-upstream", nil, HTTPPlus)).To(Equal("2m"))
-			Expect(calc.Resolve("my-upstream", strPtr("auto"), HTTPPlus)).To(Equal("64k"))
+			calc := NewZoneSizeCalculator(tc.overrides, shared.DefaultZoneSizeMaxSize)
+			result := calc.Resolve("my-upstream", tc.explicit, tc.profile)
+			g.Expect(result).To(gomega.Equal(tc.expected))
 		})
+	}
+}
 
-		It("returns an explicit static size verbatim, ignoring the profile default", func() {
-			result := calc.Resolve("my-upstream", strPtr("10m"), HTTPOSS)
-			Expect(result).To(Equal("10m"))
+func TestIsAuto(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		explicit *string
+		name     string
+		expected bool
+	}{
+		{
+			name:     "false for nil (unset requires explicit opt-in)",
+			explicit: nil,
+			expected: false,
+		},
+		{
+			name:     `true for "auto"`,
+			explicit: strPtr("auto"),
+			expected: true,
+		},
+		{
+			name:     "false for explicit static size",
+			explicit: strPtr("10m"),
+			expected: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := gomega.NewWithT(t)
+			g.Expect(IsAuto(tc.explicit)).To(gomega.Equal(tc.expected))
 		})
+	}
+}
 
-		It("ignores any override for a nil (unset) explicit, always using the static default", func() {
-			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
-			calc = NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
+func TestZoneSizeCalculatorCurrentSizeBytes(t *testing.T) {
+	t.Parallel()
 
-			result := calc.Resolve("my-upstream", nil, HTTPOSS)
-			Expect(result).To(Equal("512k"))
+	tests := []struct {
+		overrides map[string]int64
+		name      string
+		expected  int64
+	}{
+		{
+			name:     "returns flat auto-sizing cold start when no override exists",
+			expected: 64 * 1024,
+		},
+		{
+			name:      "returns override when one exists",
+			overrides: map[string]int64{"my-upstream": 4 * 1024 * 1024},
+			expected:  4 * 1024 * 1024,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := gomega.NewWithT(t)
+
+			calc := NewZoneSizeCalculator(tc.overrides, shared.DefaultZoneSizeMaxSize)
+			g.Expect(calc.CurrentSizeBytes("my-upstream")).To(gomega.Equal(tc.expected))
 		})
+	}
+}
 
-		It("uses the override for an upstream when one exists, for explicit auto", func() {
-			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
-			calc = NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
+func TestZoneSizeCalculatorNextSize(t *testing.T) {
+	t.Parallel()
 
-			result := calc.Resolve("my-upstream", strPtr("auto"), HTTPOSS)
-			Expect(result).To(Equal("4m"))
+	tests := []struct {
+		name    string
+		maxSize int64
+		current int64
+		expNext int64
+		expOK   bool
+	}{
+		{
+			name:    "doubles the current size",
+			maxSize: shared.DefaultZoneSizeMaxSize,
+			current: 1024 * 1024,
+			expNext: 2 * 1024 * 1024,
+			expOK:   true,
+		},
+		{
+			name:    "caps growth at maxSize",
+			maxSize: 3 * 1024 * 1024,
+			current: 2 * 1024 * 1024,
+			expNext: 3 * 1024 * 1024,
+			expOK:   true,
+		},
+		{
+			name:    "returns false when already at maxSize",
+			maxSize: 2 * 1024 * 1024,
+			current: 2 * 1024 * 1024,
+			expNext: 2 * 1024 * 1024,
+			expOK:   false,
+		},
+		{
+			name:    "returns false when already above maxSize",
+			maxSize: 1024 * 1024,
+			current: 2 * 1024 * 1024,
+			expNext: 2 * 1024 * 1024,
+			expOK:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := gomega.NewWithT(t)
+
+			calc := NewZoneSizeCalculator(nil, tc.maxSize)
+			next, ok := calc.NextSize(tc.current)
+			g.Expect(ok).To(gomega.Equal(tc.expOK))
+			g.Expect(next).To(gomega.Equal(tc.expNext))
 		})
+	}
+}
 
-		It("does not apply an override to an upstream with an explicit static size", func() {
-			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
-			calc = NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
+func TestZoneSizeCalculatorPrevSize(t *testing.T) {
+	t.Parallel()
 
-			result := calc.Resolve("my-upstream", strPtr("10m"), HTTPOSS)
-			Expect(result).To(Equal("10m"))
+	tests := []struct {
+		name    string
+		current int64
+		expPrev int64
+		expOK   bool
+	}{
+		{
+			name:    "halves the current size",
+			current: 4 * 1024 * 1024,
+			expPrev: 2 * 1024 * 1024,
+			expOK:   true,
+		},
+		{
+			name:    "returns false when already at floor",
+			current: 64 * 1024,
+			expPrev: 64 * 1024,
+			expOK:   false,
+		},
+		{
+			name:    "returns false when already below floor",
+			current: 32 * 1024,
+			expPrev: 32 * 1024,
+			expOK:   false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := gomega.NewWithT(t)
+
+			calc := NewZoneSizeCalculator(nil, shared.DefaultZoneSizeMaxSize)
+			prev, ok := calc.PrevSize(tc.current)
+			g.Expect(ok).To(gomega.Equal(tc.expOK))
+			g.Expect(prev).To(gomega.Equal(tc.expPrev))
 		})
+	}
+}
 
-		It("does not apply another upstream's override", func() {
-			overrides := map[string]int64{"other-upstream": 4 * 1024 * 1024}
-			calc = NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
+func TestZoneSizeProfiles(t *testing.T) {
+	t.Parallel()
 
-			result := calc.Resolve("my-upstream", nil, HTTPOSS)
-			Expect(result).To(Equal("512k"))
+	g := gomega.NewWithT(t)
+	g.Expect(HTTPProfile(false)).To(gomega.Equal(HTTPOSS))
+	g.Expect(HTTPProfile(true)).To(gomega.Equal(HTTPPlus))
+	g.Expect(StreamProfile(false)).To(gomega.Equal(StreamOSS))
+	g.Expect(StreamProfile(true)).To(gomega.Equal(StreamPlus))
+}
+
+func TestBytesToString(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		expected string
+		bytes    int64
+	}{
+		{"256 bytes", "1k", 256},
+		{"rounds up 1025 bytes to 2k", "2k", 1025},
+		{"256k bytes", "256k", 256 * 1024},
+		{"512k bytes", "512k", 512 * 1024},
+		{"1m bytes (exact MiB)", "1m", 1024 * 1024},
+		{"2m bytes", "2m", 2 * 1024 * 1024},
+		{"5m bytes (exact MiB above 1m)", "5m", 5 * 1024 * 1024},
+		{"512m bytes", "512m", 512 * 1024 * 1024},
+		{"1m + 512k bytes (non-exact MiB stays k)", "1536k", 1536 * 1024},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := gomega.NewWithT(t)
+			g.Expect(bytesToString(tc.bytes)).To(gomega.Equal(tc.expected))
 		})
-	})
-
-	Context("IsAuto", func() {
-		It("is false for nil (unset requires an explicit opt-in to auto-sizing)", func() {
-			Expect(IsAuto(nil)).To(BeFalse())
-		})
-
-		It(`is true for "auto"`, func() {
-			Expect(IsAuto(strPtr("auto"))).To(BeTrue())
-		})
-
-		It("is false for an explicit static size", func() {
-			Expect(IsAuto(strPtr("10m"))).To(BeFalse())
-		})
-	})
-
-	Context("CurrentSizeBytes", func() {
-		It("returns the flat auto-sizing cold start when no override exists", func() {
-			Expect(calc.CurrentSizeBytes("my-upstream")).To(Equal(int64(64 * 1024)))
-		})
-
-		It("returns the override when one exists", func() {
-			overrides := map[string]int64{"my-upstream": 4 * 1024 * 1024}
-			calc = NewZoneSizeCalculator(overrides, shared.DefaultZoneSizeMaxSize)
-
-			Expect(calc.CurrentSizeBytes("my-upstream")).To(Equal(int64(4 * 1024 * 1024)))
-		})
-	})
-
-	Context("NextSize", func() {
-		It("doubles the current size", func() {
-			next, ok := calc.NextSize(1024 * 1024)
-			Expect(ok).To(BeTrue())
-			Expect(next).To(Equal(int64(2 * 1024 * 1024)))
-		})
-
-		It("caps growth at maxSize", func() {
-			calc = NewZoneSizeCalculator(nil, 3*1024*1024)
-
-			next, ok := calc.NextSize(2 * 1024 * 1024)
-			Expect(ok).To(BeTrue())
-			Expect(next).To(Equal(int64(3 * 1024 * 1024)))
-		})
-
-		It("returns false when already at maxSize", func() {
-			calc = NewZoneSizeCalculator(nil, 2*1024*1024)
-
-			next, ok := calc.NextSize(2 * 1024 * 1024)
-			Expect(ok).To(BeFalse())
-			Expect(next).To(Equal(int64(2 * 1024 * 1024)))
-		})
-
-		It("returns false when already above maxSize", func() {
-			calc = NewZoneSizeCalculator(nil, 1024*1024)
-
-			next, ok := calc.NextSize(2 * 1024 * 1024)
-			Expect(ok).To(BeFalse())
-			Expect(next).To(Equal(int64(2 * 1024 * 1024)))
-		})
-	})
-
-	Context("PrevSize", func() {
-		It("halves the current size", func() {
-			prev, ok := calc.PrevSize(4 * 1024 * 1024)
-			Expect(ok).To(BeTrue())
-			Expect(prev).To(Equal(int64(2 * 1024 * 1024)))
-		})
-
-		It("returns false when already at floor", func() {
-			prev, ok := calc.PrevSize(64 * 1024)
-			Expect(ok).To(BeFalse())
-			Expect(prev).To(Equal(int64(64 * 1024)))
-		})
-
-		It("returns false when already below floor", func() {
-			prev, ok := calc.PrevSize(32 * 1024)
-			Expect(ok).To(BeFalse())
-			Expect(prev).To(Equal(int64(32 * 1024)))
-		})
-	})
-
-	Context("HTTPProfile / StreamProfile", func() {
-		It("selects the correct profile for OSS and Plus", func() {
-			Expect(HTTPProfile(false)).To(Equal(HTTPOSS))
-			Expect(HTTPProfile(true)).To(Equal(HTTPPlus))
-			Expect(StreamProfile(false)).To(Equal(StreamOSS))
-			Expect(StreamProfile(true)).To(Equal(StreamPlus))
-		})
-	})
-
-	Context("bytesToString", func() {
-		DescribeTable(
-			"byte conversions",
-			func(bytes int64, expected string) {
-				result := bytesToString(bytes)
-				Expect(result).To(Equal(expected))
-			},
-			Entry("256 bytes", int64(256), "1k"),
-			Entry("256k bytes", int64(256*1024), "256k"),
-			Entry("512k bytes", int64(512*1024), "512k"),
-			Entry("1m bytes", int64(1024*1024), "1m"),
-			Entry("2m bytes", int64(2*1024*1024), "2m"),
-			Entry("512m bytes", int64(512*1024*1024), "512m"),
-			Entry("1m + 512k bytes", int64(1.5*1024*1024), "1536k"),
-		)
-
-		It("rounds up to nearest k", func() {
-			// 1025 bytes should round up to 2k
-			result := bytesToString(1025)
-			Expect(result).To(Equal("2k"))
-		})
-
-		It("uses m only for exact MiB multiples", func() {
-			// 1,048,576 bytes = 1024k = 1m
-			result := bytesToString(1024 * 1024)
-			Expect(result).To(Equal("1m"))
-
-			// Ensure it switches to m for values well above 1m
-			result = bytesToString(5 * 1024 * 1024)
-			Expect(result).To(Equal("5m"))
-
-			// A non-exact-MiB value just above 1024k (e.g. a 1536k max size) must NOT be
-			// rounded up to "2m", which would render a size 512k larger than configured.
-			result = bytesToString(1536 * 1024)
-			Expect(result).To(Equal("1536k"))
-		})
-	})
-})
+	}
+}

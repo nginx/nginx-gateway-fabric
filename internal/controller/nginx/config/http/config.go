@@ -51,7 +51,7 @@ const (
 	// based on HTTP matching conditions.
 	RedirectLocationType LocationType = "redirect"
 	// InferenceExternalLocationType defines an external location that uses the inference_epp
-	// Rust module to resolve the backend endpoint, then proxy_passes to $inference_endpoint.
+	// Rust module to resolve the backend endpoint, then proxy_passes to the pool's upstream.
 	InferenceExternalLocationType LocationType = "inference-external"
 	// HTTPRedirectLocationType defines an external location that issues an HTTP redirect via a
 	// rewrite-phase return directive.

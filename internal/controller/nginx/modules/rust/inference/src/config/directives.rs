@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use ngx::core;
 use ngx::ffi::{
-    NGX_CONF_FLAG, NGX_CONF_TAKE1, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET, NGX_LOG_EMERG,
-    ngx_command_t, ngx_conf_t, ngx_str_t, ngx_uint_t,
+    NGX_CONF_FLAG, NGX_CONF_NOARGS, NGX_CONF_TAKE1, NGX_HTTP_LOC_CONF, NGX_HTTP_LOC_CONF_OFFSET,
+    NGX_HTTP_SRV_CONF_OFFSET, NGX_HTTP_UPS_CONF, NGX_LOG_EMERG, ngx_command_t, ngx_conf_t,
+    ngx_str_t, ngx_uint_t,
 };
 use ngx::{ngx_conf_log_error, ngx_string};
 
@@ -184,7 +185,7 @@ ngx_conf_handler!(
 /// NGINX directives table for the inference module.
 ///
 /// Array length = number of directives + 1 sentinel (`ngx_command_t::empty()`).
-pub(crate) static mut NGX_HTTP_INFERENCE_COMMANDS: [ngx_command_t; 9] = [
+pub(crate) static mut NGX_HTTP_INFERENCE_COMMANDS: [ngx_command_t; 10] = [
     ngx_command_t {
         name: ngx_string!("inference_epp"),
         type_: (NGX_HTTP_LOC_CONF | NGX_CONF_FLAG) as ngx_uint_t,
@@ -246,6 +247,14 @@ pub(crate) static mut NGX_HTTP_INFERENCE_COMMANDS: [ngx_command_t; 9] = [
         type_: (NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1) as ngx_uint_t,
         set: Some(ngx_http_inference_set_response_phase),
         conf: NGX_HTTP_LOC_CONF_OFFSET,
+        offset: 0,
+        post: ptr::null_mut(),
+    },
+    ngx_command_t {
+        name: ngx_string!("inference_peer"),
+        type_: (NGX_HTTP_UPS_CONF | NGX_CONF_NOARGS) as ngx_uint_t,
+        set: Some(crate::balancer::ngx_http_inference_peer),
+        conf: NGX_HTTP_SRV_CONF_OFFSET,
         offset: 0,
         post: ptr::null_mut(),
     },

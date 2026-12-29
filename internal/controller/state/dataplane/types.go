@@ -224,6 +224,8 @@ type Upstream struct {
 	Endpoints []resolver.Endpoint
 	// Policies holds all the valid policies that apply to the Upstream.
 	Policies []policies.Policy
+	// InferencePool indicates that a route references this Upstream as an InferencePool backend.
+	InferencePool bool
 }
 
 // SessionPersistenceConfig holds the session persistence configuration for an upstream.
@@ -798,6 +800,9 @@ type Telemetry struct {
 	BatchSize int32
 	// BatchCount specifies the number of pending batches per worker, spans exceeding the limit are dropped.
 	BatchCount int32
+	// MCPEnabled is true when a span attribute uses a reserved MCP key with an empty value, so NGINX needs the
+	// http context configuration that fills in MCP values.
+	MCPEnabled bool
 }
 
 // SpanAttribute is a key value pair to be added to a tracing span.

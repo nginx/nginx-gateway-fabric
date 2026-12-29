@@ -457,12 +457,13 @@ location /_ngf-internal-rule1-route0 {
 Inference extension, no HTTP matching conditions (single backend).
 
 The inference_epp module resolves the endpoint via gRPC EPP and sets $inference_endpoint.
-External location has inference_epp directives and proxies to the selected endpoint.
+External location has inference_epp directives and proxies to the pool's upstream, whose
+inference_peer balancer connects to the selected endpoint.
 
 location /coffee {
     inference_epp on;
     inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
+    proxy_pass http://pool-upstream;
 }
 ---------------
 Inference extension with multiple inference backends, no HTTP matching conditions.
@@ -478,13 +479,13 @@ location /_ngf-internal-inference-<hex>-backend0 {
     internal;
     inference_epp on;
     inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
+    proxy_pass http://pool0-upstream;
 }
 location /_ngf-internal-inference-<hex>-backend1 {
     internal;
     inference_epp on;
     inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
+    proxy_pass http://pool1-upstream;
 }
 ---------------
 Inference extension with HTTP matching conditions (single backend).
@@ -499,7 +500,7 @@ location /_ngf-internal-inference-<hex>-backend0 {
     internal;
     inference_epp on;
     inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
+    proxy_pass http://pool-upstream;
 }
 ---------------
 Inference extension with multiple backends and HTTP matching conditions.
@@ -518,13 +519,13 @@ location /_ngf-internal-inference-<hex>-backend0 {
     internal;
     inference_epp on;
     inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
+    proxy_pass http://pool0-upstream;
 }
 location /_ngf-internal-inference-<hex>-backend1 {
     internal;
     inference_epp on;
     inference_epp_endpoint epp-svc.ns.svc.cluster.local:9002;
-    proxy_pass http://$inference_endpoint;
+    proxy_pass http://pool1-upstream;
 }
 */
 
@@ -2248,7 +2249,7 @@ func createProxyPass(
 	backendName := backendGroupName(backendGroup)
 
 	if inferenceBackend && !strings.Contains(backendName, invalidBackendRef) {
-		return "http://$inference_endpoint" + requestURI
+		return protocol + "://" + backendName + requestURI
 	}
 
 	if backendGroupNeedsSplit(backendGroup) {

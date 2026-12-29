@@ -10,6 +10,10 @@ metadata:
   {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
+  {{- with .Values.nginxGateway.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   {{- if not .Values.nginxGateway.autoscaling.enable }}
   replicas: {{ .Values.nginxGateway.replicas }}
   {{- end }}
