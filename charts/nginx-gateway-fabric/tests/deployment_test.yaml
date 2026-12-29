@@ -245,6 +245,20 @@ tests:
           path: spec.template.spec.containers[0].args
           content: --product-telemetry-disable
 
+  - it: should not enable topology-aware routing by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --enable-topology-aware-routing
+
+  - it: should enable topology-aware routing when enabled
+    set:
+      nginxGateway.topologyAwareRouting.enable: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --enable-topology-aware-routing
+
   - it: should not render experimental features by default
     asserts:
       - notContains:

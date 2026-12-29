@@ -625,6 +625,7 @@ func TestResolveEndpointsAllEndpointsNotReady(t *testing.T) {
 		discoveryV1.EndpointSliceList{Items: []discoveryV1.EndpointSlice{slice}},
 		initEndpointSetWithCalculatedSize,
 		dualAddressType,
+		Locality{},
 	)
 	g.Expect(err).ToNot(HaveOccurred())
 	g.Expect(endpoints).To(BeEmpty())
@@ -706,6 +707,7 @@ func TestResolveEndpointsDeterministicOrder(t *testing.T) {
 			endpointSliceList,
 			initSet,
 			dualAddressType,
+			Locality{},
 		)
 		g.Expect(err).ToNot(HaveOccurred())
 		g.Expect(endpoints).To(Equal(expected))
@@ -798,6 +800,7 @@ func bench(b *testing.B, svcNsName types.NamespacedName,
 			list,
 			initSet,
 			dualAddressType,
+			Locality{},
 		)
 		if len(res) != n {
 			b.Fatalf("expected %d endpoints, got %d", n, len(res))

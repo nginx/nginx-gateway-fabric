@@ -19,7 +19,7 @@ import (
 //
 //		// make and configure a mocked resolver.ServiceResolver
 //		mockedServiceResolver := &ServiceResolverMock{
-//			ResolveFunc: func(ctx context.Context, logger logr.Logger, svcNsName types.NamespacedName, svcPort v1.ServicePort, allowedAddressType []discoveryV1.AddressType) ([]resolver.Endpoint, error) {
+//			ResolveFunc: func(ctx context.Context, logger logr.Logger, svcNsName types.NamespacedName, svcPort v1.ServicePort, allowedAddressType []discoveryV1.AddressType, locality resolver.Locality) ([]resolver.Endpoint, error) {
 //				panic("mock out the Resolve method")
 //			},
 //		}
@@ -30,7 +30,7 @@ import (
 //	}
 type ServiceResolverMock struct {
 	// ResolveFunc mocks the Resolve method.
-	ResolveFunc func(ctx context.Context, logger logr.Logger, svcNsName types.NamespacedName, svcPort v1.ServicePort, allowedAddressType []discoveryV1.AddressType) ([]resolver.Endpoint, error)
+	ResolveFunc func(ctx context.Context, logger logr.Logger, svcNsName types.NamespacedName, svcPort v1.ServicePort, allowedAddressType []discoveryV1.AddressType, locality resolver.Locality) ([]resolver.Endpoint, error)
 
 	// calls tracks calls to the methods.
 	calls struct {
@@ -46,13 +46,15 @@ type ServiceResolverMock struct {
 			SvcPort v1.ServicePort
 			// AllowedAddressType is the allowedAddressType argument value.
 			AllowedAddressType []discoveryV1.AddressType
+			// Locality is the locality argument value.
+			Locality resolver.Locality
 		}
 	}
 	lockResolve sync.RWMutex
 }
 
 // Resolve calls ResolveFunc.
-func (mock *ServiceResolverMock) Resolve(ctx context.Context, logger logr.Logger, svcNsName types.NamespacedName, svcPort v1.ServicePort, allowedAddressType []discoveryV1.AddressType) ([]resolver.Endpoint, error) {
+func (mock *ServiceResolverMock) Resolve(ctx context.Context, logger logr.Logger, svcNsName types.NamespacedName, svcPort v1.ServicePort, allowedAddressType []discoveryV1.AddressType, locality resolver.Locality) ([]resolver.Endpoint, error) {
 	if mock.ResolveFunc == nil {
 		panic("ServiceResolverMock.ResolveFunc: method is nil but ServiceResolver.Resolve was just called")
 	}
@@ -62,17 +64,19 @@ func (mock *ServiceResolverMock) Resolve(ctx context.Context, logger logr.Logger
 		SvcNsName          types.NamespacedName
 		SvcPort            v1.ServicePort
 		AllowedAddressType []discoveryV1.AddressType
+		Locality           resolver.Locality
 	}{
 		Ctx:                ctx,
 		Logger:             logger,
 		SvcNsName:          svcNsName,
 		SvcPort:            svcPort,
 		AllowedAddressType: allowedAddressType,
+		Locality:           locality,
 	}
 	mock.lockResolve.Lock()
 	mock.calls.Resolve = append(mock.calls.Resolve, callInfo)
 	mock.lockResolve.Unlock()
-	return mock.ResolveFunc(ctx, logger, svcNsName, svcPort, allowedAddressType)
+	return mock.ResolveFunc(ctx, logger, svcNsName, svcPort, allowedAddressType, locality)
 }
 
 // ResolveCalls gets all the calls that were made to Resolve.
@@ -85,6 +89,7 @@ func (mock *ServiceResolverMock) ResolveCalls() []struct {
 	SvcNsName          types.NamespacedName
 	SvcPort            v1.ServicePort
 	AllowedAddressType []discoveryV1.AddressType
+	Locality           resolver.Locality
 } {
 	var calls []struct {
 		Ctx                context.Context
@@ -92,6 +97,7 @@ func (mock *ServiceResolverMock) ResolveCalls() []struct {
 		SvcNsName          types.NamespacedName
 		SvcPort            v1.ServicePort
 		AllowedAddressType []discoveryV1.AddressType
+		Locality           resolver.Locality
 	}
 	mock.lockResolve.RLock()
 	calls = mock.calls.Resolve

@@ -89,6 +89,8 @@ type Config struct {
 	EndpointPickerTLSSkipVerify bool
 	// ExternalLoadBalancer indicates if ExternalLoadBalancer support is enabled.
 	ExternalLoadBalancer bool
+	// TopologyAwareRouting indicates if TopologyAwareRouting support is enabled.
+	TopologyAwareRouting bool
 }
 
 // PLMStorageConfig holds configuration for connecting to PLM's S3-compatible storage (SeaweedFS).

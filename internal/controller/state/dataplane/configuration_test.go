@@ -455,7 +455,7 @@ func TestBuildConfiguration(t *testing.T) {
 
 	fakeResolver := &resolverfakes.ServiceResolverMock{}
 	fakeResolver.ResolveFunc = func(
-		context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+		context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType, resolver.Locality) (
 		[]resolver.Endpoint, error,
 	) {
 		return fooEndpoints, nil
@@ -1063,6 +1063,7 @@ func TestBuildConfiguration(t *testing.T) {
 		nsName types.NamespacedName,
 		_ apiv1.ServicePort,
 		_ []discoveryV1.AddressType,
+		_ resolver.Locality,
 	) ([]resolver.Endpoint, error) {
 		if nsName.Name == "mirror-backend" {
 			return mirrorUpstream.Endpoints, nil
@@ -3068,6 +3069,8 @@ func TestBuildConfiguration(t *testing.T) {
 				fakeResolver,
 				false,
 				ngfAPIv1alpha2.Dual,
+				false,
+				resolver.Locality{},
 			)
 
 			assertBuildConfiguration(g, result, test.expConf)
@@ -3080,7 +3083,7 @@ func TestBuildConfiguration_Guardrails(t *testing.T) {
 
 	fakeResolver := &resolverfakes.ServiceResolverMock{}
 	fakeResolver.ResolveFunc = func(
-		context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+		context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType, resolver.Locality) (
 		[]resolver.Endpoint, error,
 	) {
 		return fooEndpoints, nil
@@ -3161,6 +3164,8 @@ func TestBuildConfiguration_Guardrails(t *testing.T) {
 			fakeResolver,
 			false,
 			ngfAPIv1alpha2.Dual,
+			false,
+			resolver.Locality{},
 		)
 
 		g.Expect(result.GuardrailsEnabled).To(BeTrue())
@@ -3189,6 +3194,8 @@ func TestBuildConfiguration_Guardrails(t *testing.T) {
 			fakeResolver,
 			false,
 			ngfAPIv1alpha2.Dual,
+			false,
+			resolver.Locality{},
 		)
 
 		g.Expect(result.GuardrailsEnabled).To(BeFalse())
@@ -3210,7 +3217,7 @@ func TestBuildConfiguration_Plus(t *testing.T) {
 
 	fakeResolver := &resolverfakes.ServiceResolverMock{}
 	fakeResolver.ResolveFunc = func(
-		context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+		context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType, resolver.Locality) (
 		[]resolver.Endpoint, error,
 	) {
 		return fooEndpoints, nil
@@ -3306,6 +3313,8 @@ func TestBuildConfiguration_Plus(t *testing.T) {
 				fakeResolver,
 				true,
 				ngfAPIv1alpha2.Dual,
+				false,
+				resolver.Locality{},
 			)
 
 			g.Expect(result.BackendGroups).To(ConsistOf(test.expConf.BackendGroups))
@@ -4489,6 +4498,7 @@ func TestBuildUpstreams(t *testing.T) {
 		svcNsName types.NamespacedName,
 		_ apiv1.ServicePort,
 		_ []discoveryV1.AddressType,
+		_ resolver.Locality,
 	) ([]resolver.Endpoint, error) {
 		switch svcNsName.Name {
 		case "bar":
@@ -4524,6 +4534,8 @@ func TestBuildUpstreams(t *testing.T) {
 		gateway,
 		fakeResolver,
 		referencedServices,
+		false,
+		resolver.Locality{},
 	)
 	g.Expect(upstreams).To(ConsistOf(expUpstreams))
 }
@@ -4585,14 +4597,20 @@ func TestBuildUpstreamsAlwaysResolvesAllAddressTypes(t *testing.T) {
 
 			fakeResolver := &resolverfakes.ServiceResolverMock{
 				ResolveFunc: func(
-					context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+					context.Context,
+					logr.Logger,
+					types.NamespacedName,
+					apiv1.ServicePort,
+					[]discoveryV1.AddressType,
+					resolver.Locality,
+				) (
 					[]resolver.Endpoint, error,
 				) {
 					return []resolver.Endpoint{{Address: "10.0.0.1", Port: 80}}, nil
 				},
 			}
 
-			buildUpstreams(t.Context(), logr.Discard(), tc.gateway, fakeResolver, referencedServices)
+			buildUpstreams(t.Context(), logr.Discard(), tc.gateway, fakeResolver, referencedServices, false, resolver.Locality{})
 
 			g.Expect(fakeResolver.ResolveCalls()).To(HaveLen(1))
 			g.Expect(fakeResolver.ResolveCalls()[0].AllowedAddressType).To(
@@ -6346,6 +6364,7 @@ func TestBuildStreamUpstreams(t *testing.T) {
 		nsName types.NamespacedName,
 		_ apiv1.ServicePort,
 		_ []discoveryV1.AddressType,
+		_ resolver.Locality,
 	) ([]resolver.Endpoint, error) {
 		if nsName == secureAppKey.NamespacedName {
 			return nil, errors.New("error")
@@ -6385,6 +6404,8 @@ func TestBuildStreamUpstreams(t *testing.T) {
 		gateway,
 		&fakeResolver,
 		referencedServices,
+		false,
+		resolver.Locality{},
 	)
 
 	// Upstreams are sorted by name so that identical input produces a stable order and doesn't
@@ -9985,6 +10006,7 @@ func TestBuildConfiguration_GatewaysAndListeners(t *testing.T) {
 			types.NamespacedName,
 			apiv1.ServicePort,
 			[]discoveryV1.AddressType,
+			resolver.Locality,
 		) ([]resolver.Endpoint, error) {
 			return fooEndpoints, nil
 		},
@@ -10418,6 +10440,8 @@ func TestBuildConfiguration_GatewaysAndListeners(t *testing.T) {
 				fakeResolver,
 				false,
 				ngfAPIv1alpha2.Dual,
+				false,
+				resolver.Locality{},
 			)
 
 			assertBuildConfiguration(g, result, test.expConf)
@@ -10430,7 +10454,13 @@ func TestBuildConfiguration_NginxProxy(t *testing.T) {
 
 	fakeResolver := &resolverfakes.ServiceResolverMock{
 		ResolveFunc: func(
-			context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+			context.Context,
+			logr.Logger,
+			types.NamespacedName,
+			apiv1.ServicePort,
+			[]discoveryV1.AddressType,
+			resolver.Locality,
+		) (
 			[]resolver.Endpoint, error,
 		) {
 			return fooEndpoints, nil
@@ -10688,6 +10718,8 @@ func TestBuildConfiguration_NginxProxy(t *testing.T) {
 				fakeResolver,
 				false,
 				ngfAPIv1alpha2.Dual,
+				false,
+				resolver.Locality{},
 			)
 
 			assertBuildConfiguration(g, result, test.expConf)
@@ -10897,7 +10929,13 @@ func TestBuildConfiguration_ClusterIPFamily(t *testing.T) {
 	t.Parallel()
 	fakeResolver := &resolverfakes.ServiceResolverMock{
 		ResolveFunc: func(
-			context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+			context.Context,
+			logr.Logger,
+			types.NamespacedName,
+			apiv1.ServicePort,
+			[]discoveryV1.AddressType,
+			resolver.Locality,
+		) (
 			[]resolver.Endpoint, error,
 		) {
 			return fooEndpoints, nil
@@ -10953,6 +10991,8 @@ func TestBuildConfiguration_ClusterIPFamily(t *testing.T) {
 				fakeResolver,
 				false,
 				test.clusterIPFamily,
+				false,
+				resolver.Locality{},
 			)
 
 			g.Expect(result.BaseHTTPConfig.IPFamily).To(Equal(test.expectedFamily))
@@ -11578,6 +11618,8 @@ func TestBuildConfigurationAuthenticationFiltersPerGateway(t *testing.T) {
 			fakeResolver,
 			false,
 			ngfAPIv1alpha2.Dual,
+			false,
+			resolver.Locality{},
 		)
 	}
 
@@ -14245,12 +14287,21 @@ func TestBuildUpstreamsWithClusterIP(t *testing.T) {
 		_ types.NamespacedName,
 		_ apiv1.ServicePort,
 		_ []discoveryV1.AddressType,
+		_ resolver.Locality,
 	) ([]resolver.Endpoint, error) {
 		t.Fatal("resolver should not be called when UseClusterIP is true")
 		return nil, nil
 	}
 
-	upstreams := buildUpstreams(t.Context(), logr.Discard(), gateway, fakeResolver, referencedServices)
+	upstreams := buildUpstreams(
+		t.Context(),
+		logr.Discard(),
+		gateway,
+		fakeResolver,
+		referencedServices,
+		false,
+		resolver.Locality{},
+	)
 
 	g.Expect(upstreams).To(HaveLen(1))
 	g.Expect(upstreams[0].Endpoints).To(Equal([]resolver.Endpoint{
@@ -14362,14 +14413,28 @@ func TestBuildUpstreamsUseClusterIPPrecedence(t *testing.T) {
 
 			fakeResolver := &resolverfakes.ServiceResolverMock{
 				ResolveFunc: func(
-					context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+					context.Context,
+					logr.Logger,
+					types.NamespacedName,
+					apiv1.ServicePort,
+					[]discoveryV1.AddressType,
+					resolver.Locality,
+				) (
 					[]resolver.Endpoint, error,
 				) {
 					return podEndpoints, nil
 				},
 			}
 
-			upstreams := buildUpstreams(t.Context(), logr.Discard(), gateway, fakeResolver, referencedServices)
+			upstreams := buildUpstreams(
+				t.Context(),
+				logr.Discard(),
+				gateway,
+				fakeResolver,
+				referencedServices,
+				false,
+				resolver.Locality{},
+			)
 
 			g.Expect(upstreams).To(HaveLen(1))
 			if test.expectClusterIP {
@@ -14685,14 +14750,28 @@ func TestBuildUpstreamsZoneSizePrecedence(t *testing.T) {
 
 			fakeResolver := &resolverfakes.ServiceResolverMock{
 				ResolveFunc: func(
-					context.Context, logr.Logger, types.NamespacedName, apiv1.ServicePort, []discoveryV1.AddressType) (
+					context.Context,
+					logr.Logger,
+					types.NamespacedName,
+					apiv1.ServicePort,
+					[]discoveryV1.AddressType,
+					resolver.Locality,
+				) (
 					[]resolver.Endpoint, error,
 				) {
 					return podEndpoints, nil
 				},
 			}
 
-			upstreams := buildUpstreams(t.Context(), logr.Discard(), gateway, fakeResolver, referencedServices)
+			upstreams := buildUpstreams(
+				t.Context(),
+				logr.Discard(),
+				gateway,
+				fakeResolver,
+				referencedServices,
+				false,
+				resolver.Locality{},
+			)
 
 			g.Expect(upstreams).To(HaveLen(1))
 			g.Expect(upstreams[0].UpstreamSettings.ZoneSize).To(Equal(test.expectedZoneSize))
@@ -14855,4 +14934,81 @@ func TestDetectModuleFlags(t *testing.T) {
 	flags = detectModuleFlags(withGuardrails, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
+}
+
+func TestBuildUpstreams_PropagatesLocality(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	locality := resolver.Locality{NodeName: "node-1", Zone: "zone-a"}
+	calledWithLocality := resolver.Locality{}
+
+	fakeResolver := &resolverfakes.ServiceResolverMock{
+		ResolveFunc: func(
+			_ context.Context,
+			_ logr.Logger,
+			_ types.NamespacedName,
+			_ apiv1.ServicePort,
+			_ []discoveryV1.AddressType,
+			loc resolver.Locality,
+		) ([]resolver.Endpoint, error) {
+			calledWithLocality = loc
+			return []resolver.Endpoint{{Address: "10.0.0.1", Port: 80}}, nil
+		},
+	}
+
+	svcKey := types.NamespacedName{Namespace: "default", Name: "my-svc"}
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "default"}},
+		Listeners: []*graph.Listener{
+			{
+				Valid: true,
+				Source: v1.Listener{
+					Protocol: v1.HTTPProtocolType,
+					Port:     80,
+				},
+				Routes: map[graph.RouteKey]*graph.L7Route{
+					{NamespacedName: types.NamespacedName{Namespace: "default", Name: "route"}}: {
+						Valid: true,
+						Spec: graph.L7RouteSpec{
+							Rules: []graph.RouteRule{
+								{
+									ValidMatches: true,
+									Filters:      graph.RouteRuleFilters{Valid: true},
+									BackendRefs: []graph.BackendRef{
+										{
+											Valid:       true,
+											SvcNsName:   svcKey,
+											ServicePort: apiv1.ServicePort{Port: 80},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	referencedServices := map[types.NamespacedName]*graph.ReferencedService{
+		svcKey: {
+			ClusterIP: "None",
+			GatewayNsNames: map[types.NamespacedName]struct{}{
+				{Name: "gw", Namespace: "default"}: {},
+			},
+		},
+	}
+
+	_ = buildUpstreams(
+		t.Context(),
+		logr.Discard(),
+		gateway,
+		fakeResolver,
+		referencedServices,
+		true,
+		locality,
+	)
+
+	g.Expect(calledWithLocality).To(Equal(locality))
 }

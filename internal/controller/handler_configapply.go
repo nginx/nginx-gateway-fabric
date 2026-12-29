@@ -70,6 +70,11 @@ func detectConfigApplyIssue(
 	return nil, configApplyIssue{}, false
 }
 
+type generateResult struct {
+	localityFiles map[agent.LocalityKey]agent.LocalityFiles
+	baseResult    ngxConfig.GenerateResult
+}
+
 // applyConfigWithRetry generates and applies nginx configuration.
 // If applying fails, each remediator is given a chance to recognize the failure and
 // remediate it; if one does, config is regenerated and the whole cycle is retried.
@@ -82,7 +87,7 @@ func (h *eventHandlerImpl) applyConfigWithRetry(
 	conf dataplane.Configuration,
 	volumeMounts []v1.VolumeMount,
 	mountedFileNames []string,
-	generate func(logr.Logger) ngxConfig.GenerateResult,
+	generate func(logr.Logger) generateResult,
 	remediators []configApplyRemediator,
 ) bool {
 	logger := h.cfg.runtimeLogger.Logger.WithName("applyConfigWithRetry")
@@ -92,10 +97,11 @@ func (h *eventHandlerImpl) applyConfigWithRetry(
 		result := generate(logger)
 		if h.cfg.nginxUpdater.UpdateConfig(
 			deployment,
-			result.ConfigApplyFiles,
-			result.ContentUpdateFiles,
+			result.baseResult.ConfigApplyFiles,
+			result.baseResult.ContentUpdateFiles,
 			volumeMounts,
 			mountedFileNames,
+			result.localityFiles,
 		) {
 			pushed = true
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -88,50 +89,27 @@ func (s *zoneSizeState) pendingSince() (time.Time, bool) {
 // a broadcaster for sending those files to all of its pods that are subscribed, and errors
 // that may have occurred while applying configuration.
 type Deployment struct {
-	// appliedConfigVersion is the hash of the last configuration applied without error. It is separate
-	// from configVersion so that a failed apply is resent, rather than skipped as unchanged.
+	latestConfigError    error
+	broadcaster          broadcast.Broadcaster
+	latestUpstreamError  error
+	zoneSizeOverrides    map[string]*zoneSizeState
+	podStatuses          map[string]error
+	variants             map[LocalityKey]VariantFiles
+	configFileHash       string
+	configVersion        string
+	imageVersion         string
+	gatewayName          string
 	appliedConfigVersion string
-	// error that is set if a ConfigApply call failed for a Pod. This is needed
-	// because if subsequent upstream API calls are made within the same update event,
-	// and are successful, the previous error would be lost in the podStatuses map.
-	// It's used to preserve the error for when we write status after fully updating nginx.
-	latestConfigError error
-	broadcaster       broadcast.Broadcaster
-	// error that is set when at least one upstream API call failed for a Pod.
-	// This is needed because subsequent API calls within the same update event could succeed,
-	// and therefore the previous error would be lost in the podStatuses map. It's used to preserve
-	// the error for when we write status after fully updating nginx.
-	latestUpstreamError error
-	// zoneSizeOverrides is a map of upstream names to their current effective zone size state.
-	zoneSizeOverrides map[string]*zoneSizeState
-	// podStatuses is a map of all Pods for this Deployment and the most recent error
-	// (or nil if successful) that occurred on a config call to the nginx agent.
-	podStatuses   map[string]error
-	configVersion string
-	imageVersion  string
-	// gatewayName is the name of the Gateway associated with this Deployment.
-	gatewayName      string
-	nginxPlusActions []*pb.NGINXPlusAction
-	fileOverviews    []*pb.File
-
-	// configApplyFiles are files whose changes trigger a
-	// ConfigApplyRequest to the agent, triggers an NGINX reload.
-	configApplyFiles []File
-	// contentUpdateFiles are files whose changes trigger a
-	// ContentUpdateRequest to the agent, updating file contents without an NGINX reload.
-	contentUpdateFiles []File
-
-	configFileHash string
-
-	latestFileNames []string
-	// mountedFileNames are file names that the control plane has deterministically resolved from
-	// user-provided volume mounts (e.g. the data keys of a Secret or ConfigMap backing a volume).
-	mountedFileNames []string
-	volumeMounts     []v1.VolumeMount
-
-	FileLock sync.RWMutex
-	errLock  sync.RWMutex
-	zoneLock sync.RWMutex
+	fileOverviews        []*pb.File
+	contentUpdateFiles   []File
+	configApplyFiles     []File
+	latestFileNames      []string
+	mountedFileNames     []string
+	volumeMounts         []v1.VolumeMount
+	nginxPlusActions     []*pb.NGINXPlusAction
+	FileLock             sync.RWMutex
+	errLock              sync.RWMutex
+	zoneLock             sync.RWMutex
 }
 
 // newDeployment returns a new Deployment object.
@@ -467,6 +445,43 @@ func (d *Deployment) GetFile(name, hash string) ([]byte, string, bool) {
 	return nil, "", false
 }
 
+// SetFilesWithVariants updates the nginx files, variant files, and fileOverviews for the deployment
+// and returns the message to send.
+// The deployment FileLock MUST already be locked before calling this function.
+func (d *Deployment) SetFilesWithVariants(
+	configApplyFiles, contentUpdateFiles []File,
+	volumeMounts []v1.VolumeMount,
+	mountedFileNames []string,
+	localityFiles map[LocalityKey]LocalityFiles,
+) *broadcast.NginxAgentMessage {
+	d.configApplyFiles = configApplyFiles
+	d.contentUpdateFiles = contentUpdateFiles
+	d.volumeMounts = volumeMounts
+	d.mountedFileNames = mountedFileNames
+
+	d.variants = make(map[LocalityKey]VariantFiles)
+	unmanagedFiles := d.buildUnmanagedFiles()
+
+	for key, files := range localityFiles {
+		overviews := make([]*pb.File, 0, len(files.ConfigApplyFiles)+len(files.ContentUpdateFiles)+len(unmanagedFiles))
+		for _, f := range files.ConfigApplyFiles {
+			overviews = append(overviews, &pb.File{FileMeta: f.Meta})
+		}
+		for _, f := range files.ContentUpdateFiles {
+			overviews = append(overviews, &pb.File{FileMeta: f.Meta})
+		}
+		overviews = append(overviews, unmanagedFiles...)
+		d.variants[key] = VariantFiles{
+			ConfigApplyFiles:   files.ConfigApplyFiles,
+			ContentUpdateFiles: files.ContentUpdateFiles,
+			FileOverviews:      overviews,
+			ConfigVersion:      filesHelper.GenerateConfigVersion(overviews),
+		}
+	}
+
+	return d.rebuildFileOverviews()
+}
+
 // SetFiles updates the nginx files and fileOverviews for the deployment and returns the message to send.
 // The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) SetFiles(
@@ -474,12 +489,7 @@ func (d *Deployment) SetFiles(
 	volumeMounts []v1.VolumeMount,
 	mountedFileNames []string,
 ) *broadcast.NginxAgentMessage {
-	d.configApplyFiles = configApplyFiles
-	d.contentUpdateFiles = contentUpdateFiles
-	d.volumeMounts = volumeMounts
-	d.mountedFileNames = mountedFileNames
-
-	return d.rebuildFileOverviews()
+	return d.SetFilesWithVariants(configApplyFiles, contentUpdateFiles, volumeMounts, mountedFileNames, nil)
 }
 
 // SetNGINXPlusActions updates the deployment's latest NGINX Plus Actions to perform if using NGINX Plus.
@@ -562,6 +572,25 @@ func (d *Deployment) rebuildFileOverviews() *broadcast.NginxAgentMessage {
 
 	newConfigVersion := filesHelper.GenerateConfigVersion(fileOverviews)
 
+	if len(d.variants) > 0 {
+		keys := make([]LocalityKey, 0, len(d.variants))
+		for key := range d.variants {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].Zone != keys[j].Zone {
+				return keys[i].Zone < keys[j].Zone
+			}
+			return keys[i].NodeName < keys[j].NodeName
+		})
+		versions := make([]string, 0, 1+len(keys))
+		versions = append(versions, newConfigVersion)
+		for _, k := range keys {
+			versions = append(versions, fmt.Sprintf("%s/%s:%s", k.Zone, k.NodeName, d.variants[k].ConfigVersion))
+		}
+		newConfigVersion = filesHelper.GenerateHash([]byte(strings.Join(versions, ",")))
+	}
+
 	d.errLock.RLock()
 	appliedConfigVersion := d.appliedConfigVersion
 	d.errLock.RUnlock()
@@ -608,6 +637,26 @@ func (d *Deployment) buildConfigFileOverviews() []*pb.File {
 	configFileOverviews := make([]*pb.File, 0, len(d.configApplyFiles))
 	for _, f := range d.configApplyFiles {
 		configFileOverviews = append(configFileOverviews, &pb.File{FileMeta: f.Meta})
+	}
+
+	if len(d.variants) > 0 {
+		keys := make([]LocalityKey, 0, len(d.variants))
+		for k := range d.variants {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			if keys[i].Zone != keys[j].Zone {
+				return keys[i].Zone < keys[j].Zone
+			}
+			return keys[i].NodeName < keys[j].NodeName
+		})
+
+		for _, key := range keys {
+			v := d.variants[key]
+			for _, file := range v.ConfigApplyFiles {
+				configFileOverviews = append(configFileOverviews, &pb.File{FileMeta: file.Meta})
+			}
+		}
 	}
 
 	configFileOverviews = append(configFileOverviews, d.buildUnmanagedFiles()...)
@@ -738,4 +787,101 @@ func (d *DeploymentStore) Range(f func(types.NamespacedName, *Deployment) bool) 
 
 		return f(nsName, deployment)
 	})
+}
+
+// LocalityKey uniquely identifies NGINX data-plane configuration variants by node and zone.
+type LocalityKey struct {
+	NodeName string
+	Zone     string
+}
+
+// LocalityFiles holds the configuration files (both base apply files and dynamic update files)
+// that correspond to a specific locality.
+type LocalityFiles struct {
+	ConfigApplyFiles   []File
+	ContentUpdateFiles []File
+}
+
+// VariantFiles holds the fully pre-compiled and hashed NGINX configuration files and overviews
+// for a specific node/zone locality.
+type VariantFiles struct {
+	ConfigVersion      string
+	ConfigApplyFiles   []File
+	ContentUpdateFiles []File
+	FileOverviews      []*pb.File
+}
+
+// GetVariantOverviews retrieves the file overviews and version for the specific configuration variant
+// matching the agent's locality. Returns false if no matching variant is found.
+// The deployment FileLock MUST already be locked before calling this function.
+func (d *Deployment) GetVariantOverviews(nodeName, zone string) ([]*pb.File, string, bool) {
+	d.FileLock.RLock()
+	defer d.FileLock.RUnlock()
+
+	if d.variants == nil {
+		return nil, "", false
+	}
+	if nodeName != "" {
+		key := LocalityKey{NodeName: nodeName, Zone: zone}
+		if v, ok := d.variants[key]; ok {
+			return v.FileOverviews, v.ConfigVersion, true
+		}
+	}
+	if zone != "" {
+		key := LocalityKey{NodeName: "", Zone: zone}
+		if v, ok := d.variants[key]; ok {
+			return v.FileOverviews, v.ConfigVersion, true
+		}
+	}
+
+	return nil, "", false
+}
+
+// GetVariantFile retrieves the binary contents and hash of a specific file inside the locality-matching
+// configuration variant. Returns false if the file or variant is not found.
+// The deployment FileLock MUST already be locked before calling this function.
+func (d *Deployment) GetVariantFile(nodeName, zone, name, hash string) ([]byte, string, bool) {
+	d.FileLock.RLock()
+	defer d.FileLock.RUnlock()
+
+	if d.variants != nil {
+		if nodeName != "" {
+			key := LocalityKey{NodeName: nodeName, Zone: zone}
+			if v, ok := d.variants[key]; ok {
+				if contents, fileHash, found := findFileInLists(v.ConfigApplyFiles, v.ContentUpdateFiles, name, hash); found {
+					return contents, fileHash, true
+				}
+			}
+		}
+
+		if zone != "" {
+			key := LocalityKey{NodeName: "", Zone: zone}
+			if v, ok := d.variants[key]; ok {
+				if contents, fileHash, found := findFileInLists(
+					v.ConfigApplyFiles,
+					v.ContentUpdateFiles,
+					name,
+					hash,
+				); found {
+					return contents, fileHash, true
+				}
+			}
+		}
+	}
+
+	return d.GetFile(name, hash)
+}
+
+func findFileInLists(applyFiles, updateFiles []File, name, hash string) ([]byte, string, bool) {
+	for _, files := range [][]File{applyFiles, updateFiles} {
+		for _, file := range files {
+			if name == file.Meta.GetName() {
+				if hash == file.Meta.GetHash() {
+					return file.Contents, file.Meta.GetHash(), true
+				}
+				return nil, file.Meta.GetHash(), false
+			}
+		}
+	}
+	return nil, "", false
 }

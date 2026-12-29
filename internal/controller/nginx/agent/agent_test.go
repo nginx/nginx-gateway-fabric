@@ -52,7 +52,7 @@ func TestUpdateConfig(t *testing.T) {
 			fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return true }
 
 			plus := false
-			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, plus)
+			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, plus, false)
 			deployment := &Deployment{
 				broadcaster: fakeBroadcaster,
 				podStatuses: make(map[string]error),
@@ -71,7 +71,7 @@ func TestUpdateConfig(t *testing.T) {
 				deployment.SetPodErrorStatus("pod1", testErr)
 			}
 
-			pushed := updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+			pushed := updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 
 			g.Expect(pushed).To(BeTrue())
 			g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
@@ -84,7 +84,7 @@ func TestUpdateConfig(t *testing.T) {
 				// ensure that the error is cleared after the next config is applied
 				deployment.SetPodErrorStatus("pod1", nil)
 				file.Meta.Hash = "5678"
-				g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)).To(BeTrue())
+				g.Expect(updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)).To(BeTrue())
 				g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 			} else {
 				g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
@@ -101,7 +101,7 @@ func TestUpdateConfig_ContentUpdateRequest(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, false)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -126,7 +126,7 @@ func TestUpdateConfig_ContentUpdateRequest(t *testing.T) {
 	}
 
 	// First apply: both config and secret files. Should be a ConfigApplyRequest.
-	pushed := updater.UpdateConfig(deployment, []File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil)
+	pushed := updater.UpdateConfig(deployment, []File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil, nil)
 	g.Expect(pushed).To(BeTrue())
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
 	g.Expect(fakeBroadcaster.SendCalls()[0].NginxAgentMessage.Type).To(Equal(broadcast.ConfigApplyRequest))
@@ -135,7 +135,7 @@ func TestUpdateConfig_ContentUpdateRequest(t *testing.T) {
 	secretFile.Meta.Hash = "secrethash2"
 	secretFile.Contents = []byte("cert-data-v2")
 
-	pushed = updater.UpdateConfig(deployment, []File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil)
+	pushed = updater.UpdateConfig(deployment, []File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil, nil)
 	// ContentUpdateRequest was sent to the agent.
 	// UpdateConfig returns false as no NGINX reload occurred.
 	g.Expect(pushed).To(BeFalse())
@@ -144,7 +144,7 @@ func TestUpdateConfig_ContentUpdateRequest(t *testing.T) {
 
 	// The config version should still be recorded so the same files aren't re-sent.
 	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
-	pushed = updater.UpdateConfig(deployment, []File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil)
+	pushed = updater.UpdateConfig(deployment, []File{configFile}, []File{secretFile}, []v1.VolumeMount{}, nil, nil)
 	g.Expect(pushed).To(BeFalse())
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2)) // no new send
 }
@@ -157,7 +157,7 @@ func TestUpdateConfig_NoChange(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, false)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -173,12 +173,12 @@ func TestUpdateConfig_NoChange(t *testing.T) {
 	}
 
 	// First call successfully applies the configuration.
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
 	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 
 	// Call UpdateConfig again with the same (unchanged) files.
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 
 	// Verify that no new configuration was sent, since the last attempt with this
 	// exact configuration already succeeded.
@@ -198,7 +198,7 @@ func TestUpdateConfig_RetriesAfterFailedApply(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, false)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -222,26 +222,26 @@ func TestUpdateConfig_RetriesAfterFailedApply(t *testing.T) {
 
 	// First attempt: the desired configuration is sent, but the error above means the apply
 	// is considered failed, so it must not be committed as applied.
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
 	g.Expect(deployment.GetLatestConfigError()).To(Equal(testErr))
 
 	// Second attempt with the exact same (still-desired, never-successfully-applied)
 	// configuration must be retried, not dropped as "no changes".
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
 	g.Expect(deployment.GetLatestConfigError()).To(Equal(testErr))
 
 	// Once the transient failure clears (e.g. DNS recovers), the same configuration succeeds
 	// and is committed as applied.
 	deployment.SetPodErrorStatus("pod1", nil)
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(3))
 	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 
 	// Further calls with the same, now-successfully-applied configuration should not resend.
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(3))
 }
 
@@ -250,7 +250,7 @@ func TestUpdateConfig_ResendsAfterInitialApplyFailure(t *testing.T) {
 	g := NewWithT(t)
 
 	fakeBroadcaster := newFakeBroadcaster()
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, false, false)
 
 	deployment := &Deployment{
 		broadcaster: fakeBroadcaster,
@@ -265,7 +265,7 @@ func TestUpdateConfig_ResendsAfterInitialApplyFailure(t *testing.T) {
 		Contents: []byte("test content"),
 	}
 
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(1))
 	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 
@@ -275,16 +275,16 @@ func TestUpdateConfig_ResendsAfterInitialApplyFailure(t *testing.T) {
 	deployment.SetLatestConfigError(applyErr)
 	deployment.InvalidateAppliedConfigVersion()
 
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(2))
 	g.Expect(deployment.GetLatestConfigError()).To(Equal(applyErr))
 
 	deployment.SetPodErrorStatus("pod2", nil)
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(3))
 	g.Expect(deployment.GetLatestConfigError()).ToNot(HaveOccurred())
 
-	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil)
+	updater.UpdateConfig(deployment, []File{file}, nil, []v1.VolumeMount{}, nil, nil)
 	g.Expect(fakeBroadcaster.SendCalls()).To(HaveLen(3))
 }
 
@@ -329,7 +329,7 @@ func TestUpdateUpstreamServers(t *testing.T) {
 
 			fakeBroadcaster := newFakeBroadcaster()
 
-			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, test.plus)
+			updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, test.plus, false)
 			updater.retryTimeout = 0
 
 			deployment := &Deployment{
@@ -477,7 +477,7 @@ func TestUpdateUpstreamServers_NoListenersCachesActions(t *testing.T) {
 	// DeploymentBroadcaster.Send's real behavior when there are no listeners.
 	fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return false }
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true, false)
 	updater.retryTimeout = 0
 
 	deployment := &Deployment{
@@ -515,7 +515,7 @@ func TestUpdateUpstreamServers_NoChange(t *testing.T) {
 
 	fakeBroadcaster := newFakeBroadcaster()
 
-	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true)
+	updater := NewNginxUpdater(logr.Discard(), fake.NewFakeClient(), &status.Queue{}, nil, nil, true, false)
 	updater.retryTimeout = 0
 
 	deployment := &Deployment{

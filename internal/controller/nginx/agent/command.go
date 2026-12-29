@@ -44,14 +44,15 @@ type ConfigRetryScheduler interface {
 // commandService handles the connection and subscription to the data plane agent.
 type commandService struct {
 	pb.CommandServiceServer
-	nginxDeployments  *DeploymentStore
-	statusQueue       *status.Queue
-	resetConnChan     <-chan struct{}
-	connTracker       agentgrpc.ConnectionsTracker
-	k8sReader         client.Reader
-	configRetry       ConfigRetryScheduler
-	logger            logr.Logger
-	connectionTimeout time.Duration
+	nginxDeployments     *DeploymentStore
+	statusQueue          *status.Queue
+	resetConnChan        <-chan struct{}
+	connTracker          agentgrpc.ConnectionsTracker
+	k8sReader            client.Reader
+	configRetry          ConfigRetryScheduler
+	logger               logr.Logger
+	connectionTimeout    time.Duration
+	topologyAwareRouting bool
 }
 
 func newCommandService(
@@ -141,11 +142,27 @@ func (cs *commandService) CreateConnection(
 		return response, grpcStatus.Errorf(codes.PermissionDenied, "error getting pod owner: %s", err.Error())
 	}
 
+	nodeName, zone := "", ""
+	// If topology-aware routing is enabled, retrieve the specific node name and topology zone
+	// of the registering NGINX pod so we can map its gRPC connection to the correct locality.
+	if cs.topologyAwareRouting {
+		var err error
+		nodeName, zone, err = cs.podLocality(ctx, types.NamespacedName{
+			Namespace: name.Namespace,
+			Name:      podName,
+		})
+		if err != nil {
+			cs.logger.Error(err, "Could not determine NGINX pod locality")
+		}
+	}
+
 	conn := agentgrpc.Connection{
 		ParentName: name,
 		ParentType: depType,
 		InstanceID: getNginxInstanceID(resource.GetInstances()),
 		PodName:    podName,
+		NodeName:   nodeName,
+		Zone:       zone,
 	}
 	cs.connTracker.Track(grpcInfo.ConnectionKey(), conn)
 
@@ -268,22 +285,24 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 			var req *pb.ManagementPlaneRequest
 			switch msg.Type {
 			case broadcast.ConfigApplyRequest:
-				req = buildRequest(msg.FileOverviews, conn.InstanceID, msg.ConfigVersion)
+				overviews, version := cs.resolveFileOverviews(deployment, *conn, msg.FileOverviews, msg.ConfigVersion)
+				req = buildRequest(overviews, conn.InstanceID, version)
 				cs.logger.V(1).Info(
 					"Sending configuration to agent",
 					"requestType", msg.Type,
 					"uuid", grpcInfo.UUID,
 					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-					"numberOfFiles", len(msg.FileOverviews),
+					"numberOfFiles", len(overviews),
 				)
 			case broadcast.ContentUpdateRequest:
-				req = buildContentUpdateRequest(msg.FileOverviews, conn.InstanceID)
+				overviews, _ := cs.resolveFileOverviews(deployment, *conn, msg.FileOverviews, msg.ConfigVersion)
+				req = buildContentUpdateRequest(overviews, conn.InstanceID)
 				cs.logger.V(1).Info(
 					"Sending file content update to agent",
 					"requestType", msg.Type,
 					"uuid", grpcInfo.UUID,
 					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-					"numberOfFiles", len(msg.FileOverviews),
+					"numberOfFiles", len(overviews),
 				)
 			case broadcast.APIRequest:
 				req = buildPlusAPIRequest(msg.NGINXPlusAction, conn.InstanceID)
@@ -444,6 +463,7 @@ func (cs *commandService) setInitialConfig(
 	}
 
 	fileOverviews, configVersion := deployment.GetFileOverviews()
+	fileOverviews, configVersion = cs.resolveFileOverviews(deployment, *conn, fileOverviews, configVersion)
 
 	cs.logger.Info(
 		"Sending initial configuration to agent",
@@ -929,4 +949,62 @@ func (*commandService) UpdateDataPlaneHealth(
 	*pb.UpdateDataPlaneHealthRequest,
 ) (*pb.UpdateDataPlaneHealthResponse, error) {
 	return &pb.UpdateDataPlaneHealthResponse{}, nil
+}
+
+// podLocality returns the node name and zone for the given pod, or empty strings if the pod is not scheduled yet.
+func (cs *commandService) podLocality(
+	ctx context.Context,
+	podName types.NamespacedName,
+) (nodeName, zone string, err error) {
+	var pod v1.Pod
+	if err := cs.k8sReader.Get(ctx, podName, &pod); err != nil {
+		return "", "", fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
+	}
+
+	nodeName = pod.Spec.NodeName
+	if nodeName == "" {
+		return "", "", nil
+	}
+
+	var nodes v1.NodeList
+	if err := cs.k8sReader.List(
+		ctx,
+		&nodes,
+		client.MatchingFields{"metadata.name": nodeName},
+	); err != nil {
+		return nodeName, "", fmt.Errorf(
+			"failed to list Node %q for pod %s: %w",
+			nodeName,
+			podName.String(),
+			err,
+		)
+	}
+
+	if len(nodes.Items) == 0 {
+		return nodeName, "", fmt.Errorf(
+			"node %q for pod %s not found",
+			nodeName,
+			podName.String(),
+		)
+	}
+
+	zone = nodes.Items[0].Labels[v1.LabelTopologyZone]
+
+	return nodeName, zone, nil
+}
+
+// resolveFileOverviews intercepts the file overview mapping for the agent. If topology-aware routing
+// is enabled, it returns the specific file list and version matching the agent's node and zone.
+func (cs *commandService) resolveFileOverviews(
+	deployment *Deployment,
+	conn agentgrpc.Connection,
+	baseOverviews []*pb.File,
+	baseVersion string,
+) ([]*pb.File, string) {
+	if cs.topologyAwareRouting {
+		if locOverviews, locVersion, found := deployment.GetVariantOverviews(conn.NodeName, conn.Zone); found {
+			return locOverviews, locVersion
+		}
+	}
+	return baseOverviews, baseVersion
 }

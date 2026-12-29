@@ -34,6 +34,7 @@ type ServiceResolver interface {
 		svcNsName types.NamespacedName,
 		svcPort v1.ServicePort,
 		allowedAddressType []discoveryV1.AddressType,
+		locality Locality,
 	) ([]Endpoint, error)
 }
 
@@ -49,6 +50,14 @@ type Endpoint struct {
 	Resolve bool
 	// Weight is the weight for load balancing, used for TCPRoute/UDPRoute multi-backend support.
 	Weight int32
+}
+
+// Locality identifies the node and zone of an NGINX data-plane pod.
+type Locality struct {
+	// NodeName is the Kubernetes Node name where the NGINX pod is scheduled.
+	NodeName string
+	// Zone is the topology zone label of the Node.
+	Zone string
 }
 
 // ServiceResolverImpl implements ServiceResolver.
@@ -70,6 +79,7 @@ func (e *ServiceResolverImpl) Resolve(
 	svcNsName types.NamespacedName,
 	svcPort v1.ServicePort,
 	allowedAddressType []discoveryV1.AddressType,
+	locality Locality,
 ) ([]Endpoint, error) {
 	if svcPort.Port == 0 || svcNsName.Name == "" || svcNsName.Namespace == "" {
 		panic(fmt.Errorf("expected the following fields to be non-empty: name: %s, ns: %s, port: %d",
@@ -107,6 +117,7 @@ func (e *ServiceResolverImpl) Resolve(
 		endpointSliceList,
 		initEndpointSetWithCalculatedSize,
 		allowedAddressType,
+		locality,
 	)
 }
 
@@ -147,12 +158,15 @@ func resolveEndpoints(
 	endpointSliceList discoveryV1.EndpointSliceList,
 	initEndpointsSet initEndpointSetFunc,
 	allowedAddressType []discoveryV1.AddressType,
+	locality Locality,
 ) ([]Endpoint, error) {
 	filteredSlices := filterEndpointSliceList(endpointSliceList, svcPort, allowedAddressType)
 
 	if len(filteredSlices) == 0 {
 		return nil, fmt.Errorf("no valid endpoints found for Service %s and port %d", svcNsName, svcPort.Port)
 	}
+
+	allowedAddresses := getTopologyAllowedAddresses(logger, svcNsName, filteredSlices, locality)
 
 	// Endpoints may be duplicated across multiple EndpointSlices.
 	// Using a set to prevent returning duplicate endpoints.
@@ -174,6 +188,11 @@ func resolveEndpoints(
 			endpointPort := findPort(eps.Ports, svcPort)
 
 			for _, address := range endpoint.Addresses {
+				if allowedAddresses != nil {
+					if _, ok := allowedAddresses[address]; !ok {
+						continue
+					}
+				}
 				ep := Endpoint{Address: address, Port: endpointPort, IPv6: ipv6}
 				endpointSet[ep] = struct{}{}
 			}
@@ -513,4 +532,115 @@ func WithExpectedSecretKey(key string) ResolveOption {
 	return func(o *resolveOptions) {
 		o.expectedSecretKey = key
 	}
+}
+
+func getTopologyAllowedAddresses(
+	logger logr.Logger,
+	svcNsName types.NamespacedName,
+	endpointSlices []discoveryV1.EndpointSlice,
+	locality Locality,
+) map[string]struct{} {
+	if locality.NodeName == "" && locality.Zone == "" {
+		return nil
+	}
+
+	var candidates []discoveryV1.Endpoint
+	for _, endpointSlice := range endpointSlices {
+		for _, endpoint := range endpointSlice.Endpoints {
+			if endpointReady(endpoint) {
+				candidates = append(candidates, endpoint)
+			}
+		}
+	}
+
+	filtered, mode := filterEndpointsByTopologyHints(candidates, locality)
+	if mode == "" || len(filtered) == 0 {
+		return nil
+	}
+
+	logger.V(1).Info(
+		"Applied topology routing hints",
+		"service", svcNsName,
+		"mode", mode,
+		"node", locality.NodeName,
+		"zone", locality.Zone,
+		"keptEndpoints", len(filtered),
+		"totalEndpoints", len(candidates),
+	)
+
+	allowedAddresses := make(map[string]struct{})
+	for _, endpoint := range filtered {
+		for _, address := range endpoint.Addresses {
+			allowedAddresses[address] = struct{}{}
+		}
+	}
+	return allowedAddresses
+}
+
+func filterEndpointsByTopologyHints(
+	endpoints []discoveryV1.Endpoint,
+	locality Locality,
+) ([]discoveryV1.Endpoint, string) {
+	if len(endpoints) == 0 || (locality.NodeName == "" && locality.Zone == "") {
+		return endpoints, ""
+	}
+
+	allHaveNodeHints := locality.NodeName != ""
+	hasEndpointForNode := false
+	allHaveZoneHints := locality.Zone != ""
+	hasEndpointForZone := false
+
+	for _, ep := range endpoints {
+		if ep.Hints == nil || len(ep.Hints.ForNodes) == 0 {
+			allHaveNodeHints = false
+		} else if endpointHintedForNode(ep, locality.NodeName) {
+			hasEndpointForNode = true
+		}
+		if ep.Hints == nil || len(ep.Hints.ForZones) == 0 {
+			allHaveZoneHints = false
+		} else if endpointHintedForZone(ep, locality.Zone) {
+			hasEndpointForZone = true
+		}
+	}
+
+	switch {
+	case allHaveNodeHints && hasEndpointForNode:
+		return slices.DeleteFunc(slices.Clone(endpoints), func(ep discoveryV1.Endpoint) bool {
+			return !endpointHintedForNode(ep, locality.NodeName)
+		}), v1.ServiceTrafficDistributionPreferSameNode
+	case allHaveZoneHints && hasEndpointForZone:
+		return slices.DeleteFunc(slices.Clone(endpoints), func(ep discoveryV1.Endpoint) bool {
+			return !endpointHintedForZone(ep, locality.Zone)
+		}), v1.ServiceTrafficDistributionPreferSameZone
+	default:
+		return endpoints, ""
+	}
+}
+
+func endpointHintedForNode(endpoint discoveryV1.Endpoint, nodeName string) bool {
+	if nodeName == "" || endpoint.Hints == nil {
+		return false
+	}
+
+	for _, node := range endpoint.Hints.ForNodes {
+		if node.Name == nodeName {
+			return true
+		}
+	}
+
+	return false
+}
+
+func endpointHintedForZone(endpoint discoveryV1.Endpoint, zone string) bool {
+	if zone == "" || endpoint.Hints == nil {
+		return false
+	}
+
+	for _, endpointZone := range endpoint.Hints.ForZones {
+		if endpointZone.Name == zone {
+			return true
+		}
+	}
+
+	return false
 }

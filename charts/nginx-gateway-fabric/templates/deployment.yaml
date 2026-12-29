@@ -167,6 +167,9 @@ spec:
         {{- if .Values.nginxGateway.externalLoadBalancer.enable }}
         - --external-load-balancer
         {{- end }}
+        {{- if .Values.nginxGateway.topologyAwareRouting.enable }}
+        - --enable-topology-aware-routing
+        {{- end }}
         {{- if .Capabilities.APIVersions.Has "security.openshift.io/v1/SecurityContextConstraints" }}
         - --nginx-scc={{ include "nginx-gateway.scc-name" . }}-nginx
         {{- end}}
