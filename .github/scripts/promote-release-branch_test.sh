@@ -131,9 +131,28 @@ GH_ARTIFACTS="${TMP}/artifacts.json"
 cat >"${TMP}/gh2" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${GH_LOG}"
+if [ -n "${GH_FAIL_TIMES:-}" ]; then
+    calls=$(($(cat "${GH_CALLS}" 2>/dev/null || echo 0) + 1))
+    echo "${calls}" >"${GH_CALLS}"
+    if [ "${calls}" -le "${GH_FAIL_TIMES}" ]; then
+        if [ "$1 $2" = "run download" ] && [ -n "${GH_PARTIAL_DIR:-}" ]; then
+            mkdir -p "${GH_PARTIAL_DIR}" && printf 'corrupt' >"${GH_PARTIAL_DIR}/release-manifest.json"
+        fi
+        echo "gh: Server Error (HTTP 502)" >&2
+        exit 1
+    fi
+fi
 case "$1 $2" in
 "api repos/"*"/actions/artifacts"*)
     jq -r "${4}" <"${GH_ARTIFACTS}"
+    ;;
+"api repos/"*"/git/ref/heads/"*)
+    if [ -n "${GH_REF_SEQUENCE:-}" ]; then
+        calls=$(($(cat "${GH_CALLS}" 2>/dev/null || echo 0) + 1))
+        echo "${calls}" >"${GH_CALLS}"
+        sha="$(sed -n "${calls}p" "${GH_REF_SEQUENCE}")"
+        [ -n "${sha}" ] && printf '{"object":{"sha":"%s"}}\n' "${sha}" | jq -r "${4}"
+    fi
     ;;
 "run download")
     dir=""; while [ $# -gt 0 ]; do [ "$1" = "--dir" ] && dir="$2"; shift; done
@@ -154,9 +173,9 @@ cat >"${GH_ARTIFACTS}" <<'EOF'
 EOF
 
 with_stub() {
-    GH="${TMP}/gh2" GH_LOG="${GH_LOG}" GH_ARTIFACTS="${GH_ARTIFACTS}" \
-        MIRROR_REPO="example-org/the-mirror" PUBLIC_REPO="example-org/public" GH_FIXTURE="${GH_FIXTURE:-${FIX}}" \
-        RELEASE_BRANCH="release-2.8" PUBLISH_WORKFLOW="release-publish.yml" "$@"
+    GH="${TMP}/gh2" GH_LOG="${GH_LOG}" GH_CALLS="${TMP}/gh.calls" GH_ARTIFACTS="${GH_ARTIFACTS}" \
+        RETRY_SLEEP=0 MIRROR_REPO="example-org/the-mirror" PUBLIC_REPO="example-org/public" \
+        GH_FIXTURE="${GH_FIXTURE:-${FIX}}" RELEASE_BRANCH="release-2.8" PUBLISH_WORKFLOW="release-publish.yml" "$@"
 }
 
 got="$(with_stub find_prep_run v2.8.0)"
@@ -300,7 +319,7 @@ cat >"${TMP}/git-nofetch" <<'STUB'
 exec git "$@"
 STUB
 chmod +x "${TMP}/git-nofetch"
-out="$(cd "${REPO}" && GIT="${TMP}/git-nofetch" GH="${TMP}/gh" "${SCRIPT}" \
+out="$(cd "${REPO}" && RETRY_SLEEP=0 GIT="${TMP}/git-nofetch" GH="${TMP}/gh" "${SCRIPT}" \
     --release-branch release-2.8 --no-dispatch 2>&1)"
 rc=$?
 if [ "${rc}" -ne 0 ] && grep -q "could not fetch release-2.8" <<<"${out}" &&
@@ -308,6 +327,43 @@ if [ "${rc}" -ne 0 ] && grep -q "could not fetch release-2.8" <<<"${out}" &&
     ok "a failed public fetch is reported as a fetch failure, not a divergence"
 else
     no "a failed public fetch is reported as a fetch failure, not a divergence" "rc ${rc}: ${out}"
+fi
+
+# Transient API errors are retried for find_prep_run and fetch_manifest.
+rm -f "${TMP}/gh.calls"
+got="$(GH_FAIL_TIMES=2 with_stub find_prep_run v2.8.0 2>/dev/null)"
+if [ "${got}" = "33" ]; then ok "find_prep_run retries transient API errors"; else
+    no "find_prep_run retries transient API errors" "want 33, got '${got}'"
+fi
+
+rm -f "${TMP}/gh.calls"
+d_retry="${TMP}/dl-retry"
+(GH_FAIL_TIMES=1 GH_PARTIAL_DIR="${d_retry}" with_stub fetch_manifest 33 v2.8.0 "${d_retry}") >/dev/null 2>&1
+rc=$?
+if [ "${rc}" -eq 0 ] && grep -q '"schema_version":1' "${d_retry}/release-manifest.json"; then
+    ok "fetch_manifest cleans partial files and retries transient download failures"
+else
+    no "fetch_manifest cleans partial files and retries transient download failures" "rc ${rc}"
+fi
+
+# confirm_landed polls through stale SHAs after git push and fails if it never lands.
+OLD_SHA="$(sha_of public-at-base)"
+printf '%s\n%s\n%s\n' "${OLD_SHA}" "${OLD_SHA}" "${INTERNAL_SHA}" >"${TMP}/ref-seq"
+rm -f "${TMP}/gh.calls"
+(GH_REF_SEQUENCE="${TMP}/ref-seq" with_stub confirm_landed "${INTERNAL_SHA}") >/dev/null 2>&1
+rc=$?
+if [ "${rc}" -eq 0 ]; then ok "confirm_landed polls until the pushed SHA appears on the ref API"; else
+    no "confirm_landed polls until the pushed SHA appears on the ref API" "rc ${rc}"
+fi
+
+printf '%s\n%s\n%s\n%s\n' "${OLD_SHA}" "${OLD_SHA}" "${OLD_SHA}" "${OLD_SHA}" >"${TMP}/ref-stale"
+rm -f "${TMP}/gh.calls"
+out="$( (GH_REF_SEQUENCE="${TMP}/ref-stale" with_stub confirm_landed "${INTERNAL_SHA}") 2>&1)"
+rc=$?
+if [ "${rc}" -eq 1 ] && grep -q "the push did not land" <<<"${out}"; then
+    ok "confirm_landed fails when the ref stays stale across all attempts"
+else
+    no "confirm_landed fails when the ref stays stale across all attempts" "rc ${rc}: ${out}"
 fi
 
 printf '\npassed=%d failed=%d\n' "${PASSED}" "${FAILED}"

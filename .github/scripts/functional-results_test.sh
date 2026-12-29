@@ -22,21 +22,34 @@ no() {
     FAILED=$((FAILED + 1))
 }
 
-# gh prints the fixture through the --jq filter it was given, as gh does.
+# gh slices the fixture by per_page and page, then runs the --jq filter, as gh does.
 GH_LOG="${TMP}/gh.log"
 cat >"${TMP}/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${GH_LOG}"
 [ -n "${GH_FAIL:-}" ] && { echo "gh: HTTP 502: Bad Gateway" >&2; exit 1; }
-# GH_FAIL_TIMES=n fails the first n calls, counted in GH_CALLS.
-if [ -n "${GH_FAIL_TIMES:-}" ]; then
+endpoint=""
+filter=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --jq) filter="$2"; shift 2 ;;
+    repos/*) endpoint="$1"; shift ;;
+    *) shift ;;
+    esac
+done
+page="$(sed -n 's/.*[?&]page=\([0-9]*\).*/\1/p' <<<"${endpoint}")"
+per_page="$(sed -n 's/.*[?&]per_page=\([0-9]*\).*/\1/p' <<<"${endpoint}")"
+page="${page:-1}"
+per_page="${per_page:-100}"
+# GH_FAIL_TIMES=n fails the first n matching calls (all calls, or only GH_FAIL_PAGE).
+if [ -n "${GH_FAIL_TIMES:-}" ] && { [ -z "${GH_FAIL_PAGE:-}" ] || [ "${page}" = "${GH_FAIL_PAGE}" ]; }; then
     calls=$(($(cat "${GH_CALLS}" 2>/dev/null || echo 0) + 1))
     echo "${calls}" >"${GH_CALLS}"
     [ "${calls}" -le "${GH_FAIL_TIMES}" ] && { echo "gh: HTTP 502: Bad Gateway" >&2; exit 1; }
 fi
-filter=""
-while [ $# -gt 0 ]; do [ "$1" = "--jq" ] && filter="$2"; shift; done
-jq -r "${filter}" <"${GH_JOBS}"
+start=$(( (page - 1) * per_page ))
+end=$(( start + per_page ))
+jq --argjson s "${start}" --argjson e "${end}" '{jobs: .jobs[$s:$e]}' <"${GH_JOBS}" | jq -r "${filter}"
 STUB
 chmod +x "${TMP}/gh"
 
@@ -77,19 +90,47 @@ n="$(grep -c . <<<"${out}")"
 if [ "${n}" = "4" ]; then ok "only functional legs are listed, not conformance or look-alike names"; else
     no "only functional legs are listed, not conformance or look-alike names" "${out}"
 fi
-if grep -q "actions/runs/42/jobs?filter=latest" "${GH_LOG}" && grep -q -- "--paginate" "${GH_LOG}"; then
-    ok "the latest attempt's jobs are read, every page"
+if grep -q "actions/runs/42/jobs?filter=latest" "${GH_LOG}" && grep -q "page=1" "${GH_LOG}"; then
+    ok "the latest attempt's jobs are read by page"
 else
-    no "the latest attempt's jobs are read, every page" "$(cat "${GH_LOG}")"
+    no "the latest attempt's jobs are read by page" "$(cat "${GH_LOG}")"
 fi
 if grep -q "per_page=20" "${GH_LOG}"; then ok "jobs are read 20 per page by default"; else
     no "jobs are read 20 per page by default" "$(cat "${GH_LOG}")"
 fi
 
+# Multi-page traversal across 7 jobs with per_page=3 reads pages 1, 2 and 3.
 : >"${GH_LOG}"
-run GH_JOBS="${TMP}/jobs.json" JOBS_PER_PAGE=7 >/dev/null 2>&1
-if grep -q "per_page=7" "${GH_LOG}"; then ok "JOBS_PER_PAGE sets the page size"; else
-    no "JOBS_PER_PAGE sets the page size" "$(cat "${GH_LOG}")"
+paged="$(run GH_JOBS="${TMP}/jobs.json" JOBS_PER_PAGE=3 2>/dev/null)"
+if [ "${paged}" = "${out}" ] && grep -q "page=1" "${GH_LOG}" && grep -q "page=2" "${GH_LOG}" && grep -q "page=3" "${GH_LOG}"; then
+    ok "multiple pages are combined into the full leg list"
+else
+    no "multiple pages are combined into the full leg list" "${paged}" "$(cat "${GH_LOG}")"
+fi
+
+# A 502 on page 2 retries only page 2 without re-fetching page 1.
+: >"${GH_LOG}"
+rm -f "${TMP}/gh.calls"
+p2_err="${TMP}/p2.err"
+p2_out="$(run GH_JOBS="${TMP}/jobs.json" JOBS_PER_PAGE=3 GH_FAIL_PAGE=2 GH_FAIL_TIMES=2 2>"${p2_err}")"
+rc=$?
+p1_calls="$(grep -c "page=1" "${GH_LOG}")"
+p2_calls="$(grep -c "page=2" "${GH_LOG}")"
+if [ "${rc}" -eq 0 ] && [ "${p2_out}" = "${out}" ] && [ ! -s "${p2_err}" ] &&
+    [ "${p1_calls}" = "1" ] && [ "${p2_calls}" = "3" ]; then
+    ok "a 502 on page 2 retries only page 2 without re-fetching page 1"
+else
+    no "a 502 on page 2 retries only page 2 without re-fetching page 1" \
+        "rc ${rc} p1=${p1_calls} p2=${p2_calls}" "$(cat "${GH_LOG}")"
+fi
+
+# Exact page boundary (7 jobs with per_page=7) stops cleanly on the empty next page.
+: >"${GH_LOG}"
+exact="$(run GH_JOBS="${TMP}/jobs.json" JOBS_PER_PAGE=7 2>/dev/null)"
+if [ "${exact}" = "${out}" ] && grep -q "per_page=7" "${GH_LOG}" && grep -q "page=2" "${GH_LOG}"; then
+    ok "JOBS_PER_PAGE sets the page size and stops cleanly on an exact page boundary"
+else
+    no "JOBS_PER_PAGE sets the page size and stops cleanly on an exact page boundary" "$(cat "${GH_LOG}")"
 fi
 
 run GH_JOBS="${TMP}/jobs.json" JOBS_PER_PAGE=101 >/dev/null 2>&1
