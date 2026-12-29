@@ -1,0 +1,69 @@
+# Collector for the MCP tracing test. Spans go to the debug exporter, so the test can read their attributes
+# from the logs, and to the span_metrics connector, which turns them into metrics with the MCP attributes as
+# labels. The prometheus exporter serves those metrics on port 8889, where the test scrapes them.
+# The contrib image is used because the k8s image doesn't include the prometheus exporter.
+mode: deployment
+replicaCount: 1
+image:
+  repository: otel/opentelemetry-collector-contrib
+command:
+  name: otelcol-contrib
+ports:
+  metrics:
+    enabled: true
+    containerPort: 8889
+    servicePort: 8889
+    protocol: TCP
+config:
+  exporters:
+    debug:
+      verbosity: detailed
+    prometheus:
+      endpoint: 0.0.0.0:8889
+  connectors:
+    span_metrics:
+      metrics_flush_interval: 2s
+      histogram:
+        explicit:
+          buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s]
+      dimensions:
+      - name: mcp.method.name
+      - name: gen_ai.tool.name
+      - name: gen_ai.operation.name
+      - name: error.type
+      - name: rpc.status_code
+      - name: mcp.client.name
+      - name: mcp.server.name
+      - name: team
+  extensions:
+    health_check: {}
+  processors:
+    batch: {}
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+  service:
+    extensions:
+    - health_check
+    pipelines:
+      traces:
+        exporters:
+        - debug
+        - span_metrics
+        receivers:
+        - otlp
+      metrics:
+        exporters:
+        - prometheus
+        receivers:
+        - span_metrics
+resources:
+  limits:
+    cpu: 250m
+    memory: 512Mi

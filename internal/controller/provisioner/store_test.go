@@ -401,6 +401,23 @@ func TestRegisterResourceInGatewayConfig(t *testing.T) {
 	// clear out resources before next test
 	store.deleteResourcesForGateway(nsName)
 
+	// Mgmt Bootstrap Secret — matched by fixed suffix NginxMgmtBootstrapSecretNameSuffix,
+	// no cfg.Gateway needed (eliminates the startup race condition).
+	mgmtBootstrapSecretMeta := metav1.ObjectMeta{
+		Name:      "gw-" + NginxMgmtBootstrapSecretNameSuffix,
+		Namespace: defaultMeta.Namespace,
+	}
+	mgmtBootstrapSecret := &corev1.Secret{ObjectMeta: mgmtBootstrapSecretMeta}
+	resources = registerAndGetResources(mgmtBootstrapSecret)
+	g.Expect(resources.MgmtBootstrapSecret).To(Equal(mgmtBootstrapSecretMeta))
+
+	// Mgmt Bootstrap Secret again, already exists
+	resources = registerAndGetResources(mgmtBootstrapSecret)
+	g.Expect(resources.MgmtBootstrapSecret).To(Equal(mgmtBootstrapSecretMeta))
+
+	// clear out resources before next test
+	store.deleteResourcesForGateway(nsName)
+
 	// IngressLink (external load balancer)
 	il := &unstructured.Unstructured{}
 	il.SetGroupVersionKind(kinds.IngressLinkGVK)
@@ -619,6 +636,30 @@ func TestDeleteResourcesForGateway(t *testing.T) {
 	g.Expect(store.nginxResources).NotTo(HaveKey(nsName))
 }
 
+func TestAssignNamedSecretMgmtBootstrap(t *testing.T) {
+	t.Parallel()
+
+	// Verify that assignNamedSecret assigns MgmtBootstrapSecret via fixed suffix without
+	// requiring cfg.Gateway to be set, eliminating the startup race condition where the
+	// mgmt-bootstrap Secret event arrives before RegisterGateway is called.
+	s := newStore(nil, "agent-tls", "nplus-license", "ca", "client-ssl", "", "nginx")
+	cfg := &NginxResources{} // Gateway is nil — simulates pre-RegisterGateway state
+
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "gw-" + NginxMgmtBootstrapSecretNameSuffix,
+			Namespace:       "default",
+			ResourceVersion: "42",
+		},
+	}
+
+	g := NewWithT(t)
+	matched := s.assignNamedSecret(cfg, secret)
+	g.Expect(matched).To(BeTrue())
+	g.Expect(cfg.MgmtBootstrapSecret.Name).To(Equal("gw-" + NginxMgmtBootstrapSecretNameSuffix))
+	g.Expect(cfg.MgmtBootstrapSecret.ResourceVersion).To(Equal("42"))
+}
+
 func TestGatewayExistsForResource(t *testing.T) {
 	t.Parallel()
 
@@ -690,6 +731,10 @@ func TestGatewayExistsForResource(t *testing.T) {
 		},
 		DataplaneKeySecret: metav1.ObjectMeta{
 			Name:      "test-dataplane-key-secret",
+			Namespace: "default",
+		},
+		MgmtBootstrapSecret: metav1.ObjectMeta{
+			Name:      "gw-" + NginxMgmtBootstrapSecretNameSuffix,
 			Namespace: "default",
 		},
 		ExternalLoadBalancer: metav1.ObjectMeta{
@@ -877,6 +922,16 @@ func TestGatewayExistsForResource(t *testing.T) {
 			expected: gateway,
 		},
 		{
+			name: "Mgmt Bootstrap Secret exists",
+			object: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "gw-" + NginxMgmtBootstrapSecretNameSuffix,
+					Namespace: "default",
+				},
+			},
+			expected: gateway,
+		},
+		{
 			name:     "IngressLink exists",
 			object:   ingressLink,
 			expected: gateway,
@@ -1011,6 +1066,11 @@ func TestGetResourceVersionForObject(t *testing.T) {
 			Name:            "test-dataplane-key-secret",
 			Namespace:       "default",
 			ResourceVersion: "15",
+		},
+		MgmtBootstrapSecret: metav1.ObjectMeta{
+			Name:            "gw-" + NginxMgmtBootstrapSecretNameSuffix,
+			Namespace:       "default",
+			ResourceVersion: "18",
 		},
 		ServiceMonitor: metav1.ObjectMeta{
 			Name:            "test-servicemonitor",
@@ -1188,6 +1248,16 @@ func TestGetResourceVersionForObject(t *testing.T) {
 				},
 			},
 			expectedResult: "15",
+		},
+		{
+			name: "Mgmt Bootstrap Secret resource version",
+			object: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "gw-" + NginxMgmtBootstrapSecretNameSuffix,
+					Namespace: "default",
+				},
+			},
+			expectedResult: "18",
 		},
 		{
 			name: "Service Monitor resource version",

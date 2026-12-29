@@ -124,7 +124,10 @@ type Deployment struct {
 	configFileHash string
 
 	latestFileNames []string
-	volumeMounts    []v1.VolumeMount
+	// mountedFileNames are file names that the control plane has deterministically resolved from
+	// user-provided volume mounts (e.g. the data keys of a Secret or ConfigMap backing a volume).
+	mountedFileNames []string
+	volumeMounts     []v1.VolumeMount
 
 	FileLock sync.RWMutex
 	errLock  sync.RWMutex
@@ -469,10 +472,12 @@ func (d *Deployment) GetFile(name, hash string) ([]byte, string, bool) {
 func (d *Deployment) SetFiles(
 	configApplyFiles, contentUpdateFiles []File,
 	volumeMounts []v1.VolumeMount,
+	mountedFileNames []string,
 ) *broadcast.NginxAgentMessage {
 	d.configApplyFiles = configApplyFiles
 	d.contentUpdateFiles = contentUpdateFiles
 	d.volumeMounts = volumeMounts
+	d.mountedFileNames = mountedFileNames
 
 	return d.rebuildFileOverviews()
 }
@@ -614,6 +619,11 @@ func (d *Deployment) buildConfigFileOverviews() []*pb.File {
 // The deployment FileLock MUST already be locked before calling this function.
 func (d *Deployment) buildUnmanagedFiles() []*pb.File {
 	fileIgnoreSet := make(map[string]struct{})
+
+	for _, f := range d.mountedFileNames {
+		fileIgnoreSet[f] = struct{}{}
+	}
+
 	for _, vm := range d.volumeMounts {
 		for _, f := range d.latestFileNames {
 			if strings.HasPrefix(f, vm.MountPath) {

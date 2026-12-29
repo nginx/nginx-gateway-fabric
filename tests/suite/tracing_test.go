@@ -91,7 +91,10 @@ var _ = Describe("Tracing", FlakeAttempts(2), Ordered, Label("functional", "trac
 
 		Expect(resourceManager.Apply([]client.Object{ns})).To(Succeed())
 		Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
-		Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*timeoutConfig.CreateTimeout)
+		defer cancel()
+		Expect(resourceManager.WaitForAppsToBeReadyWithCtx(ctx, namespace)).To(Succeed())
 
 		nginxPodNames, err := resourceManager.GetReadyNginxPodNames(
 			namespace,
@@ -229,7 +232,7 @@ var _ = Describe("Tracing", FlakeAttempts(2), Ordered, Label("functional", "trac
 })
 
 func verifyGatewayClassResolvedRefs() error {
-	GinkgoWriter.Println("Verifying GatewayClass ResolvedRefs condition is True\n")
+	GinkgoWriter.Println("Verifying GatewayClass ResolvedRefs condition is True")
 	ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.GetTimeout)
 	defer cancel()
 
@@ -247,7 +250,7 @@ func verifyGatewayClassResolvedRefs() error {
 			metav1.ConditionTrue,
 		)
 		if cond.Type == string(conditions.GatewayClassResolvedRefs) && cond.Status == metav1.ConditionTrue {
-			GinkgoWriter.Println("Success: GatewayClass ResolvedRefs condition is True\n")
+			GinkgoWriter.Println("Success: GatewayClass ResolvedRefs condition is True")
 			return nil
 		}
 	}

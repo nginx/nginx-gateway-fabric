@@ -11,6 +11,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/provisioner"
 )
 
 const (
@@ -38,6 +40,18 @@ func validateGatewayControllerName(value string) error {
 		return fmt.Errorf("invalid gateway controller name: %s; expected format is DOMAIN/PATH", value)
 	}
 
+	return nil
+}
+
+// validatePlusSecretName validates a Plus Secret name, rejecting the reserved suffix
+// provisioner.NginxMgmtBootstrapSecretNameSuffix to prevent suffix collision in assignNamedSecret.
+func validatePlusSecretName(value string) error {
+	if err := validateResourceName(value); err != nil {
+		return err
+	}
+	if strings.HasSuffix(value, provisioner.NginxMgmtBootstrapSecretNameSuffix) {
+		return fmt.Errorf("name ending in %q is reserved for internal use", provisioner.NginxMgmtBootstrapSecretNameSuffix)
+	}
 	return nil
 }
 
@@ -117,13 +131,8 @@ func validateEndpoint(endpoint string) error {
 		return fmt.Errorf("%q must be in the format <host>:<port>: %w", endpoint, err)
 	}
 
-	portVal, err := strconv.ParseInt(port, 10, 16)
-	if err != nil {
-		return fmt.Errorf("port must be a valid number: %w", err)
-	}
-
-	if portVal < 1 || portVal > 65535 {
-		return fmt.Errorf("port outside of valid port range [1 - 65535]: %v", port)
+	if err := validatePortString(port); err != nil {
+		return err
 	}
 
 	if err := validateIP(host); err == nil {
@@ -205,11 +214,11 @@ func splitHostPort(value string) (host, port string, err error) {
 }
 
 func validatePortString(port string) error {
-	portVal, err := strconv.ParseInt(port, 10, 16)
+	portVal, err := strconv.Atoi(port)
 	if err != nil {
 		return fmt.Errorf("port must be a valid number: %w", err)
 	}
-	if portVal < 1 || portVal > 65535 {
+	if errs := validation.IsValidPortNum(portVal); len(errs) != 0 {
 		return fmt.Errorf("port outside of valid port range [1 - 65535]: %v", port)
 	}
 	return nil

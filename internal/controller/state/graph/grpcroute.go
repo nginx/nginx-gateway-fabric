@@ -208,6 +208,7 @@ func processGRPCRouteRule(
 		rulePath.Child("filters"),
 		validator,
 		extRefFilterResolvers,
+		routeRuleID{ruleIdx: ruleIdx, routeNsName: grpcRouteNsName},
 	)
 
 	errors = errors.append(filterErrors)

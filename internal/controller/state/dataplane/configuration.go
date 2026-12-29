@@ -23,6 +23,7 @@ import (
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/ngfsort"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/observability/mcp"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/upstreamsettings"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
@@ -69,6 +70,22 @@ const (
 	InternalRLPAnnotationKey = "nginx.org/internal-annotation-http-context-only"
 	// InternalRLPAnnotationValue is the annotation value used to mark internally generated RateLimitPolicies.
 	InternalRLPAnnotationValue = "true"
+	// InternalPSPAnnotationKey marks an internally generated ProxySettingsPolicy that is used only
+	// to generate HTTP-context cache purge settings.
+	InternalPSPAnnotationKey = "nginx.org/internal-proxy-settings-http-context-only"
+	// InternalPSPAnnotationValue is the value used to mark internally generated ProxySettingsPolicies.
+	InternalPSPAnnotationValue = "true"
+	// DefaultProxyCacheKey is the proxy_cache_key set in the http context when caching is enabled but no Gateway-level
+	// ProxySettingsPolicy sets a key.
+	DefaultProxyCacheKey = "$scheme://$host|$proxy_host|$request_uri"
+	// ObservabilityGRPCAnnotationKey marks an ObservabilityPolicy copy that applies to GRPCRoute locations.
+	// MCP span attributes are not generated for these locations, since MCP doesn't run over gRPC.
+	ObservabilityGRPCAnnotationKey = "nginx.org/internal-observability-grpc"
+	// ObservabilityBufferSizeSetAnnotationKey marks an ObservabilityPolicy copy whose locations already have
+	// client_body_buffer_size set by a ClientSettingsPolicy, so the MCP default buffer size is not set.
+	ObservabilityBufferSizeSetAnnotationKey = "nginx.org/internal-observability-buffer-size-set"
+	// ObservabilityAnnotationValueTrue is the value of the internal ObservabilityPolicy annotations.
+	ObservabilityAnnotationValueTrue = "true"
 )
 
 var (
@@ -120,9 +137,22 @@ func BuildConfiguration(
 	// policies that are attached directly to the Gateway
 	gatewayRateLimitPolicies := gateway.GetReferencedRateLimitPolicies(g.Routes, g.NGFPolicies)
 
+	// Get the AuthenticationFilters referenced by routes attached to this Gateway; see
+	// Gateway.GetReferencedAuthenticationFilters.
+	gatewayAuthenticationFilters := gateway.GetReferencedAuthenticationFilters(g.Routes, g.AuthenticationFilters)
+
 	baseHTTPConfig := buildBaseHTTPConfig(gateway, gatewaySnippetsFilters, gatewayRateLimitPolicies, clusterIPFamily)
-	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway, g.Routes)...)
-	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(g.AuthenticationFilters)
+	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildGeoAccessPolicies(gateway)...)
+	baseHTTPConfig.Policies = append(baseHTTPConfig.Policies, buildCachePurgeShadowPolicies(gateway, g.Routes)...)
+	cachingEnabled := cachingEnabledInPolicies(gateway, g.Routes)
+
+	// When no cache is configured in the NginxProxy resource but a ProxySettingsPolicy enables caching,
+	// generate a minimal default cache zone so the policy's proxy_cache directive references a valid zone.
+	if baseHTTPConfig.Cache == nil && cachingEnabled {
+		baseHTTPConfig.Cache = defaultCacheConfig()
+	}
+	baseHTTPConfig.DefaultCacheKey = buildDefaultCacheKey(gateway, cachingEnabled)
+	baseHTTPConfig.AuthZConfigs = buildAuthZConfigs(gatewayAuthenticationFilters)
 	baseStreamConfig := buildBaseStreamConfig(gateway)
 
 	httpServers, sslServers, sslListenerHostnames, extAuthCertBundleIDs := buildServers(
@@ -134,11 +164,11 @@ func BuildConfiguration(
 	authCertBundles := make(map[CertBundleID]CertBundle)
 
 	oidcProvider, oidcCertBundles := buildOIDCProviderFromAuthenticationFilters(
-		g.AuthenticationFilters,
+		gatewayAuthenticationFilters,
 		g.ReferencedSecrets,
 	)
 	maps.Copy(authCertBundles, oidcCertBundles)
-	maps.Copy(authCertBundles, buildJWTRemoteTLSCABundles(g.AuthenticationFilters, g.ReferencedSecrets))
+	maps.Copy(authCertBundles, buildJWTRemoteTLSCABundles(gatewayAuthenticationFilters, g.ReferencedSecrets))
 
 	backendGroups := buildBackendGroups(append(httpServers, sslServers...))
 	tlsServers := buildTLSServers(gateway)
@@ -184,7 +214,7 @@ func BuildConfiguration(
 		refCertBundles,
 	))
 
-	modFlags := detectModuleFlags(httpServers, sslServers)
+	modFlags := detectModuleFlags(upstreams, httpServers, sslServers)
 
 	config := Configuration{
 		HTTPServers:   httpServers,
@@ -203,7 +233,7 @@ func BuildConfiguration(
 		),
 		BackendGroups:        backendGroups,
 		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway),
-		AuthSecrets:          buildAuthSecrets(g.AuthenticationFilters, g.ReferencedSecrets),
+		AuthSecrets:          buildAuthSecrets(gatewayAuthenticationFilters, g.ReferencedSecrets),
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
 		InferenceEnabled:     modFlags.InferenceEnabled,
@@ -987,6 +1017,11 @@ func getCertRefBundleData(bundle secrets.CertificateBundle) []byte {
 	return data
 }
 
+// buildAuthSecrets builds the files holding basic auth users and JWT keys that are written to the data
+// plane.
+//
+// authenticationFilters must already be scoped to the Gateway being configured: callers should pass what
+// Gateway.GetReferencedAuthenticationFilters returns for that Gateway.
 func buildAuthSecrets(
 	authenticationFilters map[types.NamespacedName]*graph.AuthenticationFilter,
 	secretsMap map[types.NamespacedName]*secrets.Secret,
@@ -994,7 +1029,9 @@ func buildAuthSecrets(
 	authFileData := make(map[AuthFileID]AuthFileData, len(authenticationFilters))
 
 	for _, filter := range authenticationFilters {
-		if filter == nil || filter.Source == nil {
+		// An invalid filter cannot be used by any route, so no files are generated for it. This is checked
+		// here as well as when the filters are collected.
+		if filter == nil || filter.Source == nil || !filter.Valid {
 			continue
 		}
 
@@ -1090,6 +1127,13 @@ func buildAuthZConfigs(
 			authZConfigs = append(authZConfigs, cfg)
 		}
 	}
+
+	// Map iteration order is random; sort so the generated config, and so its hash, only changes when the
+	// filters do.
+	slices.SortFunc(authZConfigs, func(a, b *AuthZConfig) int {
+		return strings.Compare(a.FilterNsName, b.FilterNsName)
+	})
+
 	return authZConfigs
 }
 
@@ -1629,8 +1673,15 @@ func (p portPathRules) buildServers() []VirtualServer {
 
 	servers := make([]VirtualServer, 0, serverCount)
 
-	for _, rules := range p {
-		servers = append(servers, rules.buildServers()...)
+	// Sort the ports so that the server order is deterministic across rebuilds.
+	ports := make([]v1.PortNumber, 0, len(p))
+	for port := range p {
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+
+	for _, port := range ports {
+		servers = append(servers, p[port].buildServers()...)
 	}
 
 	return servers
@@ -1718,6 +1769,7 @@ func (hpr *hostPathRules) upsertRoute(
 		}
 
 		pols := injectGatewayAccessPolicies(routeNsName, route.Policies, gateway)
+		pols = annotateObservabilityPolicies(pols, grpc, clientBodyBufferSizeSet(route.Policies, gateway))
 
 		guardrails := convertGraphGuardrails(route, client.ObjectKeyFromObject(gateway.Source), routeNsName, idx)
 
@@ -2131,10 +2183,13 @@ func buildUpstream(
 	}
 
 	upstreamName := br.ServicePortReference()
-	_, exist := uniqueUpstreams[upstreamName]
-
-	if exist {
-		return nil
+	if up, exist := uniqueUpstreams[upstreamName]; exist {
+		if !br.IsInferencePool {
+			return nil
+		}
+		// The upstream may have been built first for a non-InferencePool reference.
+		up.InferencePool = true
+		return &up
 	}
 
 	var errMsg string
@@ -2199,6 +2254,7 @@ func buildUpstream(
 		UpstreamSettings:   uspSettings,
 		SessionPersistence: sp,
 		StateFileKey:       br.BaseServicePortKey(),
+		InferencePool:      br.IsInferencePool,
 	}
 }
 
@@ -2502,14 +2558,16 @@ func buildGuardrailsAuthSecrets(
 type moduleFlags struct {
 	// GuardrailsEnabled is true when at least one location has a Guardrails config.
 	GuardrailsEnabled bool
-	// InferenceEnabled is true when at least one location has inference backends.
+	// InferenceEnabled is true when at least one location or upstream has inference backends.
 	InferenceEnabled bool
 }
 
-// detectModuleFlags iterates the given server groups once and returns which optional
+// detectModuleFlags iterates the given upstreams and server groups once and returns which optional
 // NGINX modules need to be loaded.
-func detectModuleFlags(serverGroups ...[]VirtualServer) moduleFlags {
+func detectModuleFlags(upstreams []Upstream, serverGroups ...[]VirtualServer) moduleFlags {
 	var flags moduleFlags
+	// An InferencePool upstream uses inference_peer even if no location routes to it.
+	flags.InferenceEnabled = slices.ContainsFunc(upstreams, func(up Upstream) bool { return up.InferencePool })
 	for _, servers := range serverGroups {
 		for _, s := range servers {
 			for _, pr := range s.PathRules {
@@ -2560,6 +2618,12 @@ func buildOIDCProviderFromAuthenticationFilters(
 		}
 		providers = append(providers, provider)
 	}
+
+	// Map iteration order is random; sort so the generated config, and so its hash, only changes when the
+	// filters do.
+	slices.SortFunc(providers, func(a, b OIDCProvider) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 
 	if len(certBundles) == 0 {
 		return providers, nil
@@ -2617,6 +2681,7 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	}
 
 	tel.SpanAttributes = setSpanAttributes(telemetry.SpanAttributes)
+	tel.MCPEnabled = hasGeneratedMCPAttribute(telemetry.SpanAttributes) || mcpEnabledInPolicies(gateway, g.Routes)
 
 	// FIXME(sberman): https://github.com/nginx/nginx-gateway-fabric/issues/2038
 	// Find a generic way to include relevant policy info at the http context so we don't need policy-specific
@@ -2637,6 +2702,37 @@ func buildTelemetry(g *graph.Graph, gateway *graph.Gateway) Telemetry {
 	}
 
 	return tel
+}
+
+// mcpEnabledInPolicies returns true if an effective ObservabilityPolicy that targets an HTTPRoute attached to the
+// Gateway has an MCP span attribute that NGINX fills in.
+func mcpEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) bool {
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
+	for _, route := range routes {
+		if route.RouteType == graph.RouteTypeGRPC || !routeAttachedToGateway(route, gwNsName) {
+			continue
+		}
+
+		for _, p := range buildPolicies(gateway, route.Policies) {
+			obs, ok := p.(*ngfAPIv1alpha2.ObservabilityPolicy)
+			if ok && obs.Spec.Tracing != nil && hasGeneratedMCPAttribute(obs.Spec.Tracing.SpanAttributes) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func hasGeneratedMCPAttribute(spanAttributes []ngfAPIv1alpha1.SpanAttribute) bool {
+	for _, spanAttr := range spanAttributes {
+		if mcp.IsGenerated(spanAttr.Key, spanAttr.Value) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func setSpanAttributes(spanAttributes []ngfAPIv1alpha1.SpanAttribute) []SpanAttribute {
@@ -2725,6 +2821,7 @@ func buildBaseHTTPConfig(
 	baseConfig.DisableBaseProxySetHeaders = buildDisableBaseProxySetHeaders(np)
 
 	baseConfig.Compression = buildCompressionConfig(np.Compression)
+	baseConfig.Cache = buildCacheConfig(np.Cache)
 
 	return baseConfig
 }
@@ -2891,7 +2988,20 @@ func buildSnippetsForContext(
 
 	snippetsForContext := make([]Snippet, 0)
 
-	for _, filter := range snippetFilters {
+	// Sort the filters by namespace/name so that the include order is deterministic across rebuilds.
+	keys := make([]types.NamespacedName, 0, len(snippetFilters))
+	for key := range snippetFilters {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Namespace != keys[j].Namespace {
+			return keys[i].Namespace < keys[j].Namespace
+		}
+		return keys[i].Name < keys[j].Name
+	})
+
+	for _, key := range keys {
+		filter := snippetFilters[key]
 		if !filter.Valid || !filter.Referenced {
 			continue
 		}
@@ -2935,9 +3045,10 @@ func buildPolicies(gateway *graph.Gateway, graphPolicies []*graph.Policy) []poli
 	return finalPolicies
 }
 
-// buildGeoAccessPolicies collects all unique valid AccessPolicies from the gateway and all routes,
-// returning annotated deep-copies for geo block generation in the HTTP context.
-func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) []policies.Policy {
+// buildGeoAccessPolicies collects all unique valid AccessPolicies from the gateway and from the valid routes
+// attached to its valid listeners, returning annotated deep-copies for geo block generation in the HTTP
+// context. Only the routes whose locations are generated for this gateway contribute.
+func buildGeoAccessPolicies(gateway *graph.Gateway) []policies.Policy {
 	seen := make(map[types.NamespacedName]struct{})
 	var result []policies.Policy
 
@@ -2961,10 +3072,20 @@ func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*g
 		}
 	}
 
-	for _, route := range routes {
-		for _, p := range buildPolicies(gateway, route.Policies) {
-			if ap, ok := p.(*ngfAPIv1alpha1.AccessPolicy); ok {
-				annotate(ap)
+	for _, l := range gateway.Listeners {
+		if !l.Valid {
+			continue
+		}
+
+		for _, route := range l.Routes {
+			if !route.Valid {
+				continue
+			}
+
+			for _, p := range buildPolicies(gateway, route.Policies) {
+				if ap, ok := p.(*ngfAPIv1alpha1.AccessPolicy); ok {
+					annotate(ap)
+				}
 			}
 		}
 	}
@@ -2974,6 +3095,123 @@ func buildGeoAccessPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*g
 	})
 
 	return result
+}
+
+// buildCachePurgeShadowPolicies collects route-targeted ProxySettingsPolicies with a cache purge
+// allowlist so their geo block is generated in the http context.
+func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) []policies.Policy {
+	// Track policies already attached at the gateway level so they are not added again.
+	seen := make(map[types.NamespacedName]struct{})
+	for _, p := range buildPolicies(gateway, gateway.Policies) {
+		if psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy); ok {
+			seen[client.ObjectKeyFromObject(psp)] = struct{}{}
+		}
+	}
+
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
+	var result []policies.Policy
+	for _, route := range routes {
+		if !routeAttachedToGateway(route, gwNsName) {
+			continue
+		}
+
+		for _, p := range buildPolicies(gateway, route.Policies) {
+			psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+			if !ok || psp.Spec.Caching == nil || len(psp.Spec.Caching.CachePurgeAllow) == 0 {
+				continue
+			}
+			key := client.ObjectKeyFromObject(psp)
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			shadow := psp.DeepCopy()
+			if shadow.Annotations == nil {
+				shadow.Annotations = make(map[string]string)
+			}
+			shadow.Annotations[InternalPSPAnnotationKey] = InternalPSPAnnotationValue
+			result = append(result, shadow)
+		}
+	}
+
+	sort.Slice(result, func(i, j int) bool {
+		return ngfsort.LessClientObject(result[i], result[j])
+	})
+
+	return result
+}
+
+// buildDefaultCacheKeyWithCaching returns the hostname-safe proxy_cache_key to set once in the http context.
+func buildDefaultCacheKey(gateway *graph.Gateway, cachingEnabled bool) string {
+	if !cachingEnabled {
+		return ""
+	}
+
+	for _, p := range buildPolicies(gateway, gateway.Policies) {
+		psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+		if ok && psp.Spec.Caching != nil && psp.Spec.Caching.Key != nil {
+			return ""
+		}
+	}
+
+	return DefaultProxyCacheKey
+}
+
+// cachingEnabledInPolicies reports whether any effective ProxySettingsPolicy attached to the Gateway
+// or its routes enables caching.
+func cachingEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]*graph.L7Route) bool {
+	cachingEnabled := func(graphPolicies []*graph.Policy) bool {
+		for _, p := range buildPolicies(gateway, graphPolicies) {
+			psp, ok := p.(*ngfAPIv1alpha1.ProxySettingsPolicy)
+			if !ok || psp.Spec.Caching == nil || psp.Spec.Caching.Enable == nil {
+				continue
+			}
+			if *psp.Spec.Caching.Enable {
+				return true
+			}
+		}
+		return false
+	}
+
+	if cachingEnabled(gateway.Policies) {
+		return true
+	}
+
+	gwNsName := client.ObjectKeyFromObject(gateway.Source)
+
+	for _, route := range routes {
+		if routeAttachedToGateway(route, gwNsName) && cachingEnabled(route.Policies) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// routeAttachedToGateway reports whether the route is valid and attached to the given Gateway,
+// either directly or through a ListenerSet belonging to that Gateway.
+func routeAttachedToGateway(route *graph.L7Route, gwNsName types.NamespacedName) bool {
+	if route == nil || !route.Valid {
+		return false
+	}
+
+	for _, parentRef := range route.ParentRefs {
+		if parentRef.GatewayNsName != gwNsName {
+			continue
+		}
+		if parentRef.Attachment != nil && parentRef.Attachment.Attached {
+			return true
+		}
+	}
+
+	return false
+}
+
+// defaultCacheConfig returns a minimal cache zone used when caching is enabled by a policy but no cache
+// is configured in the NginxProxy resource.
+func defaultCacheConfig() *CacheConfig {
+	return buildCacheConfig(&ngfAPIv1alpha2.Cache{})
 }
 
 // injectGatewayAccessPolicies builds the merged policy list for a route.
@@ -3034,6 +3272,53 @@ func injectGatewayAccessPolicies(
 		result = append(result, annotated)
 	}
 	return result
+}
+
+// annotateObservabilityPolicies replaces each ObservabilityPolicy with an annotated copy that tells the
+// generator whether the route is a GRPCRoute and whether a ClientSettingsPolicy sets the request body buffer size.
+// The same annotations set by a user on the policy are removed, so they can't change the generated configuration.
+func annotateObservabilityPolicies(pols []policies.Policy, grpc, bufferSizeSet bool) []policies.Policy {
+	for i, p := range pols {
+		obs, ok := p.(*ngfAPIv1alpha2.ObservabilityPolicy)
+		if !ok {
+			continue
+		}
+
+		_, hasGRPC := obs.Annotations[ObservabilityGRPCAnnotationKey]
+		_, hasBufferSizeSet := obs.Annotations[ObservabilityBufferSizeSetAnnotationKey]
+		if !grpc && !bufferSizeSet && !hasGRPC && !hasBufferSizeSet {
+			continue
+		}
+
+		annotated := obs.DeepCopy()
+		delete(annotated.Annotations, ObservabilityGRPCAnnotationKey)
+		delete(annotated.Annotations, ObservabilityBufferSizeSetAnnotationKey)
+		if annotated.Annotations == nil {
+			annotated.Annotations = make(map[string]string)
+		}
+		if grpc {
+			annotated.Annotations[ObservabilityGRPCAnnotationKey] = ObservabilityAnnotationValueTrue
+		}
+		if bufferSizeSet {
+			annotated.Annotations[ObservabilityBufferSizeSetAnnotationKey] = ObservabilityAnnotationValueTrue
+		}
+		pols[i] = annotated
+	}
+
+	return pols
+}
+
+// clientBodyBufferSizeSet returns true if a valid ClientSettingsPolicy that targets the route or the Gateway
+// sets the request body buffer size.
+func clientBodyBufferSizeSet(routePolicies []*graph.Policy, gateway *graph.Gateway) bool {
+	for _, p := range slices.Concat(buildPolicies(gateway, routePolicies), buildPolicies(gateway, gateway.Policies)) {
+		csp, ok := p.(*ngfAPIv1alpha1.ClientSettingsPolicy)
+		if ok && csp.Spec.Body != nil && csp.Spec.Body.BufferSize != nil {
+			return true
+		}
+	}
+
+	return false
 }
 
 func convertAddresses(addresses []ngfAPIv1alpha2.RewriteClientIPAddress) []string {
@@ -3197,7 +3482,9 @@ func buildAuxiliarySecrets(
 
 	for _, secretFiles := range secretsMap {
 		for _, file := range secretFiles {
-			auxSecrets[file.Type] = file.Content
+			if file.Content != nil {
+				auxSecrets[file.Type] = file.Content
+			}
 		}
 	}
 
@@ -3359,6 +3646,59 @@ func buildServerTokens(gateway *graph.Gateway) string {
 	}
 
 	return fmt.Sprintf(`"%s"`, serverToken)
+}
+
+func buildCacheConfig(cache *ngfAPIv1alpha2.Cache) *CacheConfig {
+	if cache == nil {
+		return nil
+	}
+
+	settings := &CacheConfig{}
+
+	settings.MaxSize = "256m"
+	if cache.MaxSize != nil {
+		settings.MaxSize = string(*cache.MaxSize)
+	}
+
+	settings.Inactive = "10m"
+	if cache.Inactive != nil {
+		settings.Inactive = string(*cache.Inactive)
+	}
+
+	if cache.Levels != nil {
+		settings.Levels = *cache.Levels
+	}
+
+	settings.ZoneName = shared.ProxyCacheZoneName(settings.Levels)
+	settings.Path = shared.ProxyCachePath(settings.ZoneName)
+
+	settings.ZoneSize = "10m"
+	if cache.ZoneSize != nil {
+		settings.ZoneSize = string(*cache.ZoneSize)
+	}
+
+	if cache.MinFree != nil {
+		settings.MinFree = string(*cache.MinFree)
+	}
+
+	if cache.Manager != nil {
+		settings.Manager.Files = 100
+		if cache.Manager.Files != nil {
+			settings.Manager.Files = *cache.Manager.Files
+		}
+
+		settings.Manager.Sleep = "50ms"
+		if cache.Manager.Sleep != nil {
+			settings.Manager.Sleep = string(*cache.Manager.Sleep)
+		}
+
+		settings.Manager.Threshold = "200ms"
+		if cache.Manager.Threshold != nil {
+			settings.Manager.Threshold = string(*cache.Manager.Threshold)
+		}
+	}
+
+	return settings
 }
 
 func buildCompressionConfig(compression *ngfAPIv1alpha2.Compression) *CompressionSettings {

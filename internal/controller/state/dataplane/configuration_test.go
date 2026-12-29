@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -45,7 +47,6 @@ const (
 )
 
 var (
-
 	// backends.
 	validBackendRef = getNormalBackendRef()
 
@@ -380,6 +381,7 @@ func createInternalRoute(
 				NamespacedName: gatewayNsName,
 				GatewayNsName:  gatewayNsName,
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gatewayNsName, listenerName),
 						AcceptedHostnames: hostnames,
@@ -831,6 +833,7 @@ func TestBuildConfiguration(t *testing.T) {
 				NamespacedName: gatewayNsName,
 				GatewayNsName:  gatewayNsName,
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gatewayNsName, "listener-443-2"),
 						AcceptedHostnames: []string{"app.example.com"},
@@ -843,6 +846,7 @@ func TestBuildConfiguration(t *testing.T) {
 				NamespacedName: gatewayNsName,
 				GatewayNsName:  gatewayNsName,
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gatewayNsName, "listener-444-3"),
 						AcceptedHostnames: []string{"app.example.com"},
@@ -2889,6 +2893,7 @@ func TestBuildConfiguration(t *testing.T) {
 						NamespacedName: listenerSetNsName,
 						GatewayNsName:  gatewayNsName,
 						Attachment: &graph.ParentRefAttachmentStatus{
+							Attached: true,
 							Listeners: []graph.ListenerAttachmentStatus{{
 								Key:               graph.CreateParentRefListenerKey(listenerSetNsName, "listener-80-1"),
 								AcceptedHostnames: []string{"foo.example.com"},
@@ -2994,6 +2999,7 @@ func TestBuildConfiguration(t *testing.T) {
 							NamespacedName: listenerSetNsName,
 							GatewayNsName:  gatewayNsName,
 							Attachment: &graph.ParentRefAttachmentStatus{
+								Attached: true,
 								Listeners: []graph.ListenerAttachmentStatus{{
 									// Key uses ListenerSet name instead of Gateway name
 									Key:               graph.CreateParentRefListenerKey(listenerSetNsName, "listener-443-tls"),
@@ -3362,6 +3368,7 @@ func TestUpsertRoute_PathRuleHasInferenceBackend(t *testing.T) {
 		ParentRefs: []graph.ParentRef{
 			{
 				Attachment: &graph.ParentRefAttachmentStatus{
+					Attached: true,
 					Listeners: []graph.ListenerAttachmentStatus{{
 						Key:               graph.CreateParentRefListenerKey(gwName, listenerName),
 						AcceptedHostnames: []string{"*"},
@@ -3590,6 +3597,47 @@ func TestBuildServers_RouteHostnameMatchesListenerWithoutRoutes(t *testing.T) {
 	wildcardServers := serversPerHostname[wildcardHostname]
 	g.Expect(wildcardServers).To(HaveLen(1))
 	g.Expect(wildcardServers[0].PathRules).To(BeEmpty())
+}
+
+func TestPortPathRulesBuildServers_DeterministicOrder(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	rules := make(portPathRules)
+	for _, port := range []v1.PortNumber{8443, 80, 8080} {
+		hpr := newHostPathRules()
+		hpr.rulesPerHost = map[string]map[pathAndType]PathRule{
+			"z.example.com": {},
+			"a.example.com": {},
+		}
+		hpr.listenersForHost = map[string]*graph.Listener{
+			"z.example.com": {},
+			"a.example.com": {},
+		}
+		hpr.port = port
+		rules[port] = hpr
+	}
+
+	expected := []struct {
+		hostname string
+		port     int32
+	}{
+		{"a.example.com", 80},
+		{"z.example.com", 80},
+		{"a.example.com", 8080},
+		{"z.example.com", 8080},
+		{"a.example.com", 8443},
+		{"z.example.com", 8443},
+	}
+
+	for range 20 {
+		servers := rules.buildServers()
+		g.Expect(servers).To(HaveLen(len(expected)))
+		for i, s := range servers {
+			g.Expect(s.Port).To(Equal(expected[i].port))
+			g.Expect(s.Hostname).To(Equal(expected[i].hostname))
+		}
+	}
 }
 
 func TestNewBackendGroup_Mirror(t *testing.T) {
@@ -4167,6 +4215,13 @@ func TestBuildUpstreams(t *testing.T) {
 		},
 	}
 
+	poolEndpoints := []resolver.Endpoint{
+		{
+			Address: "17.0.0.0",
+			Port:    80,
+		},
+	}
+
 	createBackendRefs := func(sp *graph.SessionPersistenceConfig, serviceNames ...string) []graph.BackendRef {
 		var backends []graph.BackendRef
 		for _, name := range serviceNames {
@@ -4211,6 +4266,20 @@ func TestBuildUpstreams(t *testing.T) {
 
 	hr4Refs1 := createBackendRefs(nil, "baz2")
 
+	// Invalid InferencePool references to baz2 get no inference_peer upstream, so baz2 stays unmarked.
+	hr4Refs2 := createBackendRefs(nil, "baz2", "baz2")
+	hr4Refs2[0].Valid = false
+	hr4Refs2[1].InvalidForGateways = map[types.NamespacedName]conditions.Condition{
+		{Namespace: "test", Name: "gateway"}: {},
+	}
+	for i := range hr4Refs2 {
+		hr4Refs2[i].IsInferencePool = true
+	}
+
+	// The pool's Service is referenced directly before the InferencePool reference.
+	poolRefs := createBackendRefs(nil, "pool", "pool")
+	poolRefs[1].IsInferencePool = true
+
 	hr5Refs0 := createBackendRefs(nil, "ipv6-endpoints")
 
 	nonExistingRefs := createBackendRefs(nil, "non-existing")
@@ -4244,7 +4313,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{NamespacedName: types.NamespacedName{Name: "hr3", Namespace: "test"}}: {
 			Valid: true,
 			Spec: graph.L7RouteSpec{
-				Rules: refsToValidRules(hr3Refs0),
+				Rules: refsToValidRules(hr3Refs0, poolRefs),
 			},
 		},
 	}
@@ -4253,7 +4322,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{NamespacedName: types.NamespacedName{Name: "hr4", Namespace: "test"}}: {
 			Valid: true,
 			Spec: graph.L7RouteSpec{
-				Rules: refsToValidRules(hr4Refs0, hr4Refs1),
+				Rules: refsToValidRules(hr4Refs0, hr4Refs1, hr4Refs2),
 			},
 		},
 	}
@@ -4348,6 +4417,7 @@ func TestBuildUpstreams(t *testing.T) {
 		{Name: "empty-endpoints", Namespace: "test"}:     {},
 		{Name: "nil-endpoints", Namespace: "test"}:       {},
 		{Name: "ipv6-endpoints", Namespace: "test"}:      {},
+		{Name: "pool", Namespace: "test"}:                {},
 		{Name: "policies", Namespace: "test"}: {
 			Policies: []*graph.Policy{
 				{
@@ -4425,6 +4495,12 @@ func TestBuildUpstreams(t *testing.T) {
 			ErrorMsg:     nilEndpointsErrMsg,
 			StateFileKey: "test_nil-endpoints_80",
 		},
+		{
+			Name:          "test_pool_80",
+			Endpoints:     poolEndpoints,
+			StateFileKey:  "test_pool_80",
+			InferencePool: true,
+		},
 
 		{
 			Name:               "test_policies_80_policies-sp",
@@ -4464,6 +4540,8 @@ func TestBuildUpstreams(t *testing.T) {
 			return ipv6Endpoints, nil
 		case "policies":
 			return policyEndpoints, nil
+		case "pool":
+			return poolEndpoints, nil
 		default:
 			return nil, fmt.Errorf("unexpected service %s", svcNsName.Name)
 		}
@@ -4809,6 +4887,40 @@ func TestBuildTelemetry(t *testing.T) {
 		},
 	}
 
+	telemetryMCP := &graph.EffectiveNginxProxy{
+		Telemetry: telemetryConfigured.Telemetry.DeepCopy(),
+	}
+	telemetryMCP.Telemetry.SpanAttributes = append(
+		telemetryMCP.Telemetry.SpanAttributes,
+		ngfAPIv1alpha1.SpanAttribute{Key: "mcp.method.name"},
+	)
+
+	// mcpRoutes returns an HTTPRoute attached to gw, with an ObservabilityPolicy that has a generated MCP key.
+	mcpRoutes := func(gw types.NamespacedName, valid bool) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "ns", Name: "route"}}: {
+				Valid:     true,
+				RouteType: graph.RouteTypeHTTP,
+				ParentRefs: []graph.ParentRef{
+					{GatewayNsName: gw, Attachment: &graph.ParentRefAttachmentStatus{Attached: true}},
+				},
+				Policies: []*graph.Policy{
+					{
+						Valid: valid,
+						Source: &ngfAPIv1alpha2.ObservabilityPolicy{
+							ObjectMeta: metav1.ObjectMeta{Name: "obsPolicy", Namespace: "ns"},
+							Spec: ngfAPIv1alpha2.ObservabilityPolicySpec{
+								Tracing: &ngfAPIv1alpha2.Tracing{
+									SpanAttributes: []ngfAPIv1alpha1.SpanAttribute{{Key: "gen_ai.tool.name"}},
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
 	createTelemetry := func() Telemetry {
 		return Telemetry{
 			Endpoint:    "my-otel.svc:4563",
@@ -5066,6 +5178,111 @@ func TestBuildTelemetry(t *testing.T) {
 			},
 			expTelemetry: createTelemetry(),
 			msg:          "Telemetry configured with zero observability policy ratio",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryMCP,
+					},
+				},
+			},
+			expTelemetry: createModifiedTelemetry(func(t Telemetry) Telemetry {
+				t.SpanAttributes = []SpanAttribute{
+					{Key: "key", Value: "value"},
+					{Key: "mcp.method.name", Value: ""},
+				}
+				t.MCPEnabled = true
+				return t
+			}),
+			msg: "NginxProxy span attributes use a generated MCP key",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, true),
+			},
+			expTelemetry: createModifiedTelemetry(func(t Telemetry) Telemetry {
+				t.MCPEnabled = true
+				return t
+			}),
+			msg: "Valid observability policy on an attached route uses a generated MCP key",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "other-gw"}, true),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Observability policy with a generated MCP key on another Gateway's route is ignored",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, false),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Invalid observability policy with a generated MCP key is ignored",
+		},
+		{
+			g: &graph.Graph{
+				Gateways: map[types.NamespacedName]*graph.Gateway{
+					{}: {
+						Source: &v1.Gateway{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      "gw",
+								Namespace: "ns",
+							},
+						},
+						EffectiveNginxProxy: telemetryConfigured,
+					},
+				},
+				Routes: func() map[graph.RouteKey]*graph.L7Route {
+					routes := mcpRoutes(types.NamespacedName{Namespace: "ns", Name: "gw"}, true)
+					for _, r := range routes {
+						r.RouteType = graph.RouteTypeGRPC
+					}
+					return routes
+				}(),
+			},
+			expTelemetry: createTelemetry(),
+			msg:          "Observability policy with a generated MCP key on a GRPCRoute is ignored",
 		},
 	}
 
@@ -5409,6 +5626,74 @@ func TestInjectGatewayAccessPolicies(t *testing.T) {
 	}
 }
 
+// TestBuildGeoAccessPoliciesScopedToGateway checks that a Gateway only receives the AccessPolicies of the
+// Gateway itself and of the valid routes attached to its valid listeners, and not those of routes that
+// belong to other Gateways.
+func TestBuildGeoAccessPoliciesScopedToGateway(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gwNsName := types.NamespacedName{Namespace: "gw-ns", Name: "gateway"}
+
+	makePolicy := func(namespace, name string) *graph.Policy {
+		return &graph.Policy{
+			Source: &ngfAPIv1alpha1.AccessPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+				Spec:       ngfAPIv1alpha1.AccessPolicySpec{Action: ngfAPIv1alpha1.AccessPolicyActionDeny},
+			},
+			Valid:              true,
+			InvalidForGateways: map[types.NamespacedName]struct{}{},
+		}
+	}
+	makeRoute := func(namespace, name string, policy *graph.Policy) *graph.L7Route {
+		return &graph.L7Route{
+			RouteType: graph.RouteTypeHTTP,
+			Source:    &v1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}},
+			Valid:     true,
+			Policies:  []*graph.Policy{policy},
+		}
+	}
+	routeKey := func(route *graph.L7Route) graph.RouteKey {
+		return graph.RouteKey{NamespacedName: client.ObjectKeyFromObject(route.Source), RouteType: graph.RouteTypeHTTP}
+	}
+
+	gatewayPolicy := makePolicy("gw-ns", "gateway-policy")
+	attachedRoute := makeRoute("app-a", "attached", makePolicy("app-a", "attached-policy"))
+	invalidListenerRoute := makeRoute("app-c", "invalid-listener", makePolicy("app-c", "invalid-listener-policy"))
+	invalidRoute := makeRoute("app-a", "invalid", makePolicy("app-a", "invalid-route-policy"))
+	invalidRoute.Valid = false
+
+	gateway := &graph.Gateway{
+		Source:   &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Namespace: gwNsName.Namespace, Name: gwNsName.Name}},
+		Policies: []*graph.Policy{gatewayPolicy},
+		Listeners: []*graph.Listener{
+			{
+				Name:  "valid",
+				Valid: true,
+				Routes: map[graph.RouteKey]*graph.L7Route{
+					routeKey(attachedRoute): attachedRoute,
+					routeKey(invalidRoute):  invalidRoute,
+				},
+			},
+			{
+				Name:   "invalid",
+				Valid:  false,
+				Routes: map[graph.RouteKey]*graph.L7Route{routeKey(invalidListenerRoute): invalidListenerRoute},
+			},
+		},
+	}
+
+	// The policies come from this gateway's listeners, so routes attached only to other gateways are not
+	// an input.
+	result := buildGeoAccessPolicies(gateway)
+
+	names := make([]string, 0, len(result))
+	for _, p := range result {
+		names = append(names, p.GetNamespace()+"/"+p.GetName())
+	}
+	g.Expect(names).To(ConsistOf("gw-ns/gateway-policy", "app-a/attached-policy"))
+}
+
 func TestCreateRatioVarName(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
@@ -5481,6 +5766,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5622,6 +5908,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: listenerSetNsName,
 											GatewayNsName:  types.NamespacedName{Namespace: "test", Name: "gateway"},
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													// Key uses ListenerSet name instead of Gateway name
 													Key: graph.CreateParentRefListenerKey(
@@ -5708,6 +5995,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5832,6 +6120,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5892,6 +6181,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -5989,6 +6279,7 @@ func TestBuildTLSServers(t *testing.T) {
 											NamespacedName: gatewayNsName,
 											GatewayNsName:  gatewayNsName,
 											Attachment: &graph.ParentRefAttachmentStatus{
+												Attached: true,
 												Listeners: []graph.ListenerAttachmentStatus{{
 													Key: graph.CreateParentRefListenerKey(
 														gatewayNsName,
@@ -7885,6 +8176,76 @@ func TestBuildAuthZConfigs_MultipleFiltersNoVariableCollision(t *testing.T) {
 	}
 }
 
+// TestBuildAuthFilterOutputsAreSorted verifies that the authz configs and OIDC providers built from a map of
+// AuthenticationFilters come out in a stable order. They are rendered in that order into the NGINX config,
+// so an unstable order changes the config, and reloads NGINX, when nothing has changed.
+func TestBuildAuthFilterOutputsAreSorted(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	requireAll := ngfAPIv1alpha1.RequireTypeAll
+	authorization := &ngfAPIv1alpha1.Authorization{
+		Require: &requireAll,
+		Rules: []ngfAPIv1alpha1.Rule{
+			{
+				Require: &requireAll,
+				Claims:  []ngfAPIv1alpha1.Claim{{Name: "sub", Values: []string{"alice"}}},
+			},
+		},
+	}
+
+	const filterCount = 20
+
+	authFilters := make(map[types.NamespacedName]*graph.AuthenticationFilter, filterCount)
+	referencedSecrets := make(map[types.NamespacedName]*secrets.Secret, filterCount)
+	expectedFilterNsNames := make([]string, 0, filterCount)
+	expectedProviderNames := make([]string, 0, filterCount)
+
+	for i := range filterCount {
+		nsName := types.NamespacedName{Namespace: fmt.Sprintf("team-%02d", i), Name: "auth"}
+		authFilters[nsName] = &graph.AuthenticationFilter{
+			Source: &ngfAPIv1alpha1.AuthenticationFilter{
+				ObjectMeta: metav1.ObjectMeta{Namespace: nsName.Namespace, Name: nsName.Name},
+				Spec: ngfAPIv1alpha1.AuthenticationFilterSpec{
+					Type: ngfAPIv1alpha1.AuthTypeOIDC,
+					OIDC: &ngfAPIv1alpha1.OIDCAuth{
+						Issuer:          "https://idp.example.com",
+						ClientID:        "my-client-id",
+						ClientSecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: "oidc-client-secret"},
+						Authorization:   authorization,
+					},
+				},
+			},
+			Valid:      true,
+			Referenced: true,
+		}
+
+		secretNsName := types.NamespacedName{Namespace: nsName.Namespace, Name: "oidc-client-secret"}
+		referencedSecrets[secretNsName] = &secrets.Secret{
+			Source: &apiv1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Namespace: secretNsName.Namespace, Name: secretNsName.Name},
+				Data:       map[string][]byte{secrets.ClientSecretKey: []byte("super-secret")},
+			},
+		}
+
+		expectedFilterNsNames = append(expectedFilterNsNames, nsName.Namespace+"_"+nsName.Name)
+	}
+
+	providers, _ := buildOIDCProviderFromAuthenticationFilters(authFilters, referencedSecrets)
+	g.Expect(providers).To(HaveLen(filterCount))
+	for _, p := range providers {
+		expectedProviderNames = append(expectedProviderNames, p.Name)
+	}
+	g.Expect(slices.IsSorted(expectedProviderNames)).To(BeTrue(), "OIDC providers are not sorted by name")
+
+	authZConfigs := buildAuthZConfigs(authFilters)
+	filterNsNames := make([]string, 0, len(authZConfigs))
+	for _, cfg := range authZConfigs {
+		filterNsNames = append(filterNsNames, cfg.FilterNsName)
+	}
+	g.Expect(filterNsNames).To(Equal(expectedFilterNsNames))
+}
+
 // TestBuildAuthZConfigs_OIDCFilter verifies that buildAuthZConfigs correctly processes
 // OIDC filters with Authorization configuration.
 func TestBuildAuthZConfigs_OIDCFilter(t *testing.T) {
@@ -9123,43 +9484,107 @@ func TestBuildSnippetForContext(t *testing.T) {
 	}
 }
 
+func TestBuildSnippetsForContext_DeterministicOrder(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	makeFilter := func(ns, name string) *graph.SnippetsFilter {
+		return &graph.SnippetsFilter{
+			Source: &ngfAPIv1alpha1.SnippetsFilter{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			},
+			Valid:      true,
+			Referenced: true,
+			Snippets: map[ngfAPIv1alpha1.NginxContext]string{
+				ngfAPIv1alpha1.NginxContextHTTP: name,
+			},
+		}
+	}
+
+	filters := make(map[types.NamespacedName]*graph.SnippetsFilter)
+	for _, f := range []*graph.SnippetsFilter{
+		makeFilter("other-ns", "b"),
+		makeFilter("default", "z"),
+		makeFilter("default", "a"),
+	} {
+		filters[client.ObjectKeyFromObject(f.Source)] = f
+	}
+
+	expNames := []string{
+		createSnippetName(ngfAPIv1alpha1.NginxContextHTTP, types.NamespacedName{Namespace: "default", Name: "a"}),
+		createSnippetName(ngfAPIv1alpha1.NginxContextHTTP, types.NamespacedName{Namespace: "default", Name: "z"}),
+		createSnippetName(ngfAPIv1alpha1.NginxContextHTTP, types.NamespacedName{Namespace: "other-ns", Name: "b"}),
+	}
+
+	for range 20 {
+		snippets := buildSnippetsForContext(filters, ngfAPIv1alpha1.NginxContextHTTP)
+		names := make([]string, 0, len(snippets))
+		for _, s := range snippets {
+			names = append(names, s.Name)
+		}
+		g.Expect(names).To(Equal(expNames))
+	}
+}
+
 func TestBuildAuxiliarySecrets(t *testing.T) {
 	t.Parallel()
 
-	secretsMap := map[types.NamespacedName][]graph.PlusSecretFile{
-		{Name: "license", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportJWTToken,
-				Content: []byte("license"),
+	tests := []struct {
+		secretsMap map[types.NamespacedName][]graph.PlusSecretFile
+		expSecrets map[graph.SecretFileType][]byte
+		name       string
+	}{
+		{
+			name: "all content present",
+			secretsMap: map[types.NamespacedName][]graph.PlusSecretFile{
+				{Name: "license", Namespace: "ngf"}: {
+					{Type: graph.PlusReportJWTToken, Content: []byte("license")},
+				},
+				{Name: "ca", Namespace: "ngf"}: {
+					{Type: graph.PlusReportCACertificate, Content: []byte("ca")},
+				},
+				{Name: "client", Namespace: "ngf"}: {
+					{Type: graph.PlusReportClientSSLCertificate, Content: []byte("cert")},
+					{Type: graph.PlusReportClientSSLKey, Content: []byte("key")},
+				},
+				{Name: "proxy-creds", Namespace: "ngf"}: {
+					{Type: graph.PlusReportProxyUsername, Content: []byte("myuser")},
+					{Type: graph.PlusReportProxyPassword, Content: []byte("mypass")},
+				},
+			},
+			expSecrets: map[graph.SecretFileType][]byte{
+				graph.PlusReportJWTToken:             []byte("license"),
+				graph.PlusReportCACertificate:        []byte("ca"),
+				graph.PlusReportClientSSLCertificate: []byte("cert"),
+				graph.PlusReportClientSSLKey:         []byte("key"),
+				graph.PlusReportProxyUsername:        []byte("myuser"),
+				graph.PlusReportProxyPassword:        []byte("mypass"),
 			},
 		},
-		{Name: "ca", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportCACertificate,
-				Content: []byte("ca"),
+		{
+			name: "nil proxy credential content is excluded",
+			secretsMap: map[types.NamespacedName][]graph.PlusSecretFile{
+				{Name: "license", Namespace: "ngf"}: {
+					{Type: graph.PlusReportJWTToken, Content: []byte("license")},
+				},
+				{Name: "proxy-creds", Namespace: "ngf"}: {
+					{Type: graph.PlusReportProxyUsername, Content: nil},
+					{Type: graph.PlusReportProxyPassword, Content: nil},
+				},
 			},
-		},
-		{Name: "client", Namespace: "ngf"}: {
-			{
-				Type:    graph.PlusReportClientSSLCertificate,
-				Content: []byte("cert"),
-			},
-			{
-				Type:    graph.PlusReportClientSSLKey,
-				Content: []byte("key"),
+			expSecrets: map[graph.SecretFileType][]byte{
+				graph.PlusReportJWTToken: []byte("license"),
 			},
 		},
 	}
-	expSecrets := map[graph.SecretFileType][]byte{
-		graph.PlusReportJWTToken:             []byte("license"),
-		graph.PlusReportCACertificate:        []byte("ca"),
-		graph.PlusReportClientSSLCertificate: []byte("cert"),
-		graph.PlusReportClientSSLKey:         []byte("key"),
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(buildAuxiliarySecrets(test.secretsMap)).To(Equal(test.expSecrets))
+		})
 	}
-
-	g := NewWithT(t)
-
-	g.Expect(buildAuxiliarySecrets(secretsMap)).To(Equal(expSecrets))
 }
 
 func TestBuildNginxPlus(t *testing.T) {
@@ -10922,6 +11347,12 @@ func TestBuildAuthSecrets(t *testing.T) {
 		},
 	}
 
+	invalidBasicAuthFilter := buildBasicAuthFilter(
+		opaqueBasicAuthSecretNsName,
+		opaqueBasicAuthSecretNsName.Namespace,
+	)
+	invalidBasicAuthFilter.Valid = false
+
 	tests := []struct {
 		secrets  map[types.NamespacedName]*secrets.Secret
 		filters  map[types.NamespacedName]*graph.AuthenticationFilter
@@ -11016,6 +11447,16 @@ func TestBuildAuthSecrets(t *testing.T) {
 			},
 		},
 		{
+			name: "invalid filter produces no auth files",
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				opaqueBasicAuthSecretNsName: opaqueAuthSecretBasicData,
+			},
+			filters: map[types.NamespacedName]*graph.AuthenticationFilter{
+				opaqueBasicAuthSecretNsName: invalidBasicAuthFilter,
+			},
+			expected: map[AuthFileID]AuthFileData{},
+		},
+		{
 			name: "mixed secrets",
 			secrets: map[types.NamespacedName]*secrets.Secret{
 				opaqueBasicAuthSecretNsName:  opaqueAuthSecretBasicData,
@@ -11057,6 +11498,304 @@ func TestBuildAuthSecrets(t *testing.T) {
 			g.Expect(result).To(Equal(test.expected))
 		})
 	}
+}
+
+// TestBuildConfigurationAuthenticationFiltersPerGateway verifies that the auth files, authorization configs,
+// OIDC providers and JWT remote CA bundles generated from an AuthenticationFilter are only part of the
+// configuration of the Gateways that have a route using it.
+func TestBuildConfigurationAuthenticationFiltersPerGateway(t *testing.T) {
+	t.Parallel()
+
+	g := NewWithT(t)
+
+	authorization := ngfAPIv1alpha1.Authorization{
+		Rules: []ngfAPIv1alpha1.Rule{
+			{
+				Claims: []ngfAPIv1alpha1.Claim{
+					{
+						Name:   "email",
+						Values: []string{"admin@example.com"},
+					},
+				},
+			},
+		},
+	}
+
+	makeFilter := func(
+		nsName types.NamespacedName,
+		spec ngfAPIv1alpha1.AuthenticationFilterSpec,
+	) *graph.AuthenticationFilter {
+		return &graph.AuthenticationFilter{
+			Source: &ngfAPIv1alpha1.AuthenticationFilter{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: nsName.Namespace,
+					Name:      nsName.Name,
+				},
+				Spec: spec,
+			},
+			// Valid and Referenced are decided by the graph; here they mark the filters as used by a route,
+			// leaving Gateway attachment as the only thing under test.
+			Valid:      true,
+			Referenced: true,
+		}
+	}
+
+	makeSecret := func(
+		nsName types.NamespacedName,
+		key string,
+		data []byte,
+	) *secrets.Secret {
+		return &secrets.Secret{
+			Source: &apiv1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      nsName.Name,
+					Namespace: nsName.Namespace,
+				},
+				Type: apiv1.SecretTypeOpaque,
+				Data: map[string][]byte{key: data},
+			},
+		}
+	}
+
+	// app is one application's resources plus the config artifacts its filters produce, so that assertions
+	// can be made per application without spelling out the ID formats twice.
+	type app struct {
+		route           *graph.L7Route
+		filters         map[types.NamespacedName]*graph.AuthenticationFilter
+		secrets         map[types.NamespacedName]*secrets.Secret
+		gatewayNsName   types.NamespacedName
+		basicFileID     AuthFileID
+		oidcName        string
+		clientSecret    string
+		jwtCABundleID   CertBundleID
+		authZFilterName string
+		basicFileData   AuthFileData
+	}
+
+	// buildApp builds a route attached to a Gateway in the application's own namespace, and three filters
+	// that cover each kind of generated output: an auth file, an OIDC provider with a client secret and
+	// authorization rules, and a remote JWT with a CA bundle.
+	buildApp := func(namespace string) app {
+		basicSecretNsName := types.NamespacedName{Namespace: namespace, Name: "htpasswd"}
+		oidcSecretNsName := types.NamespacedName{Namespace: namespace, Name: "oidc-client"}
+		caSecretNsName := types.NamespacedName{Namespace: namespace, Name: "jwt-ca"}
+
+		basicFilterNsName := types.NamespacedName{Namespace: namespace, Name: "basic"}
+		oidcFilterNsName := types.NamespacedName{Namespace: namespace, Name: "oidc"}
+		jwtFilterNsName := types.NamespacedName{Namespace: namespace, Name: "jwt"}
+
+		filters := map[types.NamespacedName]*graph.AuthenticationFilter{
+			basicFilterNsName: makeFilter(basicFilterNsName, ngfAPIv1alpha1.AuthenticationFilterSpec{
+				Type: ngfAPIv1alpha1.AuthTypeBasic,
+				Basic: &ngfAPIv1alpha1.BasicAuth{
+					SecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: basicSecretNsName.Name},
+				},
+			}),
+			oidcFilterNsName: makeFilter(oidcFilterNsName, ngfAPIv1alpha1.AuthenticationFilterSpec{
+				Type: ngfAPIv1alpha1.AuthTypeOIDC,
+				OIDC: &ngfAPIv1alpha1.OIDCAuth{
+					Issuer:          fmt.Sprintf("https://idp.%s.example.com", namespace),
+					ClientID:        "client-id",
+					ClientSecretRef: ngfAPIv1alpha1.LocalObjectReference{Name: oidcSecretNsName.Name},
+					Authorization:   &authorization,
+				},
+			}),
+			jwtFilterNsName: makeFilter(jwtFilterNsName, ngfAPIv1alpha1.AuthenticationFilterSpec{
+				Type: ngfAPIv1alpha1.AuthTypeJWT,
+				JWT: &ngfAPIv1alpha1.JWTAuth{
+					Source: ngfAPIv1alpha1.JWTKeySourceRemote,
+					Remote: &ngfAPIv1alpha1.JWTRemoteKeySource{
+						URI: fmt.Sprintf("https://idp.%s.example.com/jwks", namespace),
+						CACertificateRefs: []ngfAPIv1alpha1.LocalObjectReference{
+							{Name: caSecretNsName.Name},
+						},
+					},
+				},
+			}),
+		}
+
+		routeFilters := make([]graph.Filter, 0, len(filters))
+		for _, nsName := range []types.NamespacedName{basicFilterNsName, oidcFilterNsName, jwtFilterNsName} {
+			routeFilters = append(
+				routeFilters,
+				graph.Filter{
+					FilterType: graph.FilterExtensionRef,
+					ExtensionRef: &v1.LocalObjectReference{
+						Group: ngfAPIv1alpha1.GroupName,
+						Kind:  kinds.AuthenticationFilter,
+						Name:  v1.ObjectName(nsName.Name),
+					},
+					ResolvedExtensionRef: &graph.ExtensionRefFilter{
+						Valid:                true,
+						AuthenticationFilter: filters[nsName],
+					},
+				},
+			)
+		}
+
+		route := &v1.HTTPRoute{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: namespace,
+				Name:      "route",
+			},
+		}
+		gatewayNsName := types.NamespacedName{Namespace: namespace, Name: "gateway"}
+
+		internalRoute := &graph.L7Route{
+			RouteType: graph.RouteTypeHTTP,
+			Source:    route,
+			Valid:     true,
+			ParentRefs: []graph.ParentRef{
+				{
+					Kind:           kinds.Gateway,
+					NamespacedName: gatewayNsName,
+					GatewayNsName:  gatewayNsName,
+					Attachment:     &graph.ParentRefAttachmentStatus{Attached: true},
+				},
+			},
+			Spec: graph.L7RouteSpec{
+				Rules: []graph.RouteRule{
+					{
+						Matches: []v1.HTTPRouteMatch{
+							{
+								Path: &v1.HTTPPathMatch{
+									Value: helpers.GetPointer("/"),
+									Type:  helpers.GetPointer(v1.PathMatchPathPrefix),
+								},
+							},
+						},
+						Filters: graph.RouteRuleFilters{
+							Valid:   true,
+							Filters: routeFilters,
+						},
+						ValidMatches: true,
+					},
+				},
+			},
+		}
+
+		basicFileData := AuthFileData(fmt.Sprintf("user-%s:$apr1$cred", namespace))
+		clientSecret := fmt.Sprintf("client-secret-%s", namespace)
+
+		return app{
+			gatewayNsName: gatewayNsName,
+			route:         internalRoute,
+			filters:       filters,
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				basicSecretNsName: makeSecret(basicSecretNsName, secrets.AuthKey, basicFileData),
+				oidcSecretNsName:  makeSecret(oidcSecretNsName, secrets.ClientSecretKey, []byte(clientSecret)),
+				caSecretNsName:    makeSecret(caSecretNsName, secrets.CAKey, []byte(fmt.Sprintf("ca-%s", namespace))),
+			},
+			basicFileID:   GenerateAuthBasicFileID(namespace, basicSecretNsName.Name),
+			basicFileData: basicFileData,
+			oidcName:      fmt.Sprintf("%s_%s", namespace, "oidc"),
+			clientSecret:  clientSecret,
+			jwtCABundleID: generateJWTRemoteTLSCABundleID(namespace, caSecretNsName.Name),
+			// The authorization config is keyed by the filter that carries the authorization spec, which
+			// here is the same OIDC filter that produces the provider.
+			authZFilterName: fmt.Sprintf("%s_%s", namespace, "oidc"),
+		}
+	}
+
+	makeGateway := func(nsName types.NamespacedName) *graph.Gateway {
+		return &graph.Gateway{
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: nsName.Namespace,
+					Name:      nsName.Name,
+				},
+			},
+			Listeners: []*graph.Listener{},
+			Valid:     true,
+		}
+	}
+
+	appA := buildApp("app-a")
+	appB := buildApp("app-b")
+	// An unrelated Gateway in a third namespace, with no routes at all.
+	unrelatedNsName := types.NamespacedName{Namespace: "app-c", Name: "gateway"}
+
+	testGraph := getNormalGraph()
+	testGraph.Gateways = map[types.NamespacedName]*graph.Gateway{
+		appA.gatewayNsName: makeGateway(appA.gatewayNsName),
+		appB.gatewayNsName: makeGateway(appB.gatewayNsName),
+		unrelatedNsName:    makeGateway(unrelatedNsName),
+	}
+	testGraph.Routes = map[graph.RouteKey]*graph.L7Route{
+		graph.CreateRouteKey(appA.route.Source): appA.route,
+		graph.CreateRouteKey(appB.route.Source): appB.route,
+	}
+	testGraph.AuthenticationFilters = map[types.NamespacedName]*graph.AuthenticationFilter{}
+	testGraph.ReferencedSecrets = map[types.NamespacedName]*secrets.Secret{}
+
+	for _, tc := range []app{appA, appB} {
+		for nsName, filter := range tc.filters {
+			testGraph.AuthenticationFilters[nsName] = filter
+		}
+		for nsName, secret := range tc.secrets {
+			testGraph.ReferencedSecrets[nsName] = secret
+		}
+	}
+
+	fakeResolver := &resolverfakes.ServiceResolverMock{}
+
+	buildConf := func(nsName types.NamespacedName) Configuration {
+		return BuildConfiguration(
+			t.Context(),
+			logr.Discard(),
+			testGraph,
+			testGraph.Gateways[nsName],
+			fakeResolver,
+			false,
+			ngfAPIv1alpha2.Dual,
+		)
+	}
+
+	// assertNoAppOutputs fails if any of the outputs of other are part of this configuration.
+	assertNoAppOutputs := func(conf Configuration, other app) {
+		g.Expect(conf.AuthSecrets).NotTo(HaveKey(other.basicFileID))
+		g.Expect(conf.CertBundles).NotTo(HaveKey(other.jwtCABundleID))
+		g.Expect(conf.BaseHTTPConfig.AuthZConfigs).NotTo(ContainElement(
+			HaveField("FilterNsName", other.authZFilterName),
+		))
+		for _, provider := range conf.OIDCProviders {
+			g.Expect(provider.Name).NotTo(Equal(other.oidcName))
+			g.Expect(provider.ClientSecret).NotTo(Equal(other.clientSecret))
+		}
+	}
+
+	confA := buildConf(appA.gatewayNsName)
+
+	g.Expect(confA.AuthSecrets).To(HaveKeyWithValue(appA.basicFileID, appA.basicFileData))
+	g.Expect(confA.AuthSecrets).To(HaveLen(1))
+	g.Expect(confA.CertBundles).To(HaveKey(appA.jwtCABundleID))
+	g.Expect(confA.BaseHTTPConfig.AuthZConfigs).To(HaveLen(1))
+	g.Expect(confA.BaseHTTPConfig.AuthZConfigs[0].FilterNsName).To(Equal(appA.authZFilterName))
+	g.Expect(confA.OIDCProviders).To(HaveLen(1))
+	g.Expect(confA.OIDCProviders[0].Name).To(Equal(appA.oidcName))
+	g.Expect(confA.OIDCProviders[0].ClientSecret).To(Equal(appA.clientSecret))
+	assertNoAppOutputs(confA, appB)
+
+	confB := buildConf(appB.gatewayNsName)
+
+	g.Expect(confB.AuthSecrets).To(HaveKeyWithValue(appB.basicFileID, appB.basicFileData))
+	g.Expect(confB.AuthSecrets).To(HaveLen(1))
+	g.Expect(confB.CertBundles).To(HaveKey(appB.jwtCABundleID))
+	g.Expect(confB.BaseHTTPConfig.AuthZConfigs).To(HaveLen(1))
+	g.Expect(confB.BaseHTTPConfig.AuthZConfigs[0].FilterNsName).To(Equal(appB.authZFilterName))
+	g.Expect(confB.OIDCProviders).To(HaveLen(1))
+	g.Expect(confB.OIDCProviders[0].Name).To(Equal(appB.oidcName))
+	g.Expect(confB.OIDCProviders[0].ClientSecret).To(Equal(appB.clientSecret))
+	assertNoAppOutputs(confB, appA)
+
+	// A Gateway no route is attached to gets none of it.
+	confUnrelated := buildConf(unrelatedNsName)
+
+	g.Expect(confUnrelated.AuthSecrets).To(BeEmpty())
+	g.Expect(confUnrelated.OIDCProviders).To(BeEmpty())
+	g.Expect(confUnrelated.BaseHTTPConfig.AuthZConfigs).To(BeEmpty())
+	g.Expect(confUnrelated.CertBundles).NotTo(HaveKey(appA.jwtCABundleID))
+	g.Expect(confUnrelated.CertBundles).NotTo(HaveKey(appB.jwtCABundleID))
 }
 
 func TestBuildAPIKeyMapFileContent(t *testing.T) {
@@ -11193,6 +11932,7 @@ func TestBuildServerTokens(t *testing.T) {
 
 func buildBasicAuthFilter(secretRef types.NamespacedName, namespace string) *graph.AuthenticationFilter {
 	return &graph.AuthenticationFilter{
+		Valid: true,
 		Source: &ngfAPIv1alpha1.AuthenticationFilter{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace,
@@ -11235,6 +11975,7 @@ func buildJWTAuthFilter(
 	}
 
 	return &graph.AuthenticationFilter{
+		Valid: true,
 		Source: &ngfAPIv1alpha1.AuthenticationFilter{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace,
@@ -11249,6 +11990,7 @@ func buildJWTAuthFilter(
 
 func buildAPIKeyAuthFilter(secretRef types.NamespacedName, namespace string) *graph.AuthenticationFilter {
 	return &graph.AuthenticationFilter{
+		Valid: true,
 		Source: &ngfAPIv1alpha1.AuthenticationFilter{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: namespace,
@@ -12620,6 +13362,356 @@ func TestAddClientSettingsToTLSServersSkipsNilSSL(t *testing.T) {
 	g.Expect(servers[0].SSL).To(BeNil())
 }
 
+func TestBuildCacheConfig(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		cache    *ngfAPIv1alpha2.Cache
+		expected *CacheConfig
+		name     string
+	}{
+		{
+			name:     "nil cache",
+			cache:    nil,
+			expected: nil,
+		},
+		{
+			name:  "empty cache",
+			cache: &ngfAPIv1alpha2.Cache{},
+			expected: &CacheConfig{
+				ZoneName: "nginx_gateway_cache_default",
+				Path:     "/var/cache/nginx/nginx_gateway_cache_default",
+				MaxSize:  "256m",
+				Inactive: "10m",
+				ZoneSize: "10m",
+			},
+		},
+		{
+			name: "cache with all settings",
+			cache: &ngfAPIv1alpha2.Cache{
+				MaxSize:  helpers.GetPointer[ngfAPIv1alpha1.Size]("1g"),
+				Inactive: helpers.GetPointer[ngfAPIv1alpha1.Duration]("60m"),
+				Levels:   helpers.GetPointer("1:2"),
+				ZoneSize: helpers.GetPointer[ngfAPIv1alpha1.Size]("10m"),
+				MinFree:  helpers.GetPointer[ngfAPIv1alpha1.Size]("100m"),
+				Manager: &ngfAPIv1alpha2.CacheManager{
+					Files:     helpers.GetPointer(int32(100)),
+					Sleep:     helpers.GetPointer[ngfAPIv1alpha1.Duration]("50ms"),
+					Threshold: helpers.GetPointer[ngfAPIv1alpha1.Duration]("200ms"),
+				},
+			},
+			expected: &CacheConfig{
+				ZoneName: "nginx_gateway_cache_1_2",
+				Path:     "/var/cache/nginx/nginx_gateway_cache_1_2",
+				MaxSize:  "1g",
+				Inactive: "60m",
+				Levels:   "1:2",
+				ZoneSize: "10m",
+				MinFree:  "100m",
+				Manager: CacheManager{
+					Files:     100,
+					Sleep:     "50ms",
+					Threshold: "200ms",
+				},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(buildCacheConfig(test.cache)).To(Equal(test.expected))
+		})
+	}
+}
+
+func TestDefaultCacheConfig(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	g.Expect(defaultCacheConfig()).To(Equal(&CacheConfig{
+		ZoneName: "nginx_gateway_cache_default",
+		Path:     "/var/cache/nginx/nginx_gateway_cache_default",
+		MaxSize:  "256m",
+		Inactive: "10m",
+		ZoneSize: "10m",
+	}))
+}
+
+func TestCachingEnabledInPolicies(t *testing.T) {
+	t.Parallel()
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+		},
+	}
+
+	cachingPolicy := func(name string, enable *bool) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+					Caching: &ngfAPIv1alpha1.ProxyCache{Enable: enable},
+				},
+			},
+		}
+	}
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGwNsName := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+
+	routeForGateway := func(
+		gw types.NamespacedName,
+		valid, attached bool,
+		pols ...*graph.Policy,
+	) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "test", Name: "route"}}: {
+				Valid: valid,
+				ParentRefs: []graph.ParentRef{
+					{
+						GatewayNsName: gw,
+						Attachment:    &graph.ParentRefAttachmentStatus{Attached: attached},
+					},
+				},
+				Policies: pols,
+			},
+		}
+	}
+
+	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+		return routeForGateway(gwNsName, true, true, pols...)
+	}
+
+	tests := []struct {
+		gateway  *graph.Gateway
+		routes   map[graph.RouteKey]*graph.L7Route
+		name     string
+		expected bool
+	}{
+		{
+			name:     "no policies",
+			gateway:  gateway,
+			routes:   nil,
+			expected: false,
+		},
+		{
+			name: "gateway policy enables caching",
+			gateway: &graph.Gateway{
+				Source:   gateway.Source,
+				Policies: []*graph.Policy{cachingPolicy("gw", helpers.GetPointer(true))},
+			},
+			routes:   nil,
+			expected: true,
+		},
+		{
+			name:     "route policy enables caching",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", helpers.GetPointer(true))),
+			expected: true,
+		},
+		{
+			name:     "route policy caching explicitly disabled",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", helpers.GetPointer(false))),
+			expected: false,
+		},
+		{
+			name:     "route policy caching enable unset",
+			gateway:  gateway,
+			routes:   routeWithPolicies(cachingPolicy("route", nil)),
+			expected: false,
+		},
+		{
+			name:    "route on another gateway enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				otherGwNsName, true, true, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+		{
+			name:    "invalid route enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				gwNsName, false, true, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+		{
+			name:    "unattached route enables caching",
+			gateway: gateway,
+			routes: routeForGateway(
+				gwNsName, true, false, cachingPolicy("route", helpers.GetPointer(true)),
+			),
+			expected: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(cachingEnabledInPolicies(test.gateway, test.routes)).To(Equal(test.expected))
+		})
+	}
+}
+
+func TestBuildDefaultCacheKey(t *testing.T) {
+	t.Parallel()
+
+	gwSource := &v1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+	}
+
+	cachingPolicy := func(name string, caching *ngfAPIv1alpha1.ProxyCache) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec:       ngfAPIv1alpha1.ProxySettingsPolicySpec{Caching: caching},
+			},
+		}
+	}
+
+	routeWithPolicies := func(pols ...*graph.Policy) map[graph.RouteKey]*graph.L7Route {
+		return map[graph.RouteKey]*graph.L7Route{
+			{NamespacedName: types.NamespacedName{Namespace: "test", Name: "route"}}: {
+				Valid: true,
+				ParentRefs: []graph.ParentRef{
+					{
+						GatewayNsName: client.ObjectKeyFromObject(gwSource),
+						Attachment:    &graph.ParentRefAttachmentStatus{Attached: true},
+					},
+				},
+				Policies: pols,
+			},
+		}
+	}
+
+	enable := &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)}
+	key := &ngfAPIv1alpha1.ProxyCache{Key: helpers.GetPointer("$host$uri")}
+
+	tests := []struct {
+		gateway  *graph.Gateway
+		routes   map[graph.RouteKey]*graph.L7Route
+		name     string
+		expected string
+	}{
+		{
+			name:     "caching not enabled",
+			gateway:  &graph.Gateway{Source: gwSource},
+			expected: "",
+		},
+		{
+			name:     "route policy enables caching",
+			gateway:  &graph.Gateway{Source: gwSource},
+			routes:   routeWithPolicies(cachingPolicy("route", enable)),
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name:     "route policy sets a key",
+			gateway:  &graph.Gateway{Source: gwSource},
+			routes:   routeWithPolicies(cachingPolicy("route-enable", enable), cachingPolicy("route-key", key)),
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name: "gateway policy enables caching",
+			gateway: &graph.Gateway{
+				Source:   gwSource,
+				Policies: []*graph.Policy{cachingPolicy("gw", enable)},
+			},
+			expected: DefaultProxyCacheKey,
+		},
+		{
+			name: "gateway policy sets a key",
+			gateway: &graph.Gateway{
+				Source:   gwSource,
+				Policies: []*graph.Policy{cachingPolicy("gw-key", key)},
+			},
+			routes:   routeWithPolicies(cachingPolicy("route", enable)),
+			expected: "",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(buildDefaultCacheKey(
+				test.gateway,
+				cachingEnabledInPolicies(test.gateway, test.routes),
+			)).To(Equal(test.expected))
+		})
+	}
+}
+
+func TestBuildCachePurgeShadowPolicies(t *testing.T) {
+	t.Parallel()
+
+	gwNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGwNsName := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+
+	gateway := &graph.Gateway{
+		Source: &v1.Gateway{
+			ObjectMeta: metav1.ObjectMeta{Namespace: gwNsName.Namespace, Name: gwNsName.Name},
+		},
+	}
+
+	purgePolicy := func(name string) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: name},
+				Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+					Caching: &ngfAPIv1alpha1.ProxyCache{CachePurgeAllow: []string{"10.0.0.0/8"}},
+				},
+			},
+		}
+	}
+
+	route := func(gw types.NamespacedName, valid, attached bool, pol *graph.Policy) *graph.L7Route {
+		return &graph.L7Route{
+			Valid: valid,
+			ParentRefs: []graph.ParentRef{
+				{
+					GatewayNsName: gw,
+					Attachment:    &graph.ParentRefAttachmentStatus{Attached: attached},
+				},
+			},
+			Policies: []*graph.Policy{pol},
+		}
+	}
+
+	routes := map[graph.RouteKey]*graph.L7Route{
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "attached"}}: route(
+			gwNsName, true, true, purgePolicy("attached"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "other-gw"}}: route(
+			otherGwNsName, true, true, purgePolicy("other-gw"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "invalid"}}: route(
+			gwNsName, false, true, purgePolicy("invalid"),
+		),
+		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "unattached"}}: route(
+			gwNsName, true, false, purgePolicy("unattached"),
+		),
+	}
+
+	g := NewWithT(t)
+
+	result := buildCachePurgeShadowPolicies(gateway, routes)
+	g.Expect(result).To(HaveLen(1))
+	g.Expect(result[0].GetName()).To(Equal("attached"))
+	g.Expect(result[0].GetAnnotations()).To(HaveKeyWithValue(InternalPSPAnnotationKey, InternalPSPAnnotationValue))
+}
+
 func TestBuildCompressionConfig(t *testing.T) {
 	t.Parallel()
 
@@ -13914,23 +15006,186 @@ func TestDetectModuleFlags(t *testing.T) {
 
 	g := NewWithT(t)
 
-	flags := detectModuleFlags()
+	flags := detectModuleFlags(nil)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither)
+	flags = detectModuleFlags([]Upstream{{Name: "svc"}}, withNeither)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither, withGuardrails)
+	flags = detectModuleFlags(nil, withNeither, withGuardrails)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
-	flags = detectModuleFlags(withNeither, withInference)
+	flags = detectModuleFlags(nil, withNeither, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
 
-	flags = detectModuleFlags(withGuardrails, withInference)
+	flags = detectModuleFlags(nil, withGuardrails, withInference)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
 	g.Expect(flags.InferenceEnabled).To(BeTrue())
+
+	// A route with empty matches gets no path rule, but its pool upstream still needs the module.
+	flags = detectModuleFlags([]Upstream{{Name: "pool", InferencePool: true}}, withNeither)
+	g.Expect(flags.InferenceEnabled).To(BeTrue())
+}
+
+func TestAnnotateObservabilityPolicies(t *testing.T) {
+	t.Parallel()
+
+	obs := &ngfAPIv1alpha2.ObservabilityPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "obs", Namespace: "ns"},
+	}
+	csp := &ngfAPIv1alpha1.ClientSettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "csp", Namespace: "ns"},
+	}
+
+	tests := []struct {
+		expAnnotations map[string]string
+		name           string
+		grpc           bool
+		bufferSizeSet  bool
+	}{
+		{
+			name: "no annotations",
+		},
+		{
+			name: "gRPC",
+			grpc: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+		{
+			name:          "buffer size set",
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+		{
+			name:          "both",
+			grpc:          true,
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey:          ObservabilityAnnotationValueTrue,
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			result := annotateObservabilityPolicies([]policies.Policy{obs, csp}, test.grpc, test.bufferSizeSet)
+			g.Expect(result).To(HaveLen(2))
+			g.Expect(result[1]).To(BeIdenticalTo(csp))
+
+			annotated, ok := result[0].(*ngfAPIv1alpha2.ObservabilityPolicy)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(annotated.Annotations).To(Equal(test.expAnnotations))
+			g.Expect(obs.Annotations).To(BeNil())
+		})
+	}
+}
+
+func TestAnnotateObservabilityPoliciesRemovesUserAnnotations(t *testing.T) {
+	t.Parallel()
+
+	userAnnotations := map[string]string{
+		ObservabilityGRPCAnnotationKey:          ObservabilityAnnotationValueTrue,
+		ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+		"user":                                  "value",
+	}
+
+	tests := []struct {
+		expAnnotations map[string]string
+		name           string
+		grpc           bool
+		bufferSizeSet  bool
+	}{
+		{
+			name:           "HTTPRoute without a buffer size",
+			expAnnotations: map[string]string{"user": "value"},
+		},
+		{
+			name:          "buffer size set",
+			bufferSizeSet: true,
+			expAnnotations: map[string]string{
+				ObservabilityBufferSizeSetAnnotationKey: ObservabilityAnnotationValueTrue,
+				"user":                                  "value",
+			},
+		},
+		{
+			name: "gRPC",
+			grpc: true,
+			expAnnotations: map[string]string{
+				ObservabilityGRPCAnnotationKey: ObservabilityAnnotationValueTrue,
+				"user":                         "value",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			obs := &ngfAPIv1alpha2.ObservabilityPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "obs", Namespace: "ns", Annotations: maps.Clone(userAnnotations)},
+			}
+
+			result := annotateObservabilityPolicies([]policies.Policy{obs}, test.grpc, test.bufferSizeSet)
+
+			annotated, ok := result[0].(*ngfAPIv1alpha2.ObservabilityPolicy)
+			g.Expect(ok).To(BeTrue())
+			g.Expect(annotated).ToNot(BeIdenticalTo(obs))
+			g.Expect(annotated.Annotations).To(Equal(test.expAnnotations))
+			g.Expect(obs.Annotations).To(Equal(userAnnotations))
+		})
+	}
+}
+
+func TestClientBodyBufferSizeSet(t *testing.T) {
+	t.Parallel()
+
+	gwSource := &v1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: "gw", Namespace: "ns"}}
+	cspPolicy := func(bufferSize *ngfAPIv1alpha1.Size) *graph.Policy {
+		return &graph.Policy{
+			Valid: true,
+			Source: &ngfAPIv1alpha1.ClientSettingsPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: "csp", Namespace: "ns"},
+				Spec: ngfAPIv1alpha1.ClientSettingsPolicySpec{
+					Body: &ngfAPIv1alpha1.ClientBody{BufferSize: bufferSize},
+				},
+			},
+			InvalidForGateways: map[types.NamespacedName]struct{}{},
+		}
+	}
+	size := helpers.GetPointer[ngfAPIv1alpha1.Size]("8k")
+
+	tests := []struct {
+		name          string
+		routePolicies []*graph.Policy
+		gwPolicies    []*graph.Policy
+		expected      bool
+	}{
+		{name: "no policies"},
+		{name: "route policy sets buffer size", routePolicies: []*graph.Policy{cspPolicy(size)}, expected: true},
+		{name: "gateway policy sets buffer size", gwPolicies: []*graph.Policy{cspPolicy(size)}, expected: true},
+		{name: "policy without buffer size", routePolicies: []*graph.Policy{cspPolicy(nil)}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			gw := &graph.Gateway{Source: gwSource, Policies: test.gwPolicies}
+			g.Expect(clientBodyBufferSizeSet(test.routePolicies, gw)).To(Equal(test.expected))
+		})
+	}
 }

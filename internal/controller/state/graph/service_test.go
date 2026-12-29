@@ -135,6 +135,23 @@ func TestBuildReferencedServices(t *testing.T) {
 		return route
 	})
 
+	// An invalid InferencePool reference is tracked but gets no inference_peer upstream.
+	inferencePoolRoute := getModifiedL7Route(func(route *L7Route) *L7Route {
+		route.Spec.Rules[0].BackendRefs = []BackendRef{
+			{
+				SvcNsName:       types.NamespacedName{Namespace: "service-ns", Name: "valid-pool-svc"},
+				IsInferencePool: true,
+				Valid:           true,
+			},
+			{
+				SvcNsName:       types.NamespacedName{Namespace: "service-ns", Name: "invalid-pool-svc"},
+				IsInferencePool: true,
+			},
+		}
+
+		return route
+	})
+
 	normalL4Route2 := getModifiedL4Route(func(route *L4Route) *L4Route {
 		route.Spec.BackendRefs[0].SvcNsName = types.NamespacedName{Namespace: "tlsroute-ns", Name: "service2"}
 		return route
@@ -279,6 +296,30 @@ func TestBuildReferencedServices(t *testing.T) {
 					},
 					IsExternalName: false,
 					ExternalName:   "",
+				},
+			},
+		},
+		{
+			name:         "inference pool references",
+			gws:          gw,
+			services:     map[types.NamespacedName]*corev1.Service{},
+			listenerSets: nil,
+			l7Routes: map[RouteKey]*L7Route{
+				{NamespacedName: types.NamespacedName{Name: "inference-pool"}}: inferencePoolRoute,
+			},
+			exp: map[types.NamespacedName]*ReferencedService{
+				{Namespace: "service-ns", Name: "valid-pool-svc"}: {
+					GatewayNsNames: map[types.NamespacedName]struct{}{
+						{Namespace: "test", Name: "gwNsname"}:  {},
+						{Namespace: "test", Name: "gw2Nsname"}: {},
+					},
+					InferencePool: true,
+				},
+				{Namespace: "service-ns", Name: "invalid-pool-svc"}: {
+					GatewayNsNames: map[types.NamespacedName]struct{}{
+						{Namespace: "test", Name: "gwNsname"}:  {},
+						{Namespace: "test", Name: "gw2Nsname"}: {},
+					},
 				},
 			},
 		},

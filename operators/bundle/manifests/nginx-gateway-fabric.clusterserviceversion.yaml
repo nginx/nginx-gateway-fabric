@@ -48,7 +48,7 @@ metadata:
               "image": {
                 "pullPolicy": "IfNotPresent",
                 "repository": "ghcr.io/nginx/nginx-gateway-fabric/nginx",
-                "tag": "2.9.1-ubi"
+                "tag": "2.9.2-ubi"
               },
               "imagePullSecret": "",
               "imagePullSecrets": [],
@@ -118,7 +118,7 @@ metadata:
               "image": {
                 "pullPolicy": "IfNotPresent",
                 "repository": "ghcr.io/nginx/nginx-gateway-fabric",
-                "tag": "2.9.1-ubi"
+                "tag": "2.9.2-ubi"
               },
               "kind": "deployment",
               "labels": {},
@@ -171,12 +171,12 @@ metadata:
         }
       ]
     capabilities: Basic Install
-    createdAt: "2026-11-23T14:16:49Z"
+    createdAt: "2026-12-09T12:36:19Z"
     operators.operatorframework.io/builder: operator-sdk-v1.42.0
     operators.operatorframework.io/project_layout: helm.sdk.operatorframework.io/v1
     categories: Networking
     certified: "true"
-    containerImage: ghcr.io/nginx/nginx-gateway-fabric/operator@sha256:31f61ce279dd41183749eb2c2da76f875b79f7383fada152649584c2bbc21176
+    containerImage: ghcr.io/nginx/nginx-gateway-fabric/operator@sha256:5bd0aaffe0b4c57e97f969803dc5d585c7fb87ca9df28d39f4d11b7598aaab16
     description: The NGINX Gateway Fabric is a Kubernetes Gateway API implementation that provides application traffic management for modern cloud-native applications
     features.operators.openshift.io/cnf: "false"
     features.operators.openshift.io/cni: "false"
@@ -192,7 +192,7 @@ metadata:
     repository: https://github.com/nginx/nginx-gateway-fabric
     support: NGINX Inc.
     com.redhat.openshift.versions: v4.19-v4.22
-  name: nginx-gateway-fabric.v1.7.1
+  name: nginx-gateway-fabric.v1.7.2
   namespace: placeholder
   labels:
     operatorframework.io/arch.amd64: supported
@@ -583,7 +583,7 @@ spec:
                       - --leader-elect
                       - --leader-election-id=nginx-gateway-fabric
                       - --health-probe-bind-address=:8081
-                    image: ghcr.io/nginx/nginx-gateway-fabric/operator@sha256:31f61ce279dd41183749eb2c2da76f875b79f7383fada152649584c2bbc21176
+                    image: ghcr.io/nginx/nginx-gateway-fabric/operator@sha256:5bd0aaffe0b4c57e97f969803dc5d585c7fb87ca9df28d39f4d11b7598aaab16
                     livenessProbe:
                       httpGet:
                         path: /healthz
@@ -676,6 +676,6 @@ spec:
     name: F5 NGINX
     url: https://www.f5.com/go/product/welcome-to-nginx
   relatedImages:
-    - image: ghcr.io/nginx/nginx-gateway-fabric/operator@sha256:31f61ce279dd41183749eb2c2da76f875b79f7383fada152649584c2bbc21176
+    - image: ghcr.io/nginx/nginx-gateway-fabric/operator@sha256:5bd0aaffe0b4c57e97f969803dc5d585c7fb87ca9df28d39f4d11b7598aaab16
       name: manager
-  version: 1.7.1
+  version: 1.7.2

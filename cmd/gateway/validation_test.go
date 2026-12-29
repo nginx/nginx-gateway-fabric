@@ -66,6 +66,54 @@ func TestValidateGatewayControllerName(t *testing.T) {
 	}
 }
 
+func TestValidatePlusSecretName(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		value  string
+		expErr bool
+	}{
+		{
+			name:   "valid",
+			value:  "nplus-license",
+			expErr: false,
+		},
+		{
+			name:   "invalid - empty",
+			value:  "",
+			expErr: true,
+		},
+		{
+			name:   "invalid - exact reserved name nginx-plus-mgmt-bootstrap",
+			value:  "nginx-plus-mgmt-bootstrap",
+			expErr: true,
+		},
+		{
+			name:   "invalid - name ending with reserved suffix",
+			value:  "team-nginx-plus-mgmt-bootstrap",
+			expErr: true,
+		},
+		{
+			name:   "invalid - bad DNS name",
+			value:  "my_secret",
+			expErr: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			err := validatePlusSecretName(test.value)
+			if test.expErr {
+				g.Expect(err).To(HaveOccurred())
+			} else {
+				g.Expect(err).ToNot(HaveOccurred())
+			}
+		})
+	}
+}
+
 func TestValidateResourceName(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -358,6 +406,11 @@ func TestValidateEndpoint(t *testing.T) {
 			name:   "invalid port - 2",
 			endp:   "localhost:65536",
 			expErr: true,
+		},
+		{
+			name:   "valid high port above int16 max",
+			endp:   "localhost:50000",
+			expErr: false,
 		},
 		{
 			name:   "missing port with hostname",

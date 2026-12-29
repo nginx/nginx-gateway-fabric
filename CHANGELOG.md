@@ -4,6 +4,49 @@ This document includes a curated changelog for each release. We also publish a c
 a [GitHub release](https://github.com/nginx/nginx-gateway-fabric/releases), which, by contrast, is auto-generated
 and includes links to all PRs that went into the release.
 
+## Release 2.9.2
+
+_December 9, 2026_
+
+DEPENDENCIES:
+
+- Update NGINX OSS to 1.31.11
+- Update NGINX Agent to v3.13.0
+- Update F5 WAF on NGINX to 5.16.4
+
+BUG FIXES:
+
+- Improve validation and scoping of route configuration and NGINX Agent connections. RegularExpression path matches with named capturing groups continue to work; the group names are no longer exposed as NGINX variables. A small number of RegularExpression patterns are now rejected: patterns that combine the extended mode (x) inline option with a '#' comment and a line break, or with whitespace and a character class; patterns that combine named groups with the n inline option, reuse a group name, or use branch reset groups. A RequestMirror filter whose backendRef name is not a valid Kubernetes name now makes its rule invalid.
+    - This addresses the following CVEs:
+        - CVE-2026-129557 - Agent API connection identifier allows cross-Gateway access
+        - CVE-2026-133570 - RequestMirror configuration injection in shared data plane
+        - CVE-2026-136269 - HTTPRoute regular expression path causes data plane denial of service
+        - CVE-2026-137447 - AuthenticationFilter credentials distributed to all Gateways
+- NginxProxy patches can no longer change the metadata.name or metadata.namespace of the Deployment, DaemonSet, or Service that NGF provisions. Such patches are rejected and the resource is created unpatched in the Gateway's namespace. If you upgrade from an affected version, check for ownerless *-nginx Deployments, DaemonSets, or Services outside Gateway namespaces and remove them.
+    - This addresses CVE-2026-144316 - NGINX Gateway Fabric NginxProxy Deployment patch runs a Gateway owner's pod in the control
+
+HELM CHART:
+
+- The version of the Helm chart is now 2.9.2
+
+COMPATIBILITY:
+
+- Gateway API version: `1.7.0`
+- Gateway API Inference Extension version: `1.6.2`
+- NGINX version: `1.31.11`
+- NGINX Plus version: `R37.3`
+- F5 WAF on NGINX version: `5.16.4`
+- NGINX Agent version: `v3.13.0`
+- Kubernetes version: `1.32+`
+
+CONTAINER IMAGES:
+
+- Control plane: `ghcr.io/nginx/nginx-gateway-fabric:2.9.2`
+- Data plane: `ghcr.io/nginx/nginx-gateway-fabric/nginx:2.9.2`
+- Data plane with NGINX Plus: `private-registry.nginx.com/nginx-gateway-fabric/nginx-plus:2.9.2`
+- Data plane with NGINX Plus and F5 WAF: `private-registry.nginx.com/nginx-gateway-fabric/nginx-plus-f5waf:2.9.2`
+- Operator: `ghcr.io/nginx/nginx-gateway-fabric/operator:1.7.2`
+
 ## Release 2.9.1
 
 _November 23, 2026_

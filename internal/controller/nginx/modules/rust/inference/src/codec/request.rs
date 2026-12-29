@@ -51,14 +51,16 @@ pub(crate) fn encode_request_headers(
         entries.push(header_value(h.name, h.value));
     }
 
-    let req = ProcessingRequest {
-        request: Some(processing_request::Request::RequestHeaders(HttpHeaders {
-            headers: Some(HeaderMap { headers: entries }),
-            end_of_stream: false,
-            ..Default::default()
-        })),
+    let req = pb!(ProcessingRequest {
+        request: Some(processing_request::Request::RequestHeaders(pb!(
+            HttpHeaders {
+                headers: Some(pb!(HeaderMap { headers: entries })),
+                end_of_stream: false,
+                ..Default::default()
+            }
+        ))),
         ..Default::default()
-    };
+    });
 
     grpc::encode_message(&req)
 }
@@ -82,14 +84,14 @@ pub(crate) fn check_body_len(len: usize) -> Result<(), ModuleError> {
 
 /// Build a single gRPC-framed `RequestBody` chunk.
 fn encode_request_body_chunk(body: &[u8], eos: bool) -> Result<Vec<u8>, ModuleError> {
-    let req = ProcessingRequest {
-        request: Some(processing_request::Request::RequestBody(HttpBody {
+    let req = pb!(ProcessingRequest {
+        request: Some(processing_request::Request::RequestBody(pb!(HttpBody {
             body: body.to_vec(),
             end_of_stream: eos,
             ..Default::default()
-        })),
+        }))),
         ..Default::default()
-    };
+    });
     grpc::encode_message(&req)
 }
 
@@ -116,11 +118,11 @@ pub(crate) fn encode_request_body(body: Vec<u8>) -> Result<Vec<u8>, ModuleError>
 }
 
 fn header_value(key: &str, raw: &[u8]) -> HeaderValue {
-    HeaderValue {
+    pb!(HeaderValue {
         key: key.to_owned(),
         raw_value: raw.to_vec(),
         ..Default::default()
-    }
+    })
 }
 
 #[cfg(test)]

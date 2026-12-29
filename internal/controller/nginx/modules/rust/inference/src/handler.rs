@@ -12,7 +12,6 @@ use core::ffi::c_void;
 use core::pin::Pin;
 use core::ptr::{self, NonNull};
 use core::task::{Context, Poll, Waker};
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::rc::Rc;
 
@@ -36,12 +35,10 @@ use crate::codec::response::EppResult;
 use crate::codec::{notify, request};
 use crate::config::types::{LocationConfig, ResponsePhase};
 use crate::error::ModuleError;
-use crate::net::peer_conn::PeerConnection;
 use crate::stream::client::{self, BodyPoll, EppStream};
+use crate::stream::defer::deferred;
+use crate::stream::pool::{self, Lease};
 use crate::stream::timeout::with_timeout;
-
-/// h2 connection over the EPP peer connection.
-type EppConnection = h2::client::Connection<Pin<Box<PeerConnection>>, Bytes>;
 
 /// Saved next header filter in the chain.
 static mut NEXT_HEADER_FILTER: ngx_http_output_header_filter_pt = None;
@@ -111,18 +108,17 @@ struct RequestCtx {
     result: Option<Result<EppResult, ModuleError>>,
     /// The primary endpoint string for `$inference_endpoint`.
     endpoint: Option<String>,
+    /// `endpoint` names the fail-open upstream rather than an EPP selection.
+    failed_open: bool,
     /// Set by the async task when an EPP stream is open and awaiting the
     /// response phase. The header filter only engages when this is set.
     response_pending: bool,
     /// Shared signal for the detached response reporter task (Notify mode).
     /// The header filter fires this to tell the detached task "upstream
-    /// responded, send response-phase messages now." `None` until the
-    /// detached task is spawned; the header filter falls back to
-    /// `notify_waker` when this is `None` (Headers mode).
+    /// responded, send response-phase messages now." `None` in Headers mode,
+    /// where the header filter wakes `notify_waker` instead.
     notify_signal: Option<Rc<NotifySignal>>,
-    /// Signal from the header filter to the async task: "upstream responded,
-    /// send response-phase messages now." Used only in Headers mode, where
-    /// the response work stays in the original (cancellable) task.
+    /// Set by the header filter once the upstream responded, in both modes.
     notify_ready: bool,
     /// Waker stored by the async task while it waits for `notify_ready`.
     /// Used only in Headers mode.
@@ -155,6 +151,7 @@ impl RequestCtx {
             done: false,
             result: None,
             endpoint: None,
+            failed_open: false,
             response_pending: false,
             notify_signal: None,
             notify_ready: false,
@@ -245,20 +242,47 @@ unsafe fn get_ctx(r: *mut ngx_http_request_t) -> Option<NonNull<RequestCtx>> {
 
 /// HTTP cleanup handler — cancels the async task before access logging.
 ///
-/// Takes (and drops) only the task; the Box itself stays alive until pool cleanup.
+/// Takes (and drops) the task, closes the body channel and aborts a detached
+/// reporter still waiting for upstream headers. The Box itself stays alive
+/// until pool cleanup.
 unsafe extern "C" fn request_ctx_cancel_task(data: *mut c_void) {
-    if !data.is_null() {
-        let task = {
-            let ctx = unsafe { &mut *(data as *mut RequestCtx) };
-            ctx.response_failed = true;
-            if ctx.response_event.posted() != 0 {
-                unsafe { nginx_sys::ngx_delete_posted_event(&mut ctx.response_event) };
-            }
-            ctx.task.take()
-        };
-        // Cancellation can execute future destructors; do not retain a ctx borrow.
-        drop(task);
+    let Some(mut ctx) = NonNull::new(data.cast::<RequestCtx>()) else {
+        return;
+    };
+    {
+        let ctx = unsafe { ctx.as_mut() };
+        ctx.response_failed = true;
+        if ctx.response_event.posted() != 0 {
+            unsafe { nginx_sys::ngx_delete_posted_event(&mut ctx.response_event) };
+        }
     }
+    unsafe { stop_response_tasks(ctx) };
+}
+
+/// Stop the response phase: the filters pass the response through untouched,
+/// and the EPP stream is cancelled by the Notify reporter or by dropping the task.
+unsafe fn disarm_response_phase(mut ctx: NonNull<RequestCtx>) {
+    unsafe { ctx.as_mut().response_pending = false };
+    unsafe { stop_response_tasks(ctx) };
+}
+
+/// Cancel the task, end the body channel and abort a Notify reporter still
+/// waiting for upstream headers.
+unsafe fn stop_response_tasks(mut ctx: NonNull<RequestCtx>) {
+    let (task, signal, body_sender) = {
+        let ctx = unsafe { ctx.as_mut() };
+        (
+            ctx.task.take(),
+            ctx.notify_signal.take(),
+            ctx.body_sender.take(),
+        )
+    };
+    // Cancellation and wakes can execute future code; do not retain a ctx borrow.
+    drop(body_sender);
+    if let Some(signal) = signal {
+        signal.abort();
+    }
+    drop(task);
 }
 
 /// Pool cleanup handler — drops the `Box<RequestCtx>` after access logging.
@@ -369,25 +393,40 @@ unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
 
     // spawn can poll inline. Capture owned frames/config and raw nginx handles,
     // never a request or context reference; continuation remains event-posted.
-    let task = ngx::async_::spawn(async move {
-        let result = run_epp_call(log, conf, headers_frame, body_frames).await;
+    let task = ngx::async_::spawn(deferred(async move {
+        let result = run_epp_call(conf, headers_frame, body_frames).await;
 
-        // Extract the endpoint address from the EPP result before storing
-        // it in ctx. In Notify mode the detached task needs the endpoint
-        // string, but ctx.endpoint is only set later by finalize_result
-        // (after resume_phases), which may run after HTTP cleanup cancels
-        // this task. So we grab it here while we still have the result.
-        let (mut stream, mut conn, endpoint_for_report) = match result {
-            Ok((epp_result, stream, conn)) => {
-                let endpoint_addr = epp_result.endpoints.first().map(|ep| ep.address.clone());
+        // Validate the endpoint before the response phase starts, so a
+        // fail-open response isn't reported or held. The reporter needs it
+        // too, and may outlive the request. Dropping the stream cancels it.
+        let result = result.and_then(|(epp_result, conn, stream)| {
+            let addr = chosen_endpoint(&epp_result)?;
+            Ok((epp_result, conn, stream, addr))
+        });
+        let (mut conn, mut stream, endpoint_for_report) = match result {
+            Ok((epp_result, conn, mut stream, endpoint_addr)) => {
                 let Some(mut ctx) = (unsafe { get_ctx(r) }) else {
                     return;
                 };
                 let ctx = unsafe { ctx.as_mut() };
                 ctx.result = Some(Ok(epp_result));
-                ctx.response_pending = true;
                 ctx.done = true;
-                (stream, conn, endpoint_addr)
+                ctx.response_pending = !stream.is_closed();
+                if let Some(e) = stream.take_error() {
+                    ngx_log_error!(
+                        NGX_LOG_WARN,
+                        log,
+                        "inference: EPP stream failed after the endpoint was chosen: {}",
+                        e
+                    );
+                }
+                if !ctx.response_pending {
+                    // Release the stream slot now; there is nothing to report.
+                    drop((stream, conn));
+                    unsafe { resume_phases(r) };
+                    return;
+                }
+                (conn, stream, endpoint_addr)
             }
             Err(err) => {
                 if let Some(mut ctx) = unsafe { get_ctx(r) } {
@@ -427,16 +466,17 @@ unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
 
             // The detached task is NOT stored in ctx.task — it runs to
             // completion on the worker event loop, cancelled only on
-            // worker shutdown (global task scheduler drop).
-            ngx::async_::spawn(response_reporter(
-                log,
+            // worker shutdown (global task scheduler drop). It may outlive
+            // the client connection, so it must log to the cycle log.
+            ngx::async_::spawn(deferred(response_reporter(
+                ngx::log::ngx_cycle_log().as_ptr(),
                 endpoint_for_report,
-                stream,
                 conn,
+                stream,
                 timeout,
                 signal,
                 body_rx,
-            ))
+            )))
             .detach();
             // The original task returns. HTTP cleanup cancels an
             // already-finished task (no-op).
@@ -456,6 +496,16 @@ unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
         }
         unsafe { resume_phases(r) };
 
+        // resume_phases only posts an event: wait for the header filter so the
+        // endpoint and upstream status are set before encoding.
+        let upstream_ready = core::future::poll_fn(|cx| match unsafe { get_ctx(r) } {
+            Some(mut ctx) => poll_upstream_ready(unsafe { ctx.as_mut() }, cx),
+            None => Poll::Ready(false),
+        });
+        if !upstream_ready.await {
+            return;
+        }
+
         // Encode while the endpoint is borrowed; no await happens in this scope.
         let headers = {
             let Some(ctx) = (unsafe { get_ctx(r) }) else {
@@ -465,7 +515,9 @@ unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
             if ctx.response_failed {
                 return;
             }
-            ctx.endpoint.as_deref().map(notify::encode_response_headers)
+            ctx.endpoint
+                .as_deref()
+                .map(|ep| notify::encode_response_headers(ep, unsafe { upstream_response(r) }))
         };
         if let Some(headers) = headers {
             // Encoding failures must also cancel/log and unblock suppressed
@@ -512,7 +564,7 @@ unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
         }
         // Output must run outside the async task's poll stack.
         unsafe { resume_response_output(r) };
-    });
+    }));
 
     if let Some(mut ctx) = unsafe { get_ctx(r) } {
         let previous = unsafe { ctx.as_mut().task.replace(task) };
@@ -524,119 +576,73 @@ unsafe extern "C" fn body_read_handler(r: *mut ngx_http_request_t) {
 // Async EPP call
 // ---------------------------------------------------------------------------
 
-/// Run the request phase of the EPP call: parse endpoint → connect →
-/// optional TLS → h2 → ext_proc request, bounded by the configured timeout.
+/// Run the request phase of the EPP call on a pooled connection, bounded by
+/// the configured timeout.
 ///
-/// Returns the EPP result plus the open stream and h2 connection, which the
-/// caller keeps alive through the response phase.
+/// Returns the EPP result plus the connection lease and its open stream, which
+/// the caller keeps through the response phase. Bound in this order, the stream
+/// drops first, so an idle-marked connection never has a stream.
 async fn run_epp_call(
-    log: *mut ngx_log_t,
     conf: &LocationConfig,
     headers_frame: Vec<u8>,
     body_frames: Vec<Vec<u8>>,
-) -> Result<(EppResult, EppStream, EppConnection), ModuleError> {
+) -> Result<(EppResult, Lease, EppStream), ModuleError> {
     let endpoint = conf.endpoint();
+    let headers_frame = Bytes::from(headers_frame);
+    let body_frames: Vec<Bytes> = body_frames.into_iter().map(Bytes::from).collect();
+    let mut lease = None;
     let inner = async {
-        let mut addr = parse_endpoint_addr(endpoint)?;
-
-        let log_nn =
-            NonNull::new(log).ok_or_else(|| ModuleError::Transport("null log pointer".into()))?;
-        let mut pc = Box::pin(
-            PeerConnection::new(log_nn)
-                .map_err(|e| ModuleError::Transport(format!("peer connection init: {e}")))?,
-        );
-
-        pc.as_mut()
-            .connect(&addr.as_ngx_addr())
-            .await
-            .map_err(|e| ModuleError::Transport(format!("connect to {endpoint}: {e}")))?;
-
-        if let Some(ref ssl_ctx) = conf.ssl_ctx {
-            ssl_handshake(pc.as_mut(), ssl_ctx).await?;
+        let mut retried = false;
+        loop {
+            let result = match pool::acquire(conf).await {
+                Ok(acquired) => {
+                    let conn = lease.insert(acquired);
+                    client::epp_call(
+                        &mut conn.send_request(),
+                        conn,
+                        endpoint,
+                        conf.ssl(),
+                        headers_frame.clone(),
+                        &body_frames,
+                    )
+                    .await
+                }
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok((result, stream)) => return Ok((result, stream)),
+                // The EPP never saw the stream; try once more.
+                Err(ModuleError::Refused(_)) if !retried => {
+                    lease = None;
+                    retried = true;
+                }
+                Err(ModuleError::Unprocessed(_)) if !retried => {
+                    if let Some(conn) = lease.take() {
+                        conn.retire();
+                    }
+                    retried = true;
+                }
+                Err(e) => return Err(e),
+            }
         }
-
-        let (mut send_request, mut conn) = h2::client::handshake(pc)
-            .await
-            .map_err(|e| ModuleError::Transport(format!("h2 handshake: {e}")))?;
-
-        let (result, stream) = client::epp_call(
-            &mut send_request,
-            &mut conn,
-            endpoint,
-            conf.ssl(),
-            headers_frame,
-            body_frames,
-        )
-        .await?;
-
-        Ok((result, stream, conn))
     };
 
-    with_timeout(conf.timeout(), inner).await?
-}
-
-/// Parse an `IP:port` endpoint string into a `ResolvedAddr`.
-///
-/// The controller emits the EPP Service's ClusterIP directly.
-/// The endpoint must be a valid `IP:port` or `[IPv6]:port` string.
-fn parse_endpoint_addr(endpoint: &str) -> Result<ResolvedAddr, ModuleError> {
-    let sock_addr: SocketAddr = endpoint.parse().map_err(|e| {
-        ModuleError::Transport(format!("invalid EPP endpoint address '{endpoint}': {e}"))
-    })?;
-
-    match sock_addr {
-        SocketAddr::V4(v4) => {
-            let mut sa: libc::sockaddr_in = unsafe { core::mem::zeroed() };
-            sa.sin_family = libc::AF_INET as _;
-            sa.sin_port = v4.port().to_be();
-            sa.sin_addr.s_addr = u32::from_ne_bytes(v4.ip().octets());
-            Ok(ResolvedAddr::V4(sa))
+    match with_timeout(conf.timeout(), inner).await {
+        Ok(Ok((result, stream))) => Ok((result, lease.expect("leased on success"), stream)),
+        Ok(Err(e)) => {
+            if let (Some(conn), ModuleError::Unprocessed(_)) = (&lease, &e) {
+                conn.retire();
+            }
+            Err(e)
         }
-        SocketAddr::V6(v6) => {
-            let mut sa: libc::sockaddr_in6 = unsafe { core::mem::zeroed() };
-            sa.sin6_family = libc::AF_INET6 as _;
-            sa.sin6_port = v6.port().to_be();
-            sa.sin6_addr.s6_addr = v6.ip().octets();
-            Ok(ResolvedAddr::V6(sa))
+        Err(e) => {
+            // A connection that stalls a whole request phase may be dead.
+            if let Some(conn) = &lease {
+                conn.probe();
+            }
+            Err(e)
         }
     }
-}
-
-/// Stack-allocated resolved address. Provides a temporary `ngx_addr_t` view.
-enum ResolvedAddr {
-    V4(libc::sockaddr_in),
-    V6(libc::sockaddr_in6),
-}
-
-impl ResolvedAddr {
-    /// Borrow as an `ngx_addr_t` pointing into this stack allocation.
-    fn as_ngx_addr(&mut self) -> nginx_sys::ngx_addr_t {
-        let (sockaddr, socklen) = match self {
-            ResolvedAddr::V4(sa) => (ptr::from_mut(sa).cast(), size_of::<libc::sockaddr_in>()),
-            ResolvedAddr::V6(sa) => (ptr::from_mut(sa).cast(), size_of::<libc::sockaddr_in6>()),
-        };
-        nginx_sys::ngx_addr_t {
-            sockaddr,
-            socklen: socklen as _,
-            name: ngx_str_t::empty(),
-        }
-    }
-}
-
-/// Perform the TLS handshake on an established connection.
-///
-/// Uses the pre-built `SslContext` from the location config. The `SSL_CTX`
-/// refcount is incremented by `ngx_ssl_create_connection` and decremented
-/// when the connection is closed, so the shared context is safe to reuse.
-async fn ssl_handshake(
-    mut pc: Pin<&mut PeerConnection>,
-    ssl_ctx: &crate::config::types::SslContext,
-) -> Result<(), ModuleError> {
-    let ssl = ssl_ctx.as_ngx_ssl();
-
-    core::future::poll_fn(|cx| pc.as_mut().poll_ssl_handshake(&ssl, ssl_ctx.name(), cx))
-        .await
-        .map_err(|e| ModuleError::Transport(format!("TLS handshake: {e}")))
 }
 
 // ---------------------------------------------------------------------------
@@ -647,6 +653,10 @@ async fn ssl_handshake(
 /// reporter task. Single-threaded (nginx worker), so `Cell` is sufficient.
 struct NotifySignal {
     ready: Cell<bool>,
+    aborted: Cell<bool>,
+    /// Upstream response fields captured by the header filter, since the
+    /// detached reporter must not read `r`.
+    upstream: Cell<Option<notify::UpstreamResponse>>,
     waker: Cell<Option<Waker>>,
 }
 
@@ -654,23 +664,40 @@ impl NotifySignal {
     fn new() -> Self {
         Self {
             ready: Cell::new(false),
+            aborted: Cell::new(false),
+            upstream: Cell::new(None),
             waker: Cell::new(None),
         }
     }
 
-    /// Called by the header filter (via `inference_response_event`) to signal
-    /// that the upstream has responded.
-    fn fire(&self) {
+    /// Called by the header filter to signal that the upstream has responded.
+    fn fire(&self, upstream: notify::UpstreamResponse) {
+        self.upstream.set(Some(upstream));
         self.ready.set(true);
         if let Some(w) = self.waker.take() {
             w.wake();
         }
     }
 
-    /// Poll until fired. Returns `Ready` when the upstream has responded.
-    fn poll_ready(&self, cx: &mut core::task::Context<'_>) -> Poll<()> {
+    /// Called by HTTP cleanup. If the request terminated before upstream
+    /// headers arrived (e.g. client disconnect), wakes the detached reporter
+    /// so it cancels the EPP stream instead of waiting forever.
+    fn abort(&self) {
+        if !self.ready.get() {
+            self.aborted.set(true);
+            if let Some(w) = self.waker.take() {
+                w.wake();
+            }
+        }
+    }
+
+    /// Poll until fired (`Ready(true)`) or aborted (`Ready(false)`).
+    fn poll_ready(&self, cx: &mut core::task::Context<'_>) -> Poll<bool> {
         if self.ready.get() {
-            return Poll::Ready(());
+            return Poll::Ready(true);
+        }
+        if self.aborted.get() {
+            return Poll::Ready(false);
         }
         self.waker.set(Some(cx.waker().clone()));
         Poll::Pending
@@ -678,61 +705,140 @@ impl NotifySignal {
 }
 
 // ---------------------------------------------------------------------------
-// Body channel: single-threaded SPSC queue for response body streaming
+// Body channel: single-threaded coalescing buffer for response body streaming
 // ---------------------------------------------------------------------------
 
-/// Bounded body-chunk channel for streaming upstream response data to the
-/// detached EPP response task.
-///
-/// Both ends share an `Rc<RefCell<BodyChannelInner>>`. The body filter pushes
-/// chunks (data + is-last flag); the async task polls them. The channel is
-/// bounded by total bytes to prevent runaway buffering if the EPP is slow.
+/// Maximum buffered response bytes queued for the EPP (`256 KiB`).
 const BODY_CHANNEL_CAP: usize = 256 * 1024;
 
+/// Number of initial non-empty deliveries handed to the EPP without coalescing.
+/// OpenAI-compatible servers emit a `delta: {"role": "assistant"}` event before
+/// the first content token, so delivering the first few chunks eagerly lets
+/// stateful EPPs observe time-to-first-token without waiting on coalescing.
+const EAGER_TTFT_FLUSHES: u8 = 3;
+
+/// Coalesce threshold for subsequent body data, reducing per-token wakeups and
+/// gRPC `ResponseBody` messages.
+const BODY_COALESCE_BYTES: usize = 8 * 1024;
+
+/// Maximum time coalesced body data waits before being delivered, so EPPs that
+/// track decode progress still see regular updates on slow token streams.
+const BODY_FLUSH_INTERVAL: core::time::Duration = core::time::Duration::from_millis(20);
+
+type FlushTimer = Pin<Box<dyn core::future::Future<Output = ()>>>;
+
 struct BodyChannelInner {
-    queue: VecDeque<(Vec<u8>, bool)>,
+    buf: Vec<u8>,
+    /// Data was dropped, so the body the EPP would see is incomplete.
+    overflowed: bool,
+    eos: bool,
+    eos_delivered: bool,
+    eager_flushes: u8,
     waker: Option<Waker>,
-    total_bytes: usize,
+    /// Registered even while the receiver waits on the EPP rather than for data.
+    overflow_waker: Option<Waker>,
     sender_alive: bool,
+}
+
+impl BodyChannelInner {
+    /// Whether buffered data is deliverable without waiting for the flush timer.
+    fn flush_ready(&self) -> bool {
+        self.eos
+            || !self.sender_alive
+            || (!self.buf.is_empty()
+                && (self.eager_flushes < EAGER_TTFT_FLUSHES
+                    || self.buf.len() >= BODY_COALESCE_BYTES))
+    }
 }
 
 /// Sender half — stored in `RequestCtx`, used by the body filter.
 struct BodySender(Rc<RefCell<BodyChannelInner>>);
 
 /// Receiver half — moved into the async response task.
-struct BodyReceiver(Rc<RefCell<BodyChannelInner>>);
+struct BodyReceiver {
+    inner: Rc<RefCell<BodyChannelInner>>,
+    make_flush_timer: Box<dyn Fn() -> FlushTimer>,
+    /// Armed while coalesced data is buffered; reset on every delivery.
+    flush_timer: RefCell<Option<FlushTimer>>,
+}
 
 fn body_channel() -> (BodySender, BodyReceiver) {
+    body_channel_with_timer(|| Box::pin(ngx::async_::sleep(BODY_FLUSH_INTERVAL)))
+}
+
+fn body_channel_with_timer(
+    make_flush_timer: impl Fn() -> FlushTimer + 'static,
+) -> (BodySender, BodyReceiver) {
     let inner = Rc::new(RefCell::new(BodyChannelInner {
-        queue: VecDeque::new(),
+        buf: Vec::new(),
+        overflowed: false,
+        eos: false,
+        eos_delivered: false,
+        eager_flushes: 0,
         waker: None,
-        total_bytes: 0,
+        overflow_waker: None,
         sender_alive: true,
     }));
-    (BodySender(Rc::clone(&inner)), BodyReceiver(inner))
+    (
+        BodySender(Rc::clone(&inner)),
+        BodyReceiver {
+            inner,
+            make_flush_timer: Box::new(make_flush_timer),
+            flush_timer: RefCell::new(None),
+        },
+    )
 }
 
 impl BodySender {
-    /// Push a body chunk. Returns `false` if the channel is at capacity
-    /// (the chunk is dropped). `last` should be true for the final chunk.
-    fn send(&self, data: Vec<u8>, last: bool) -> bool {
-        let waker = {
-            let mut inner = self.0.borrow_mut();
-            if inner.total_bytes + data.len() > BODY_CHANNEL_CAP && !data.is_empty() && !last {
-                // Drop non-final chunks that would exceed capacity.
-                // Final chunks are always accepted so the EOS is never lost.
+    /// Append a body slice. Returns `false` if the channel is at capacity:
+    /// the data is dropped and the receiver fails the report rather than
+    /// sending a truncated body. The EOS is kept even then.
+    ///
+    /// Wakes the receiver when data is deliverable without waiting (the first
+    /// [`EAGER_TTFT_FLUSHES`] deliveries, once [`BODY_COALESCE_BYTES`] have
+    /// accumulated, or on the final chunk), when the buffer goes from
+    /// empty to non-empty so the receiver can arm its flush timer, and on
+    /// overflow so the report aborts promptly. Data is discarded once the
+    /// receiver is gone, since the report has ended.
+    fn send(&self, data: &[u8], last: bool) -> bool {
+        if Rc::strong_count(&self.0) == 1 {
+            return true;
+        }
+        let over = !data.is_empty() && self.0.borrow().buf.len() + data.len() > BODY_CHANNEL_CAP;
+        if over {
+            self.overflow();
+            if !last {
                 return false;
             }
-            inner.total_bytes += data.len();
-            inner.queue.push_back((data, last));
-            inner.waker.take()
+        }
+        let data = if over { &[][..] } else { data };
+        let waker = {
+            let mut inner = self.0.borrow_mut();
+            let was_empty = inner.buf.is_empty();
+            inner.buf.extend_from_slice(data);
+            inner.eos |= last;
+            let wake = inner.flush_ready() || (was_empty && !inner.buf.is_empty());
+            if wake { inner.waker.take() } else { None }
         };
         // Wake AFTER releasing the borrow — wake() can immediately re-enter
         // the task's poll, which calls borrow_mut() on the same RefCell.
         if let Some(w) = waker {
             w.wake();
         }
-        true
+        !over
+    }
+
+    /// Mark the body incomplete, so the receiver aborts the report rather than
+    /// send a truncated body.
+    fn overflow(&self) {
+        let wakers = {
+            let mut inner = self.0.borrow_mut();
+            inner.overflowed = true;
+            [inner.waker.take(), inner.overflow_waker.take()]
+        };
+        for w in wakers.into_iter().flatten() {
+            w.wake();
+        }
     }
 }
 
@@ -754,25 +860,61 @@ impl BodyReceiver {
     /// Poll for the next body chunk.
     ///
     /// Returns `Ready(Some((data, is_last)))` when a chunk is available,
-    /// `Ready(None)` when the sender was dropped without sending a final chunk,
-    /// and `Pending` while waiting.
+    /// `Ready(None)` once the stream is complete, and `Pending` while waiting.
+    /// A sender dropped without a final chunk delivers any remaining data as
+    /// the last chunk.
     fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Option<(Vec<u8>, bool)>> {
-        let mut inner = self.0.borrow_mut();
-        if let Some(chunk) = inner.queue.pop_front() {
-            inner.total_bytes -= chunk.0.len();
-            Poll::Ready(Some(chunk))
-        } else if !inner.sender_alive {
-            Poll::Ready(None)
-        } else {
-            inner.waker = Some(cx.waker().clone());
-            Poll::Pending
+        let mut inner = self.inner.borrow_mut();
+        if inner.eos_delivered {
+            return Poll::Ready(None);
         }
+        let deliver = if inner.flush_ready() {
+            true
+        } else if inner.buf.is_empty() {
+            false
+        } else {
+            let mut timer = self.flush_timer.borrow_mut();
+            timer
+                .get_or_insert_with(|| (self.make_flush_timer)())
+                .as_mut()
+                .poll(cx)
+                .is_ready()
+        };
+        if !deliver {
+            inner.waker = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+
+        *self.flush_timer.borrow_mut() = None;
+        let last = inner.eos || !inner.sender_alive;
+        let data = core::mem::take(&mut inner.buf);
+        if last {
+            inner.eos_delivered = true;
+            if data.is_empty() && !inner.eos {
+                return Poll::Ready(None);
+            }
+        } else if inner.eager_flushes < EAGER_TTFT_FLUSHES {
+            inner.eager_flushes += 1;
+        }
+        Poll::Ready(Some((data, last)))
     }
 }
 
 impl BodyPoll for BodyReceiver {
     fn poll_chunk(&self, cx: &mut Context<'_>) -> Poll<Option<(Vec<u8>, bool)>> {
         self.poll_recv(cx)
+    }
+
+    fn poll_overflow(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.overflowed {
+            return Poll::Ready(());
+        }
+        match &mut inner.overflow_waker {
+            Some(w) => w.clone_from(cx.waker()),
+            none => *none = Some(cx.waker().clone()),
+        }
+        Poll::Pending
     }
 }
 
@@ -787,19 +929,23 @@ impl BodyPoll for BodyReceiver {
 /// shuts down (the global task scheduler drops all pending tasks).
 async fn response_reporter(
     log: *mut ngx_log_t,
-    endpoint: Option<String>,
+    endpoint: String,
+    mut conn: Lease,
     mut stream: EppStream,
-    mut conn: EppConnection,
     timeout: core::time::Duration,
     signal: Rc<NotifySignal>,
     body_rx: BodyReceiver,
 ) {
-    // Wait for the header filter to signal that the upstream responded.
-    core::future::poll_fn(|cx| signal.poll_ready(cx)).await;
+    // Wait for upstream headers, or abort immediately if the request closed early.
+    if !core::future::poll_fn(|cx| signal.poll_ready(cx)).await {
+        stream.cancel();
+        return;
+    }
 
-    let headers = match endpoint.as_deref().map(notify::encode_response_headers) {
-        Some(Ok(h)) => h,
-        Some(Err(e)) => {
+    let upstream = signal.upstream.take().unwrap_or_default();
+    let headers = match notify::encode_response_headers(&endpoint, upstream) {
+        Ok(h) => h,
+        Err(e) => {
             stream.cancel();
             ngx_log_error!(
                 NGX_LOG_WARN,
@@ -809,14 +955,17 @@ async fn response_reporter(
             );
             return;
         }
-        None => return,
     };
 
-    let phase_fut = async {
-        let headers = Bytes::from(headers);
-        client::send_response_phase(&mut stream, &mut conn, headers, &body_rx).await
-    };
-    match with_timeout(timeout, phase_fut).await.and_then(|r| r) {
+    match client::send_response_phase_with_epp_timeout(
+        &mut stream,
+        &mut conn,
+        Bytes::from(headers),
+        &body_rx,
+        || ngx::async_::sleep(timeout),
+    )
+    .await
+    {
         Ok(_) => {}
         Err(e) => {
             stream.cancel();
@@ -882,13 +1031,7 @@ unsafe extern "C" fn inference_response_event(ev: *mut nginx_sys::ngx_event_t) {
         return;
     }
 
-    // Notify mode: fire the shared signal for the detached task.
-    if let Some(ref signal) = ctx.notify_signal {
-        signal.fire();
-        return;
-    }
-
-    // Headers mode: wake the original task or resume output.
+    // Only Headers mode posts this event: wake the task or resume output.
     let (ready, waker) = (ctx.response_phase_done, ctx.notify_waker.take());
     if ready {
         unsafe { inference_response_resume_handler(r) };
@@ -969,19 +1112,20 @@ unsafe fn finalize_result(
         }
     };
 
-    let Some(ep) = epp_result.endpoints.into_iter().next() else {
-        return unsafe { handle_epp_failure(r, ctx, conf, &ModuleError::NoEndpoint) };
+    let addr = match chosen_endpoint(&epp_result) {
+        Ok(addr) => addr,
+        Err(err) => return unsafe { handle_epp_failure(r, ctx, conf, &err) },
     };
     ngx_log_error!(
         NGX_LOG_INFO,
         unsafe { request_log(r) },
         "inference: EPP selected endpoint: {}",
-        ep.address
+        addr
     );
     if let Err(err) = unsafe { apply_header_mutations(r, false, &epp_result.mutations) } {
         return unsafe { handle_epp_failure(r, ctx, conf, &err) };
     }
-    unsafe { ctx.as_mut().endpoint = Some(ep.address) };
+    unsafe { ctx.as_mut().endpoint = Some(addr) };
 
     Status::NGX_DECLINED.into()
 }
@@ -1135,13 +1279,10 @@ unsafe fn apply_header_mutations_with(
             && mutation_touches(ms, b"content-type")
             && (*r).headers_out.content_type.len != 0
         {
-            let out = &(*r).headers_out;
-            let mut value = out.content_type.as_bytes().to_vec();
-            if out.content_type_len == out.content_type.len && out.charset.len != 0 {
-                value.extend_from_slice(b"; charset=");
-                value.extend_from_slice(out.charset.as_bytes());
-            }
-            snapshot.push(("content-type".into(), value));
+            snapshot.push((
+                "content-type".into(),
+                response_content_type(&(*r).headers_out),
+            ));
         }
     }
     mutations::apply(ms, &mut snapshot);
@@ -1381,6 +1522,8 @@ unsafe fn handle_epp_failure(
     err: &ModuleError,
 ) -> ngx_int_t {
     let log = unsafe { request_log(r) };
+    // The EPP's selection is not used, so neither mode may report or hold the response.
+    unsafe { disarm_response_phase(ctx) };
 
     if let Some(ref failopen) = conf.failopen {
         ngx_log_error!(
@@ -1391,7 +1534,10 @@ unsafe fn handle_epp_failure(
             failopen,
             err
         );
-        unsafe { ctx.as_mut().endpoint = Some(failopen.clone()) };
+        unsafe {
+            ctx.as_mut().endpoint = Some(failopen.clone());
+            ctx.as_mut().failed_open = true;
+        }
         return Status::NGX_DECLINED.into();
     }
 
@@ -1432,6 +1578,31 @@ fn call_next_header_filter(r: *mut ngx_http_request_t) -> ngx_int_t {
     }
 }
 
+/// The response `Content-Type` as nginx's header filter emits it, including
+/// the separately stored charset when the type has no parameters.
+fn response_content_type(out: &nginx_sys::ngx_http_headers_out_t) -> Vec<u8> {
+    if out.content_type.len == 0 {
+        return Vec::new();
+    }
+    let mut value = out.content_type.as_bytes().to_vec();
+    if out.content_type_len == out.content_type.len && out.charset.len != 0 {
+        value.extend_from_slice(b"; charset=");
+        value.extend_from_slice(out.charset.as_bytes());
+    }
+    value
+}
+
+/// Upstream status and content type for the EPP's `ResponseHeaders` message.
+unsafe fn upstream_response(r: *mut ngx_http_request_t) -> notify::UpstreamResponse {
+    let out = unsafe { &(*r).headers_out };
+    notify::UpstreamResponse {
+        status: u16::try_from(out.status)
+            .ok()
+            .filter(|s| (100..=999).contains(s)),
+        content_type: response_content_type(out),
+    }
+}
+
 /// Header filter — signals the async task to send response-phase messages.
 ///
 /// When an EPP response phase is pending, this sets `notify_ready` and posts
@@ -1462,12 +1633,13 @@ unsafe extern "C" fn inference_header_filter(r: *mut ngx_http_request_t) -> ngx_
                 ctx.response_held = true;
             }
         }
-        // Notify mode with signal: fire it directly from the header filter
-        // when the event dispatch path might not run (fast inline response).
+        // Notify mode: fire the signal directly with the upstream status and
+        // content type, which the detached reporter cannot read from `r`.
+        // No event is posted; the reporter never touches the request.
         if post && let Some(ref signal) = ctx.notify_signal {
-            signal.fire();
+            signal.fire(unsafe { upstream_response(r) });
         }
-        (ctx.headers_suppressed, post)
+        (ctx.headers_suppressed, post && ctx.notify_signal.is_none())
     };
     if post {
         if suppressed {
@@ -1573,7 +1745,7 @@ unsafe extern "C" fn inference_body_filter(
 
 /// Walk the chain and push each buffer's data into the body channel.
 ///
-/// Best-effort: silently drops chunks that exceed the channel capacity.
+/// Data beyond the channel capacity is dropped, which fails the report.
 /// The final `last_buf` chunk is always accepted so the EOS signal is not lost.
 unsafe fn feed_body_channel(ctx: &mut RequestCtx, mut link: *mut ngx_chain_t) {
     let Some(ref sender) = ctx.body_sender else {
@@ -1592,8 +1764,12 @@ unsafe fn feed_body_channel(ctx: &mut RequestCtx, mut link: *mut ngx_chain_t) {
         } else {
             &[]
         };
+        // A file-backed body the report can't read would arrive truncated.
+        if data.is_empty() && b.in_file() != 0 && b.file_last > b.file_pos {
+            sender.overflow();
+        }
         let last = b.last_buf() != 0;
-        sender.send(data.to_vec(), last);
+        sender.send(data, last);
         if last {
             // Drop the sender so the receiver sees completion even if nginx
             // doesn't call the body filter again.
@@ -1778,6 +1954,58 @@ unsafe extern "C" fn inference_endpoint_getter(
     v.set_not_found(0);
 
     Status::NGX_OK.into()
+}
+
+/// The first `ip:port` endpoint, the only form the EPP protocol allows.
+fn chosen_endpoint(result: &EppResult) -> Result<String, ModuleError> {
+    if result.endpoints.is_empty() {
+        return Err(ModuleError::NoEndpoint);
+    }
+    result
+        .endpoints
+        .iter()
+        .find(|ep| ep.address.parse::<SocketAddr>().is_ok())
+        .map(|ep| ep.address.clone())
+        .ok_or_else(|| ModuleError::InvalidResponse("no endpoint in ip:port format".into()))
+}
+
+/// Headers mode: ready once the header filter has seen the upstream response;
+/// `false` if the response already failed.
+fn poll_upstream_ready(ctx: &mut RequestCtx, cx: &mut Context<'_>) -> Poll<bool> {
+    if ctx.response_failed {
+        return Poll::Ready(false);
+    }
+    if ctx.notify_ready {
+        return Poll::Ready(true);
+    }
+    ctx.notify_waker = Some(cx.waker().clone());
+    Poll::Pending
+}
+
+/// The upstream peer for `inference_peer`, as chosen for this request.
+pub(crate) enum PeerSelection {
+    /// No EPP selection (no `inference_epp`): use the upstream's servers.
+    None,
+    /// The EPP failed: use the servers of the named `inference_failopen` upstream.
+    FailOpen(String),
+    Addr(SocketAddr),
+    /// The EPP returned an endpoint that is not `IP:port`.
+    Invalid(String),
+}
+
+pub(crate) unsafe fn selected_peer(r: *mut ngx_http_request_t) -> PeerSelection {
+    let Some(ctx) = (unsafe { get_ctx(r) }) else {
+        return PeerSelection::None;
+    };
+    let ctx = unsafe { ctx.as_ref() };
+    match ctx.endpoint.as_deref() {
+        Some(failopen) if ctx.failed_open => PeerSelection::FailOpen(failopen.to_owned()),
+        Some(ep) => ep.parse().map_or_else(
+            |_| PeerSelection::Invalid(ep.to_owned()),
+            PeerSelection::Addr,
+        ),
+        None => PeerSelection::None,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2056,21 +2284,21 @@ mod header_mutation_tests {
 
     #[allow(deprecated)]
     fn batch(sets: &[(&str, &[u8], bool)], removes: &[&str]) -> HeaderMutation {
-        HeaderMutation {
+        pb!(HeaderMutation {
             set_headers: sets
                 .iter()
-                .map(|(name, value, append)| HeaderValueOption {
-                    header: Some(HeaderValue {
+                .map(|(name, value, append)| pb!(HeaderValueOption {
+                    header: Some(pb!(HeaderValue {
                         key: (*name).into(),
                         raw_value: value.to_vec(),
                         ..Default::default()
-                    }),
-                    append: Some(BoolValue { value: *append }),
+                    })),
+                    append: Some(pb!(BoolValue { value: *append })),
                     ..Default::default()
-                })
+                }))
                 .collect(),
             remove_headers: removes.iter().map(|s| (*s).into()).collect(),
-        }
+        })
     }
 
     fn mutation(sets: &[(&str, &[u8], bool)], removes: &[&str]) -> MutationSet {
@@ -2446,7 +2674,8 @@ mod header_mutation_tests {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use super::*;
 
@@ -2686,6 +2915,68 @@ mod tests {
     }
 
     #[test]
+    fn chosen_endpoint_is_the_first_ip_endpoint() {
+        let result = |list: &[&str]| EppResult {
+            endpoints: list
+                .iter()
+                .map(|a| crate::codec::endpoint::Endpoint {
+                    address: (*a).to_owned(),
+                })
+                .collect(),
+            mutations: MutationSet::default(),
+        };
+        assert_eq!(
+            chosen_endpoint(&result(&[
+                "model.ns:8000",
+                "[fd00::1]:8000",
+                "10.0.0.1:8000"
+            ]))
+            .unwrap(),
+            "[fd00::1]:8000"
+        );
+        assert!(matches!(
+            chosen_endpoint(&result(&["model.ns:8000"])),
+            Err(ModuleError::InvalidResponse(_))
+        ));
+        assert!(matches!(
+            chosen_endpoint(&result(&[])),
+            Err(ModuleError::NoEndpoint)
+        ));
+    }
+
+    #[test]
+    fn headers_mode_waits_for_upstream_response() {
+        use std::sync::atomic::AtomicUsize;
+        use std::task::Wake;
+
+        struct Count(AtomicUsize);
+        impl Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(Arc::clone(&count));
+        let mut cx = Context::from_waker(&waker);
+
+        let mut ctx = RequestCtx::new(ResponsePhase::Headers);
+        assert_eq!(poll_upstream_ready(&mut ctx, &mut cx), Poll::Pending);
+        // The response event handler wakes the stored waker after the header filter runs.
+        ctx.notify_ready = true;
+        ctx.notify_waker.take().expect("waker stored").wake();
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert_eq!(poll_upstream_ready(&mut ctx, &mut cx), Poll::Ready(true));
+
+        let mut failed = RequestCtx::new(ResponsePhase::Headers);
+        failed.response_failed = true;
+        assert_eq!(
+            poll_upstream_ready(&mut failed, &mut cx),
+            Poll::Ready(false)
+        );
+        assert!(failed.notify_waker.is_none());
+    }
+
+    #[test]
     fn response_buffer_failure_does_not_consume_rejected_buffer() {
         let mut body = ResponseBuffer::default();
         body.push(&vec![0; MAX_RESPONSE_BYTES], ResponseFlags::default())
@@ -2851,41 +3142,245 @@ mod tests {
     }
 
     #[test]
-    fn parse_endpoint_addr_ipv4() {
-        let result = parse_endpoint_addr("10.96.0.42:9002").unwrap();
-        match result {
-            ResolvedAddr::V4(sa) => {
-                assert_eq!(sa.sin_family as i32, libc::AF_INET);
-                assert_eq!(sa.sin_port, 9002u16.to_be());
-                assert_eq!(sa.sin_addr.s_addr, u32::from_ne_bytes([10, 96, 0, 42]));
+    fn notify_signal_abort_wakes_pending_reporter_unless_already_fired() {
+        let sig = NotifySignal::new();
+        let waker = core::task::Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert_eq!(sig.poll_ready(&mut cx), Poll::Pending);
+        sig.abort();
+        assert_eq!(sig.poll_ready(&mut cx), Poll::Ready(false));
+
+        let sig2 = NotifySignal::new();
+        sig2.fire(notify::UpstreamResponse::default());
+        sig2.abort();
+        assert_eq!(sig2.poll_ready(&mut cx), Poll::Ready(true));
+    }
+
+    #[test]
+    fn http_cleanup_or_disarm_aborts_reporter_waiting_for_headers_and_closes_body_channel() {
+        // Disarming (EPP failure) stops reporting without failing the response.
+        for disarm in [false, true] {
+            let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+            let waker = Waker::from(Arc::clone(&woken));
+            let mut cx = Context::from_waker(&waker);
+
+            let signal = Rc::new(NotifySignal::new());
+            let fired = Rc::new(Cell::new(false));
+            let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+            assert_eq!(signal.poll_ready(&mut cx), Poll::Pending);
+
+            let mut ctx = Box::new(RequestCtx::new(ResponsePhase::Notify));
+            ctx.response_pending = true;
+            ctx.notify_signal = Some(Rc::clone(&signal));
+            ctx.body_sender = Some(tx);
+            let raw = Box::into_raw(ctx);
+            unsafe {
+                if disarm {
+                    disarm_response_phase(NonNull::new_unchecked(raw));
+                } else {
+                    request_ctx_cancel_task(raw.cast());
+                }
+                let ctx = &*raw;
+                assert!(ctx.notify_signal.is_none());
+                assert!(ctx.body_sender.is_none());
+                assert_eq!(ctx.response_failed, !disarm);
+                assert_eq!(ctx.response_pending, !disarm);
             }
-            ResolvedAddr::V6(_) => panic!("expected V4"),
+            assert!(woken.0.load(Ordering::Relaxed));
+            assert_eq!(signal.poll_ready(&mut cx), Poll::Ready(false));
+            assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+            unsafe { request_ctx_pool_cleanup(raw.cast()) };
+        }
+    }
+
+    /// Flush timer that completes once the shared flag is set.
+    fn test_flush_timer(fired: &Rc<Cell<bool>>) -> impl Fn() -> FlushTimer + 'static {
+        let fired = Rc::clone(fired);
+        move || {
+            let fired = Rc::clone(&fired);
+            Box::pin(core::future::poll_fn(move |_| {
+                if fired.get() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }))
         }
     }
 
     #[test]
-    fn parse_endpoint_addr_ipv6() {
-        let result = parse_endpoint_addr("[::1]:443").unwrap();
-        match result {
-            ResolvedAddr::V6(sa) => {
-                assert_eq!(sa.sin6_family as i32, libc::AF_INET6);
-                assert_eq!(sa.sin6_port, 443u16.to_be());
-                assert_eq!(
-                    sa.sin6_addr.s6_addr,
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-                );
-            }
-            ResolvedAddr::V4(_) => panic!("expected V6"),
+    fn body_channel_flushes_ttft_chunks_immediately_and_coalesces_decode_tokens() {
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        let mut cx = Context::from_waker(Waker::noop());
+
+        // The first EAGER_TTFT_FLUSHES chunks (role + first content tokens) are
+        // delivered immediately.
+        for chunk in [
+            b"data: {\"role\":\"assistant\"}\n\n".as_slice(),
+            b"data: token1\n\n".as_slice(),
+            b"data: token2\n\n".as_slice(),
+        ] {
+            assert!(tx.send(chunk, false));
+            assert_eq!(
+                rx.poll_recv(&mut cx),
+                Poll::Ready(Some((chunk.to_vec(), false)))
+            );
         }
+
+        // Subsequent tokens coalesce until the threshold, flush timer, or EOS.
+        assert!(tx.send(b"data: token3\n\n", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        assert!(tx.send(b"data: token4\n\n", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // The final chunk flushes all coalesced data with `is_last = true`.
+        assert!(tx.send(b"data: [DONE]\n\n", true));
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((
+                b"data: token3\n\ndata: token4\n\ndata: [DONE]\n\n".to_vec(),
+                true
+            )))
+        );
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
     }
 
     #[test]
-    fn parse_endpoint_addr_rejects_hostname() {
-        assert!(parse_endpoint_addr("my-svc.ns.svc.cluster.local:9002").is_err());
+    fn body_channel_flushes_coalesced_data_on_timer_and_threshold() {
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+
+        // Small data is held until the flush timer fires.
+        assert!(tx.send(b"token", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        fired.set(true);
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((b"token".to_vec(), false)))
+        );
+        fired.set(false);
+
+        // A new timer is armed for the next batch.
+        assert!(tx.send(b"next", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // Reaching the coalesce threshold delivers without the timer.
+        assert!(tx.send(&vec![b'a'; BODY_COALESCE_BYTES], false));
+        let Poll::Ready(Some((data, false))) = rx.poll_recv(&mut cx) else {
+            panic!("expected threshold flush");
+        };
+        assert_eq!(data.len(), 4 + BODY_COALESCE_BYTES);
     }
 
     #[test]
-    fn parse_endpoint_addr_rejects_missing_port() {
-        assert!(parse_endpoint_addr("10.96.0.42").is_err());
+    fn body_channel_wakes_idle_receiver_to_arm_flush_timer() {
+        let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+
+        // The receiver parks on an empty buffer with no flush timer armed.
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        woken.0.store(false, Ordering::Relaxed);
+
+        // The first small chunk must wake it so it can arm the timer.
+        assert!(tx.send(b"token", false));
+        assert!(woken.0.swap(false, Ordering::Relaxed));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // Further small chunks coalesce without waking.
+        assert!(tx.send(b"more", false));
+        assert!(!woken.0.load(Ordering::Relaxed));
+
+        fired.set(true);
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((b"tokenmore".to_vec(), false)))
+        );
+    }
+
+    #[test]
+    fn body_channel_handles_a_dropped_sender_or_receiver() {
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+        assert!(tx.send(b"tail", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+        drop(tx);
+        assert_eq!(
+            rx.poll_recv(&mut cx),
+            Poll::Ready(Some((b"tail".to_vec(), true)))
+        );
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+
+        // Dropped without data or a final chunk: completes with no chunk.
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        drop(tx);
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Ready(None));
+
+        // Once the report ends, data is discarded rather than buffered or flagged.
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        drop(rx);
+        assert!(tx.send(&vec![0; BODY_CHANNEL_CAP + 1], false));
+        let inner = tx.0.borrow();
+        assert!(inner.buf.is_empty() && !inner.overflowed);
+    }
+
+    #[test]
+    fn body_channel_rejects_over_capacity_waking_the_receiver_but_keeps_eos() {
+        let woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+        let fired = Rc::new(Cell::new(false));
+        let (tx, rx) = body_channel_with_timer(test_flush_timer(&fired));
+        for _ in 0..EAGER_TTFT_FLUSHES {
+            assert!(tx.send(b"x", false));
+            assert!(rx.poll_recv(&mut cx).is_ready());
+        }
+        assert!(tx.send(b"small", false));
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // Over-capacity data is dropped and wakes the receiver to see the overflow,
+        // including a wait registered only for overflow (while blocked on the EPP).
+        let overflow_woken = Arc::new(WakeFlag(AtomicBool::new(false)));
+        let overflow_waker = Waker::from(Arc::clone(&overflow_woken));
+        let mut overflow_cx = Context::from_waker(&overflow_waker);
+        assert!(rx.poll_overflow(&mut overflow_cx).is_pending());
+        assert!(!tx.send(&vec![0; BODY_CHANNEL_CAP], false));
+        assert!(woken.0.swap(false, Ordering::Relaxed));
+        assert!(overflow_woken.0.load(Ordering::Relaxed));
+        assert!(rx.poll_overflow(&mut overflow_cx).is_ready());
+        assert_eq!(rx.poll_recv(&mut cx), Poll::Pending);
+
+        // An over-capacity final chunk is dropped too, but its EOS is kept.
+        assert!(!tx.send(&vec![0; BODY_CHANNEL_CAP], true));
+        assert!(woken.0.load(Ordering::Relaxed));
+        let Poll::Ready(Some((data, true))) = rx.poll_recv(&mut cx) else {
+            panic!("expected final chunk");
+        };
+        assert_eq!(data.len(), 5);
+    }
+
+    struct WakeFlag(AtomicBool);
+
+    impl std::task::Wake for WakeFlag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
     }
 }

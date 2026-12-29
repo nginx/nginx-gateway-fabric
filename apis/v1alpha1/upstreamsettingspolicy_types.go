@@ -37,6 +37,7 @@ type UpstreamSettingsPolicyList struct {
 
 // UpstreamSettingsPolicySpec defines the desired state of the UpstreamSettingsPolicy.
 // +kubebuilder:validation:XValidation:rule="!(has(self.loadBalancingMethod) && (self.loadBalancingMethod == 'hash' || self.loadBalancingMethod == 'hash consistent')) || has(self.hashMethodKey)",message="hashMethodKey is required when loadBalancingMethod is 'hash' or 'hash consistent'"
+// +kubebuilder:validation:XValidation:rule="!self.targetRefs.exists(t, t.kind == 'InferencePool') || !(has(self.loadBalancingMethod) || has(self.hashMethodKey) || has(self.useClusterIP) || has(self.healthCheck))",message="loadBalancingMethod, hashMethodKey, useClusterIP, and healthCheck are not supported when targeting an InferencePool"
 //
 //nolint:lll
 type UpstreamSettingsPolicySpec struct {
@@ -90,15 +91,19 @@ type UpstreamSettingsPolicySpec struct {
 
 	// TargetRefs identifies API object(s) to apply the policy to.
 	// Objects must be in the same namespace as the policy.
-	// Support: Service
+	// Support: Service, InferencePool
 	//
-	// TargetRefs must be _distinct_. The `name` field must be unique for all targetRef entries in the UpstreamSettingsPolicy.
+	// When targeting an InferencePool, only ZoneSize and KeepAlive are supported, because the
+	// EndpointPicker selects the endpoint for each request.
+	//
+	// TargetRefs must be _distinct_. The `name` field must be unique for all targetRef entries of the same kind
+	// in the UpstreamSettingsPolicy.
 	//
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:XValidation:message="TargetRefs Kind must be: Service",rule="self.all(t, t.kind=='Service')"
-	// +kubebuilder:validation:XValidation:message="TargetRefs Group must be core",rule="self.exists(t, t.group=='') || self.exists(t, t.group=='core')"
-	// +kubebuilder:validation:XValidation:message="TargetRef Name must be unique",rule="self.all(p1, self.exists_one(p2, p1.name == p2.name))"
+	// +kubebuilder:validation:XValidation:message="TargetRefs Kind must be one of: Service, InferencePool",rule="self.all(t, t.kind=='Service' || t.kind=='InferencePool')"
+	// +kubebuilder:validation:XValidation:message="TargetRefs Group must be core for Service and inference.networking.k8s.io for InferencePool",rule="self.all(t, t.kind=='InferencePool' ? t.group=='inference.networking.k8s.io' : (t.group=='' || t.group=='core'))"
+	// +kubebuilder:validation:XValidation:message="TargetRef Name must be unique",rule="self.all(p1, self.exists_one(p2, p1.kind == p2.kind && p1.name == p2.name))"
 	//nolint:lll
 	TargetRefs []gatewayv1.LocalPolicyTargetReference `json:"targetRefs"`
 }

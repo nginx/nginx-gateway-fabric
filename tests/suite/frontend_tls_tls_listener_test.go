@@ -309,8 +309,6 @@ var _ = Describe("Frontend TLS for TLS Listeners", Ordered, Label("functional", 
 
 	Context("nginx directives", func() {
 		It("should configure ssl_verify_client, ssl_client_certificate and ssl_verify_depth in the stream server", func() {
-			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
-
 			expFields := []framework.ExpectedNginxField{
 				{
 					Directive:             "ssl_verify_client",
@@ -335,12 +333,24 @@ var _ = Describe("Frontend TLS for TLS Listeners", Ordered, Label("functional", 
 				},
 			}
 
-			for _, f := range expFields {
-				Expect(framework.ValidateNginxFieldExists(conf, f)).To(
-					Succeed(),
-					"expected nginx directive %q to be present in stream config", f.Directive,
-				)
-			}
+			// A Ready pod may not have the stream config applied yet, so poll.
+			Eventually(func() error {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				if err != nil {
+					return err
+				}
+
+				for _, f := range expFields {
+					if err := framework.ValidateNginxFieldExists(conf, f); err != nil {
+						return fmt.Errorf("expected nginx directive %q to be present in stream config: %w", f.Directive, err)
+					}
+				}
+
+				return nil
+			}).
+				WithTimeout(timeoutConfig.GetStatusTimeout).
+				WithPolling(500 * time.Millisecond).
+				Should(Succeed())
 		})
 	})
 

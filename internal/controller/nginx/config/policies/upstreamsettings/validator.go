@@ -60,11 +60,14 @@ func (v Validator) Validate(policy policies.Policy) []conditions.Condition {
 	usp := helpers.MustCastObject[*ngfAPI.UpstreamSettingsPolicy](policy)
 
 	targetRefsPath := field.NewPath("spec").Child("targetRefs")
-	supportedKinds := []gatewayv1.Kind{kinds.Service}
-	supportedGroups := []gatewayv1.Group{"", "core"}
+	supportedKinds := []gatewayv1.Kind{kinds.Service, kinds.InferencePool}
 
 	for i, ref := range usp.Spec.TargetRefs {
 		indexedPath := targetRefsPath.Index(i)
+		supportedGroups := []gatewayv1.Group{"", "core"}
+		if ref.Kind == kinds.InferencePool {
+			supportedGroups = []gatewayv1.Group{"inference.networking.k8s.io"}
+		}
 		if err := policies.ValidateTargetRef(ref, indexedPath, supportedGroups, supportedKinds); err != nil {
 			return []conditions.Condition{conditions.NewPolicyInvalid(err.Error())}
 		}

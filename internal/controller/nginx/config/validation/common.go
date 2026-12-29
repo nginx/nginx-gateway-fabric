@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +18,9 @@ const (
 )
 
 var (
-	pathRegexp   = regexp2.MustCompile("^"+pathFmt+"$", regexp2.None)
+	// \z rather than $: in regexp2, as in Perl, $ also matches before a newline at the end, which would let a
+	// path end with a newline.
+	pathRegexp   = regexp2.MustCompile(`^`+pathFmt+`\z`, regexp2.None)
 	pathExamples = []string{"/", "/path", "/path/subpath-123"}
 )
 
@@ -50,30 +53,6 @@ func validateNoLineBreaks(value string) error {
 		return errors.New(lineBreakErrMsg)
 	}
 
-	return nil
-}
-
-const (
-	escapedStringsFmt    = `([^"\\]|\\.)*`
-	escapedStringsErrMsg = `must have all '"' (double quotes) escaped and must not end with an unescaped '\' ` +
-		`(backslash)`
-)
-
-var escapedStringsFmtRegexp = regexp.MustCompile("^" + escapedStringsFmt + "$")
-
-// validateEscapedString is used to validate a string that is surrounded by " in the NGINX config for a directive
-// that doesn't support any regex rules or variables (it doesn't try to expand the variable name behind $).
-// For example, server_name "hello $not_a_var world"
-// If the value is invalid, the function returns an error that includes the specified examples of valid values.
-func validateEscapedString(value string, examples []string) error {
-	if err := validateNoLineBreaks(value); err != nil {
-		return err
-	}
-
-	if !escapedStringsFmtRegexp.MatchString(value) {
-		msg := k8svalidation.RegexError(escapedStringsErrMsg, escapedStringsFmt, examples...)
-		return errors.New(msg)
-	}
 	return nil
 }
 
@@ -183,8 +162,16 @@ func validatePathInMatch(path string) error {
 // Checks:
 //  1. Non-empty.
 //  2. Satisfies NGINX location path shape.
-//  3. Compiles as a regexp2 regular expression with RE2 option to support named capturing group.
-//     No extra bans on backrefs, lookarounds, '$'.
+//  3. Compiles as a regexp2 regular expression with RE2 option.
+//  4. Can be written into the NGINX configuration without named capturing groups; see
+//     NginxRegexLocationPattern.
+//  5. What is written defines no named capturing groups and as many capturing groups as the path does.
+//
+// Checks 3 to 5 run on the path as PCRE receives it, after NGINX has unescaped it; see
+// unescapeNginxConfigToken. Check 5 compiles the rewritten pattern with a second parser, regexp2, so a
+// mistake in the walk NginxRegexLocationPattern makes is caught here instead of reaching NGINX.
+//
+// There are no extra bans on backrefs, lookarounds or '$'.
 func validatePathInRegexMatch(path string) error {
 	if path == "" {
 		return errors.New("cannot be empty")
@@ -197,11 +184,119 @@ func validatePathInRegexMatch(path string) error {
 		return errors.New(msg)
 	}
 
-	if _, err := regexp2.Compile(path, regexp2.RE2); err != nil {
+	pattern := unescapeNginxConfigToken(path)
+
+	re, err := CompileUserRegex(pattern)
+	if err != nil {
 		return fmt.Errorf("invalid regex for path %q: %w", path, err)
 	}
 
+	nginxPattern, err := NginxRegexLocationPattern(path)
+	if err != nil {
+		return err
+	}
+
+	return validateRewrittenPattern(re, unescapeNginxConfigToken(nginxPattern))
+}
+
+// CompileUserRegex compiles a regular expression that comes from a user, with regexp2 and its RE2 option.
+//
+// regexp2 panics on some malformed patterns instead of returning an error, for example /((?(?P=0))(?<7>)). The
+// panic is returned as an error, so that a Route with such a pattern is reported as invalid rather than
+// crashing the controller.
+func CompileUserRegex(pattern string) (re *regexp2.Regexp, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			re, err = nil, fmt.Errorf("error parsing regexp: %v", r)
+		}
+	}()
+
+	return regexp2.Compile(pattern, regexp2.RE2)
+}
+
+// CompileNginxRegexLocation compiles, with CompileUserRegex, a regex that matches the same requests as the
+// location NGINX creates for a RegularExpression path: "^" followed by the path as NGINX reads it from the
+// configuration file. It is the pattern validatePathInRegexMatch checks. NGINX compiles the path with its group
+// names removed (see NginxRegexLocationPattern), which does not change what it matches, but regexp2 cannot
+// compile the numbered back references that the removal can write, such as \g1.
+func CompileNginxRegexLocation(path string) (*regexp2.Regexp, error) {
+	return CompileUserRegex("^" + unescapeNginxConfigToken(path))
+}
+
+// validateRewrittenPattern checks the pattern NGINX compiles for a path, after NginxRegexLocationPattern
+// has removed its group names: it must define no named capturing groups, which NGINX would register as
+// variables, and must have as many capturing groups as the original, so that it matches the same requests.
+func validateRewrittenPattern(original *regexp2.Regexp, rewritten string) error {
+	re, err := CompileUserRegex(rewritten)
+	if err != nil {
+		return fmt.Errorf("cannot remove the capturing group names: %w", err)
+	}
+
+	for _, name := range re.GetGroupNames() {
+		if !isCaptureGroupNumber(name) {
+			return fmt.Errorf("cannot remove the capturing group name %q", name)
+		}
+	}
+
+	if len(re.GetGroupNumbers()) != len(original.GetGroupNumbers()) {
+		return errors.New("cannot remove the capturing group names without renumbering the groups")
+	}
+
 	return nil
+}
+
+// unescapeNginxConfigToken returns the value NGINX produces when it reads token from its configuration
+// file, which is the string a location regex is compiled from. It mirrors ngx_conf_read_token: \", \'
+// and \\ become the escaped character, \t, \r and \n become the control character, and any other
+// backslash is kept.
+func unescapeNginxConfigToken(token string) string {
+	if !strings.Contains(token, `\`) {
+		return token
+	}
+
+	var b strings.Builder
+	b.Grow(len(token))
+
+	for i := 0; i < len(token); i++ {
+		if token[i] != '\\' || i+1 == len(token) {
+			b.WriteByte(token[i])
+			continue
+		}
+
+		switch token[i+1] {
+		case '"', '\'', '\\':
+			b.WriteByte(token[i+1])
+		case 't':
+			b.WriteByte('\t')
+		case 'r':
+			b.WriteByte('\r')
+		case 'n':
+			b.WriteByte('\n')
+		default:
+			b.WriteByte(token[i])
+			continue
+		}
+		i++
+	}
+
+	return b.String()
+}
+
+func isASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+// isCaptureGroupNumber returns true for the group names regexp2 reports for the whole match and for
+// capturing groups that were not given a name. Those are numbered references only and do not create
+// NGINX variables. regexp2 also reports a group explicitly named with digits, such as (?<1>x), this
+// way; NginxRegexLocationPattern rejects those.
+func isCaptureGroupNumber(name string) bool {
+	if name == "" {
+		return true
+	}
+
+	_, err := strconv.Atoi(name)
+	return err == nil
 }
 
 type HTTPDurationValidator struct{}

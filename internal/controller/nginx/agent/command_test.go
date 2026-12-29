@@ -520,7 +520,7 @@ func TestCreateConnection(t *testing.T) {
 			}
 
 			trackCall := connTracker.TrackCalls()[0]
-			g.Expect(trackCall.Key).To(Equal("1234567"))
+			g.Expect(trackCall.Key).To(Equal("test/nginx-deployment/1234567"))
 			g.Expect(trackCall.Conn).To(Equal(expConn))
 		})
 	}
@@ -657,7 +657,7 @@ func TestSubscribe(t *testing.T) {
 			Contents: []byte("file contents"),
 		},
 	}
-	deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	initialAction := &pb.NGINXPlusAction{
@@ -762,7 +762,7 @@ func TestSubscribe(t *testing.T) {
 
 	g.Eventually(func() map[string]error {
 		return deployment.podStatuses
-	}).Should(HaveKey("1234567"))
+	}).Should(HaveKey("test/nginx-deployment/1234567"))
 
 	cancel()
 
@@ -770,7 +770,7 @@ func TestSubscribe(t *testing.T) {
 		return <-errCh
 	}).Should(MatchError(ContainSubstring("context canceled")))
 
-	g.Expect(deployment.podStatuses).ToNot(HaveKey("1234567"))
+	g.Expect(deployment.podStatuses).ToNot(HaveKey("test/nginx-deployment/1234567"))
 }
 
 func TestSubscribe_Reset(t *testing.T) {
@@ -826,7 +826,7 @@ func TestSubscribe_Reset(t *testing.T) {
 			Contents: []byte("file contents"),
 		},
 	}
-	deployment.SetFiles(files, nil, []v1.VolumeMount{})
+	deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 	deployment.SetImageVersion("nginx:v1.0.0")
 
 	ctx, cancel := createGrpcContextWithCancel(t)
@@ -912,7 +912,10 @@ func TestSubscribe_Errors(t *testing.T) {
 				ct *agentgrpcfakes.ConnectionsTrackerMock,
 			) {
 				ct.GetConnectionFunc = func(string) agentgrpc.Connection {
-					return agentgrpc.Connection{InstanceID: "nginx-id"}
+					return agentgrpc.Connection{
+						InstanceID: "nginx-id",
+						ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
+					}
 				}
 				cs.connectionTimeout = 1100 * time.Millisecond
 			},
@@ -1202,7 +1205,7 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 					Contents: []byte("file contents"),
 				},
 			}
-			msg := deployment.SetFiles(files, nil, []v1.VolumeMount{})
+			msg := deployment.SetFiles(files, nil, []v1.VolumeMount{}, nil)
 			g.Expect(deployment.RecordConfigApplyResult(msg.ConfigVersion)).To(Succeed())
 			g.Expect(deployment.appliedConfigVersion).To(Equal(msg.ConfigVersion))
 
@@ -1217,7 +1220,11 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 				PodName:    "nginx-pod",
 			}
 
-			err = cs.setInitialConfig(t.Context(), &grpcContext.GrpcInfo{UUID: "1234567"}, deployment, conn, msgr)
+			err = cs.setInitialConfig(t.Context(), &grpcContext.GrpcInfo{
+				UUID:        "1234567",
+				SANamespace: "test",
+				SAName:      "nginx-deployment",
+			}, deployment, conn, msgr)
 			g.Expect(err).ToNot(HaveOccurred())
 
 			calls := retry.calls
@@ -1670,7 +1677,7 @@ func TestUpdateDataPlaneStatus(t *testing.T) {
 			g.Expect(connTracker.SetInstanceIDCalls()).To(HaveLen(1))
 
 			setInstanceIDCall := connTracker.SetInstanceIDCalls()[0]
-			g.Expect(setInstanceIDCall.Key).To(Equal("1234567"))
+			g.Expect(setInstanceIDCall.Key).To(Equal("test/nginx-deployment/1234567"))
 			g.Expect(setInstanceIDCall.ID).To(Equal(test.expID))
 		})
 	}

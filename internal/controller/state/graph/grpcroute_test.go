@@ -13,6 +13,7 @@ import (
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
+	ngfvalidation "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/mirror"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
@@ -2348,6 +2349,61 @@ func TestBuildGRPCRouteWithMirrorRoutes(t *testing.T) {
 			g.Expect(helpers.Diff(expectedMirrorRoute, routes[mirrorRouteKey])).To(BeEmpty())
 		})
 	}
+}
+
+func TestBuildGRPCRouteWithInvalidMirrorBackendName(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	gatewayNsName := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	gateways := map[types.NamespacedName]*Gateway{
+		gatewayNsName: {
+			Source: &v1.Gateway{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "gateway"},
+			},
+			Valid: true,
+			EffectiveNginxProxy: &EffectiveNginxProxy{
+				DisableHTTP2: helpers.GetPointer(false),
+			},
+		},
+	}
+
+	rule := createGRPCMethodMatch("myService", "myMethod", "Exact", nil, nil)
+	rule.Filters = []v1.GRPCRouteFilter{
+		{
+			Type: v1.GRPCRouteFilterRequestMirror,
+			RequestMirror: &v1.HTTPRequestMirrorFilter{
+				BackendRef: v1.BackendObjectReference{
+					Name: "svc;} b",
+				},
+			},
+		},
+	}
+	gr := createGRPCRoute("gr", gatewayNsName.Name, "example.com", v1.Kind(kinds.Gateway), []v1.GRPCRouteRule{rule})
+
+	snippetsFilters := map[types.NamespacedName]*SnippetsFilter{}
+	featureFlags := FeatureFlags{}
+
+	l7route := buildGRPCRoute(
+		ngfvalidation.HTTPValidator{},
+		gr,
+		gateways,
+		snippetsFilters,
+		nil,
+		featureFlags,
+		nil,
+	)
+	g.Expect(l7route).NotTo(BeNil())
+	g.Expect(l7route.Valid).To(BeFalse())
+	g.Expect(l7route.Spec.Rules).To(HaveLen(1))
+	g.Expect(l7route.Spec.Rules[0].Filters.Valid).To(BeFalse())
+	g.Expect(l7route.Conditions).To(HaveLen(1))
+	g.Expect(l7route.Conditions[0].Reason).To(Equal(string(v1.RouteReasonUnsupportedValue)))
+	g.Expect(l7route.Conditions[0].Message).To(ContainSubstring("requestMirror.backendRef.name"))
+
+	routes := map[RouteKey]*L7Route{}
+	buildGRPCMirrorRoutes(routes, l7route, gr, gateways, snippetsFilters, featureFlags, nil)
+	g.Expect(routes).To(BeEmpty())
 }
 
 func TestConvertGRPCMatches(t *testing.T) {

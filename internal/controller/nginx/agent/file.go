@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math"
 
 	"github.com/go-logr/logr"
@@ -65,7 +66,7 @@ func (fs *fileService) GetFile(
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
 	}
 
-	contents, err := fs.getFileContents(req, grpcInfo.UUID)
+	contents, err := fs.getFileContents(req, grpcInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +94,7 @@ func (fs *fileService) GetFileStream(
 		return status.Error(codes.InvalidArgument, "invalid request")
 	}
 
-	contents, err := fs.getFileContents(req, grpcInfo.UUID)
+	contents, err := fs.getFileContents(req, grpcInfo)
 	if err != nil {
 		return err
 	}
@@ -143,15 +144,10 @@ func (fs *fileService) GetFileStream(
 	return nil
 }
 
-func (fs *fileService) getFileContents(req *pb.GetFileRequest, connKey string) ([]byte, error) {
-	conn := fs.connTracker.GetConnection(connKey)
-	if conn.InstanceID == "" {
-		return nil, status.Errorf(codes.Internal, "connection not found")
-	}
-
-	deployment := fs.nginxDeployments.Get(conn.ParentName)
-	if deployment == nil {
-		return nil, status.Errorf(codes.Internal, "deployment not found in store")
+func (fs *fileService) getFileContents(req *pb.GetFileRequest, grpcInfo grpcContext.GrpcInfo) ([]byte, error) {
+	deployment, err := fs.getDeploymentForAgent(grpcInfo)
+	if err != nil {
+		return nil, err
 	}
 
 	filename := req.GetFileMeta().GetName()
@@ -183,6 +179,36 @@ func (fs *fileService) getFileContents(req *pb.GetFileRequest, connKey string) (
 	return contents, nil
 }
 
+// getDeploymentForAgent returns the nginx Deployment or DaemonSet that the calling agent belongs to.
+//
+// The connection is looked up under a key scoped to the agent's authenticated ServiceAccount. The
+// deployment is only returned if the agent authenticated as the ServiceAccount of that deployment, the
+// same check CreateConnection applies to the owner an agent reports.
+func (fs *fileService) getDeploymentForAgent(grpcInfo grpcContext.GrpcInfo) (*Deployment, error) {
+	conn := fs.connTracker.GetConnection(grpcInfo.ConnectionKey())
+	if conn.InstanceID == "" {
+		return nil, status.Errorf(codes.Internal, "connection not found")
+	}
+
+	if !grpcInfo.IsAuthenticatedAs(conn.ParentName) {
+		fs.logger.Error(
+			errors.New("connection owner does not match authenticated identity"),
+			"Agent connection does not belong to the authenticated ServiceAccount",
+			"authenticatedServiceAccount", grpcInfo.SANamespace+"/"+grpcInfo.SAName,
+			"connectionParentName", conn.ParentName.String(),
+			"uuid", grpcInfo.UUID,
+		)
+		return nil, status.Errorf(codes.PermissionDenied, "connection does not belong to the authenticated identity")
+	}
+
+	deployment := fs.nginxDeployments.Get(conn.ParentName)
+	if deployment == nil {
+		return nil, status.Errorf(codes.Internal, "deployment not found in store")
+	}
+
+	return deployment, nil
+}
+
 func calculateChunks(fileSize uint32, chunkSize uint32) uint32 {
 	remainder, divide := fileSize%chunkSize, fileSize/chunkSize
 	if remainder > 0 {
@@ -212,14 +238,9 @@ func (fs *fileService) UpdateOverview(
 		return &pb.UpdateOverviewResponse{}, agentgrpc.ErrStatusInvalidConnection
 	}
 
-	conn := fs.connTracker.GetConnection(grpcInfo.UUID)
-	if conn.InstanceID == "" {
-		return &pb.UpdateOverviewResponse{}, status.Errorf(codes.Internal, "connection not found")
-	}
-
-	deployment := fs.nginxDeployments.Get(conn.ParentName)
-	if deployment == nil {
-		return &pb.UpdateOverviewResponse{}, status.Errorf(codes.Internal, "deployment not found in store")
+	deployment, err := fs.getDeploymentForAgent(grpcInfo)
+	if err != nil {
+		return &pb.UpdateOverviewResponse{}, err
 	}
 
 	requestFiles := req.GetOverview().GetFiles()
