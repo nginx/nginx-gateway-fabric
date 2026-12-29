@@ -434,7 +434,7 @@ The production `.so` is **not** built by the `make` targets above. It is built b
 artifacts; the NGINX image Dockerfiles (`build/Dockerfile.nginx*`,
 `build/ubi/Dockerfile.nginx*`) then `COPY` them into the final image at
 `/usr/lib/nginx/modules/`. See the header comment in `build/Dockerfile.rustmodules`
-for usage examples (OSS vs Plus, musl vs glibc).
+for usage examples (OSS vs Plus).
 
 That path is exactly what `load_module modules/libai_guardrails.so;` resolves to at runtime.
 
@@ -483,10 +483,9 @@ change to the request/response paths:
 
 ## Gotchas & notes
 
-- **Alpine (musl) vs UBI (glibc).** The OSS/Plus images build against Alpine/musl and pass
-  `RUSTFLAGS="-C target-feature=-crt-static"` to force dynamic linking. The UBI images build against
-  Debian/glibc instead, so their libc ABI matches the UBI runtime. The linker flags differ
-  accordingly — this is why there are separate builder stages per image family.
+- **One glibc build for every image.** The modules are built on Debian bookworm, whose glibc is
+  older than that of both the Ubuntu and the UBI images, so one build per architecture and
+  NGINX flavor loads in either.
 
 - **Test-only linker flag.** `Dockerfile.testing` adds
   `-C link-arg=-Wl,--unresolved-symbols=ignore-all`. When running `cargo test`, Rust links a real

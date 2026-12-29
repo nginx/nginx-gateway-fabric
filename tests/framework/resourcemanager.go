@@ -49,6 +49,7 @@ import (
 	v1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
 // ResourceManager handles creating/updating/deleting Kubernetes resources.
@@ -1285,12 +1286,17 @@ const (
 
 	// NginxContainerName is the name of the NGINX container in the pod.
 	NginxContainerName = "nginx"
+
+	stateReaderContainerName = "state-reader"
+	stateReaderImage         = "busybox:1.37"
 )
 
-// GetNginxStateFile reads the contents of an NGINX Plus upstream state file from the nginx container.
+// GetNginxStateFile reads the contents of an NGINX Plus upstream state file from the nginx pod.
 // The state file is located at /var/lib/nginx/state/<upstreamName>.conf.
 // In NGINX Plus, upstream servers are managed via the Plus API and persisted in state files
 // rather than as server directives in the config.
+// The nginx image has no shell utilities, so the file is read from a busybox ephemeral container;
+// callers should retry, since the first calls fail until that container is running.
 func (rm *ResourceManager) GetNginxStateFile(
 	ctx context.Context,
 	nginxPodName,
@@ -1304,11 +1310,35 @@ func (rm *ResourceManager) GetNginxStateFile(
 		stateFilePath, nginxPodName, namespace,
 	)
 
+	container := core.EphemeralContainer{
+		TargetContainerName: NginxContainerName,
+		Name:                stateReaderContainerName,
+		Image:               stateReaderImage,
+		ImagePullPolicy:     core.PullIfNotPresent,
+		Command:             []string{"sleep", "infinity"},
+		VolumeMounts: []core.VolumeMount{
+			{
+				MountPath: NginxStateDir,
+				Name:      "nginx-lib",
+				ReadOnly:  true,
+			},
+		},
+		// The pod requires a non-root user, and busybox does not set one.
+		SecurityContext: &core.SecurityContext{
+			RunAsUser:  helpers.GetPointer[int64](101),
+			RunAsGroup: helpers.GetPointer[int64](1001),
+		},
+	}
+
+	if err := addEphemeralContainer(ctx, rm.ClientGoClient, namespace, nginxPodName, container); err != nil {
+		return "", err
+	}
+
 	result, err := rm.ExecInPod(
 		ctx,
 		namespace,
 		nginxPodName,
-		NginxContainerName,
+		stateReaderContainerName,
 		[]string{"cat", stateFilePath},
 	)
 	if err != nil {

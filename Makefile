@@ -58,7 +58,7 @@ RUST_VERSION = 1.100
 PREFIX ?= nginx-gateway-fabric## The name of the NGF image. For example, nginx-gateway-fabric
 NGINX_PREFIX ?= $(PREFIX)/nginx## The name of the nginx image. For example: nginx-gateway-fabric/nginx
 NGINX_PLUS_PREFIX ?= $(PREFIX)/nginx-plus## The name of the nginx plus image. For example: nginx-gateway-fabric/nginx-plus
-BUILD_OS ?= ## The OS of the nginx image. Possible values: ubi and empty string, which defaults to alpine.
+BUILD_OS ?= ## The OS of the nginx image. Possible values: ubi and empty string, which defaults to Ubuntu distroless.
 NGINX_SERVICE_TYPE ?= NodePort## The type of the nginx service. Possible values: NodePort, LoadBalancer, ClusterIP
 IMAGE_SOURCE ?= build## Where images come from: build (loaded into the cluster) or registry (pulled).
 DOCKER_REGISTRY ?= docker.io## Docker registry.
@@ -109,17 +109,19 @@ comma := ,
 F5_REPO_USER  ?=## Artifactory user.
 F5_REPO_TOKEN ?=## Artifactory token.
 F5_REPO_HOST  ?=## Artifactory host.
-F5_ALPINE_REPO ?=## Artifactory remote-repo name for Alpine packages.
 F5_DEBIAN_REPO ?=## Artifactory remote-repo name for Debian packages.
 F5_DEBIAN_SECURITY_REPO ?=## Artifactory remote-repo name for Debian security packages.
+F5_UBUNTU_REPO ?=## Artifactory remote-repo name for Ubuntu (amd64) packages.
+F5_UBUNTU_PORTS_REPO ?=## Artifactory remote-repo name for Ubuntu ports (arm64) packages.
 F5_UBI_REPO   ?=## Artifactory remote-repo name for UBI packages.
 
 DOCKER_BUILD_F5_REPO_ARGS = \
 	$(if $(F5_REPO_TOKEN),--secret id=f5-repo-user$(comma)env=F5_REPO_USER --secret id=f5-repo-token$(comma)env=F5_REPO_TOKEN) \
 	$(if $(F5_REPO_HOST),--build-arg F5_REPO_HOST=$(F5_REPO_HOST)) \
-	$(if $(F5_ALPINE_REPO),--build-arg F5_ALPINE_REPO=$(F5_ALPINE_REPO)) \
 	$(if $(F5_DEBIAN_REPO),--build-arg F5_DEBIAN_REPO=$(F5_DEBIAN_REPO)) \
 	$(if $(F5_DEBIAN_SECURITY_REPO),--build-arg F5_DEBIAN_SECURITY_REPO=$(F5_DEBIAN_SECURITY_REPO)) \
+	$(if $(F5_UBUNTU_REPO),--build-arg F5_UBUNTU_REPO=$(F5_UBUNTU_REPO)) \
+	$(if $(F5_UBUNTU_PORTS_REPO),--build-arg F5_UBUNTU_PORTS_REPO=$(F5_UBUNTU_PORTS_REPO)) \
 	$(if $(F5_UBI_REPO),--build-arg F5_UBI_REPO=$(F5_UBI_REPO))
 
 override NGINX_DOCKER_BUILD_OPTIONS += --build-arg NJS_DIR=$(NJS_DIR) --build-arg NGINX_CONF_DIR=$(NGINX_CONF_DIR) --build-arg BUILD_AGENT=$(BUILD_AGENT) --build-arg DOCKER_REGISTRY=$(DOCKER_REGISTRY) --build-arg GHCR_REGISTRY=$(GHCR_REGISTRY) $(DOCKER_BUILD_PROXY_ARGS) $(DOCKER_BUILD_F5_REPO_ARGS)
@@ -162,7 +164,6 @@ build-ngf-image: check-for-docker build ## Build the NGF docker image
 build-rust-modules-oss: check-for-docker ## Build the Rust NGINX modules for OSS NGINX
 	docker build --platform linux/$(GOARCH) \
 		$(strip $(NGINX_DOCKER_BUILD_OPTIONS)) \
-		--build-arg LIBC=$(if $(filter ubi,$(BUILD_OS)),glibc,musl) \
 		--target export --output type=local,dest=$(RUST_MODULES_OUT_OSS)/$(GOARCH) \
 		-f $(SELF_DIR)build/Dockerfile.rustmodules $(SELF_DIR)
 
@@ -170,7 +171,6 @@ build-rust-modules-oss: check-for-docker ## Build the Rust NGINX modules for OSS
 build-rust-modules-plus: check-for-docker ## Build the Rust NGINX modules for NGINX Plus
 	docker build --platform linux/$(GOARCH) \
 		$(strip $(NGINX_DOCKER_BUILD_OPTIONS)) \
-		--build-arg LIBC=$(if $(filter ubi,$(BUILD_OS)),glibc,musl) \
 		--build-arg NGINX_VERSION=$(NGINX_PLUS_SOURCE_VERSION) \
 		--target export --output type=local,dest=$(RUST_MODULES_OUT_PLUS)/$(GOARCH) \
 		-f $(SELF_DIR)build/Dockerfile.rustmodules $(SELF_DIR)

@@ -68,7 +68,7 @@ merge inward. **No image is ever built in the mirror by `ci.yml`.**
 
 A pull request into `internal/release-*` also runs `internal-pr.yml`, which is mirror-only.
 It runs the functional suite for `nginx`, `plus` and `plus-waf` and the conformance suite for
-`nginx` and `plus`, on the latest Kubernetes and Alpine only, on the internal runner. Each
+`nginx` and `plus`, on the latest Kubernetes and Ubuntu only, on the internal runner. Each
 leg builds its images from the pull request inside the job and loads them into kind, as a
 public pull request does, with one difference: `staging: true` takes the NGINX packages
 from the staging package host, and the WAF compiler and sidecars from the staging registry.
@@ -100,9 +100,9 @@ registry.
 
 | Event | Builds | Pushes to | Tests pull from |
 | --- | --- | --- | --- |
-| Pull request | Every image, `linux/amd64` only, Alpine only | `localhost:5000` only, an ephemeral service container | `kind load` of the local build |
+| Pull request | Every image, `linux/amd64` only, Ubuntu only | `localhost:5000` only, an ephemeral service container | `kind load` of the local build |
 | Pull request from a fork | The same set, but without registry or package credentials | `localhost:5000` only | `kind load`; **all Plus suites skipped** |
-| Push to `main` | Every image, both architectures, Alpine and UBI | `ghcr.io/nginx/nginx-gateway-fabric{,/nginx,/operator}`, `docker-mgmt.nginx.com` for Plus, and the GAR test mirrors, tagged `edge` | `kind load` of the local build |
+| Push to `main` | Every image, both architectures, Ubuntu and UBI | `ghcr.io/nginx/nginx-gateway-fabric{,/nginx,/operator}`, `docker-mgmt.nginx.com` for Plus, and the GAR test mirrors, tagged `edge` | `kind load` of the local build |
 | Nightly | The same as `main` | The same repositories, `type=schedule` tag | `kind load` of the local build |
 
 Note that the narrower pull request build is set by the matrices in `ci.yml`, which select
@@ -131,17 +131,17 @@ Only two things, both inherited from `main` and unchanged by the release split.
 ### Why a fork can build Plus images without the certificate
 
 This surprises people, so it is worth writing down. The certificate is consumed at
-`build/Dockerfile.nginxplus:58` as `--mount=type=secret`, and BuildKit deliberately keeps
+`build/Dockerfile.nginxplus:86` as `--mount=type=secret`, and BuildKit deliberately keeps
 secret *content* out of the layer cache key -- that is the difference between a secret and
 a build argument. `build.yml` sets `no-cache` to `github.event_name != 'pull_request'`, so
 every pull request builds *with* the cache while every push and scheduled run rebuilds from
 scratch and re-exports it. `main` and the nightly therefore keep the `plus` cache scope
-warm, and a fork's build reuses that layer rather than running the `apk add nginx-plus`
+warm, and a fork's build reuses that layer rather than running the `apt-get install nginx-plus`
 that would need the certificate.
 
 **This only works on a cache hit, and a miss is a hard failure.** `build.yml` also sets
-`pull: true`, so a new Alpine base image -- or an edit to the Dockerfile above line 58, or
-an NGINX Plus version bump -- invalidates the layer. The `apk add` then runs against
+`pull: true`, so a new Ubuntu base image -- or an edit to the Dockerfile above line 86, or
+an NGINX Plus version bump -- invalidates the layer. The `apt-get install` then runs against
 `pkgs.nginx.com` with empty files where the certificate and key should be, and the job
 fails. Nothing marks it `continue-on-error`, so expect fork pull requests to fail their
 Plus builds whenever the cache turns over.
@@ -252,9 +252,9 @@ from a job output, so none can be passed between jobs.
   repository it was staged in. The NGINX images take the staging package host as a
   BuildKit secret (`nginx-pkg-hosts`), not a build argument: a build argument is written
   into the image's history, where `docker history` shows it, and a secret is recorded in
-  neither the image nor its provenance. The Alpine images install from those package
-  sources through a file of their own, so `/etc/apk/repositories` does not name them
-  either; the UBI images only ever bind-mount their repository files. When checking a new
+  neither the image nor its provenance. The Ubuntu images install from those package
+  sources in a build stage that is not part of the final image, so no apt source in it
+  names them either; the UBI images only ever bind-mount their repository files. When checking a new
   base image or build change, run `docker history --no-trunc` and inspect the provenance
   attestation of a staged image for the host before the first release on it.
 - **The mirror's name and the internal release branch: yes, by design.** Prep signs the

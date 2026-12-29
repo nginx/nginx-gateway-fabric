@@ -898,19 +898,10 @@ nginx:
     # @schema
     # -- The lifecycle of the NGINX container.
     lifecycle: {}
-    # -- Example:
+    # -- Example (the NGINX image has no shell, so use the sleep action or commands it ships):
     #   preStop:
-    #     exec:
-    #       command:
-    #         - /bin/sh
-    #         - -c
-    #         - sleep 10
-    #   postStart:
-    #     exec:
-    #       command:
-    #         - /bin/sh
-    #         - -c
-    #         - echo "Started"
+    #     sleep:
+    #       seconds: 10
 
     # -- volumeMounts are the additional volume mounts for the NGINX container.
     volumeMounts: []

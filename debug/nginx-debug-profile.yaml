@@ -1,0 +1,39 @@
+# kubectl debug custom profile for an NGINX data plane pod. See docs/developer/debugging.md.
+# Use with --profile=restricted. Running as nginx's 101:1001 makes /proc/<pid>/root readable without capabilities.
+securityContext:
+  runAsUser: 101
+  runAsGroup: 1001
+volumeMounts:
+- name: nginx-conf
+  mountPath: /etc/nginx/conf.d
+  readOnly: true
+- name: nginx-stream-conf
+  mountPath: /etc/nginx/stream-conf.d
+  readOnly: true
+- name: nginx-main-includes
+  mountPath: /etc/nginx/main-includes
+  readOnly: true
+- name: nginx-events-includes
+  mountPath: /etc/nginx/events-includes
+  readOnly: true
+- name: nginx-includes
+  mountPath: /etc/nginx/includes
+  readOnly: true
+- name: nginx-secrets
+  mountPath: /etc/nginx/secrets
+  readOnly: true
+- name: nginx-run
+  mountPath: /var/run/nginx
+  readOnly: true
+- name: nginx-cache
+  mountPath: /var/cache/nginx
+  readOnly: true
+- name: nginx-agent
+  mountPath: /etc/nginx-agent
+  readOnly: true
+- name: nginx-agent-log
+  mountPath: /var/log/nginx-agent
+  readOnly: true
+- name: nginx-agent-lib
+  mountPath: /var/lib/nginx-agent
+  readOnly: true

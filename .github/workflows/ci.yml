@@ -213,10 +213,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # musl for Alpine images, glibc for UBI images.
-        # On PRs: only standard OS (alpine)
-        # On main: include ubi (both)
-        libc: ${{ github.event_name == 'pull_request' && fromJSON('["musl"]') || fromJSON('["musl", "glibc"]') }}
         # On PRs: build only amd64 for speed (tests run on amd64)
         # On main: build both amd64 and arm64
         arch: ${{ github.event_name == 'pull_request' && fromJSON('["amd64"]') || fromJSON('["amd64", "arm64"]') }}
@@ -229,7 +225,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Get secrets from common vault
-        if: ${{ !github.event.pull_request.head.repo.fork && (matrix.libc == 'glibc' || matrix.nginx-flavor == 'plus') }}
+        if: ${{ !github.event.pull_request.head.repo.fork }}
         uses: nginx/ci-self-hosted/.github/actions/get-from-vault@2ac905a974d15594f0e03697b4f88916fbb3694d
         with:
           client-id: ${{ secrets.AZ_VAULT_CLIENT_ID }}
@@ -270,7 +266,7 @@ jobs:
           driver-opts: |
             image=${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}/moby/buildkit:${{ needs.vars.outputs.buildkit_version }}
 
-      - name: Build Rust modules (${{ matrix.libc }}/${{ matrix.arch }}/${{ matrix.nginx-flavor }})
+      - name: Build Rust modules (${{ matrix.arch }}/${{ matrix.nginx-flavor }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           file: build/Dockerfile.rustmodules
@@ -280,12 +276,10 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           outputs: type=local,dest=${{ github.workspace }}/rust-modules
           build-args: |
-            LIBC=${{ matrix.libc }}
             ${{ matrix.nginx-flavor == 'plus' && format('NGINX_VERSION={0}', steps.nginx-version.outputs.nginx_version) || '' }}
             DOCKER_REGISTRY=${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
             ${{ needs.vars.outputs.buildkit_syntax != '' && format('BUILDKIT_SYNTAX={0}', needs.vars.outputs.buildkit_syntax) || '' }}
             ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST != '' && format('F5_REPO_HOST={0}', vars.F5_REPO_HOST) || '' }}
-            ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO != '' && format('F5_ALPINE_REPO={0}', vars.F5_ALPINE_REPO) || '' }}
             ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_DEBIAN_REPO != '' && format('F5_DEBIAN_REPO={0}', vars.F5_DEBIAN_REPO) || '' }}
             ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_DEBIAN_SECURITY_REPO != '' && format('F5_DEBIAN_SECURITY_REPO={0}', vars.F5_DEBIAN_SECURITY_REPO) || '' }}
           secret-envs: |
@@ -293,14 +287,14 @@ jobs:
             ${{ env.NGINX_KEY != '' && 'nginx-repo.key=NGINX_KEY' || '' }}
             ${{ env.ARTIFACTORY_USER != '' && 'f5-repo-user=ARTIFACTORY_USER' || '' }}
             ${{ env.ARTIFACTORY_TOKEN != '' && 'f5-repo-token=ARTIFACTORY_TOKEN' || '' }}
-          cache-from: type=gha,scope=rust-modules-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.nginx-flavor }}
-          cache-to: type=gha,scope=rust-modules-${{ matrix.libc }}-${{ matrix.arch }}-${{ matrix.nginx-flavor }},mode=max
+          cache-from: type=gha,scope=rust-modules-${{ matrix.arch }}-${{ matrix.nginx-flavor }}
+          cache-to: type=gha,scope=rust-modules-${{ matrix.arch }}-${{ matrix.nginx-flavor }},mode=max
           no-cache: ${{ github.event_name != 'pull_request' }}
 
       - name: Upload Rust modules
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rust-modules-${{ matrix.libc == 'musl' && 'alpine' || 'ubi' }}-${{ matrix.arch }}-${{ matrix.nginx-flavor }}-${{ github.run_id }}
+          name: rust-modules-${{ matrix.arch }}-${{ matrix.nginx-flavor }}-${{ github.run_id }}
           path: ${{ github.workspace }}/rust-modules/
           retention-days: 7
 
@@ -410,7 +404,7 @@ jobs:
       image: ${{ matrix.image }}
       platforms: ${{ matrix.platforms }}
       build-os: ${{ matrix.build-os }}
-      rust_modules_artifact: ${{ matrix.image == 'nginx' && format('rust-modules-{0}-*-oss-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) || '' }}
+      rust_modules_artifact: ${{ matrix.image == 'nginx' && format('rust-modules-*-oss-{0}', github.run_id) || '' }}
       runner: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
       docker_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
       ghcr_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.GHCR_REGISTRY || 'ghcr.io' }}
@@ -419,7 +413,8 @@ jobs:
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
       f5_repo_host: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST || '' }}
-      f5_alpine_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO || '' }}
+      f5_ubuntu_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBUNTU_REPO || '' }}
+      f5_ubuntu_ports_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBUNTU_PORTS_REPO || '' }}
       f5_ubi_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBI_REPO || '' }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
@@ -445,7 +440,7 @@ jobs:
       # On main: build both amd64 and arm64
       platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/arm64, linux/amd64' }}
       build-os: ${{ matrix.build-os }}
-      rust_modules_artifact: ${{ format('rust-modules-{0}-*-plus-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) }}
+      rust_modules_artifact: ${{ format('rust-modules-*-plus-{0}', github.run_id) }}
       runner: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
       docker_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
       ghcr_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.GHCR_REGISTRY || 'ghcr.io' }}
@@ -454,7 +449,8 @@ jobs:
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
       f5_repo_host: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST || '' }}
-      f5_alpine_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO || '' }}
+      f5_ubuntu_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBUNTU_REPO || '' }}
+      f5_ubuntu_ports_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBUNTU_PORTS_REPO || '' }}
       f5_ubi_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBI_REPO || '' }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
@@ -478,7 +474,7 @@ jobs:
       image: plus-nap-waf
       platforms: "linux/amd64"
       build-os: ${{ matrix.build-os }}
-      rust_modules_artifact: ${{ format('rust-modules-{0}-*-plus-{1}', matrix.build-os == 'ubi' && 'ubi' || 'alpine', github.run_id) }}
+      rust_modules_artifact: ${{ format('rust-modules-*-plus-{0}', github.run_id) }}
       runner: ${{ github.repository_owner == 'nginx' && needs.vars.outputs.is_main_or_schedule == 'true' && 'ubuntu-26.04-amd64' || 'ubuntu-26.04' }}
       docker_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.DOCKER_REGISTRY || 'docker.io' }}
       ghcr_registry: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.GHCR_REGISTRY || 'ghcr.io' }}
@@ -487,7 +483,8 @@ jobs:
       sbom_scanner_version: ${{ needs.vars.outputs.sbom_scanner_version }}
       goproxy: ${{ needs.binary.outputs.goproxy_mode }}
       f5_repo_host: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_REPO_HOST || '' }}
-      f5_alpine_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_ALPINE_REPO || '' }}
+      f5_ubuntu_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBUNTU_REPO || '' }}
+      f5_ubuntu_ports_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBUNTU_PORTS_REPO || '' }}
       f5_ubi_repo: ${{ needs.vars.outputs.is_main_or_schedule == 'true' && vars.F5_UBI_REPO || '' }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
@@ -580,7 +577,7 @@ jobs:
       enable-experimental: ${{ matrix.enable-experimental }}
       build-os: ${{ matrix.build-os }}
       enable-inference-extension: true
-      # One combination's profile is kept and published: OSS, Alpine, latest
+      # One combination's profile is kept and published: OSS, Ubuntu, latest
       # Kubernetes. The matrix produces identical profiles unless conformance
       # failed, which fails the job and blocks the release anyway.
       keep-profile: ${{ matrix.image == 'nginx' && matrix.build-os == '' && matrix.k8s-version == needs.vars.outputs.k8s_latest }}

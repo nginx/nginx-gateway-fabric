@@ -19,7 +19,7 @@ GOARCH="${GOARCH:-amd64}"
 NJS_DIR="${NJS_DIR:-internal/controller/nginx/modules/src}"
 NGINX_CONF_DIR="${NGINX_CONF_DIR:-internal/controller/nginx/conf}"
 BUILD_AGENT="${BUILD_AGENT:-local}"
-APP_PROTECT_VERSION="${APP_PROTECT_VERSION:-37.1.5.715-r1}"
+APP_PROTECT_VERSION="${APP_PROTECT_VERSION:-37.1+5.715}"
 RUST_MODULES_DIR="${RUST_MODULES_DIR:-build/out/rust-modules-plus}"
 
 DOCKERFILE="${ROOT_DIR}/build/Dockerfile.nginxplus"
@@ -34,24 +34,25 @@ echo "Creating temporary Dockerfile with NAP dev repo..."
 
 # Read the original Dockerfile and create a modified version
 # Replace the NAP WAF section with dev repo URLs
-cat "${DOCKERFILE}" | awk -v repo_url="${NAP_WAF_REPO_URL}" -v app_protect_version="${APP_PROTECT_VERSION}" '
-/APP_PROTECT_VERSION=/ {
+awk -v repo_url="${NAP_WAF_REPO_URL}" -v app_protect_version="${APP_PROTECT_VERSION}" '
+/^ARG APP_PROTECT_VERSION=/ {
     sub(/APP_PROTECT_VERSION=[^ ]+/, "APP_PROTECT_VERSION=" app_protect_version)
 }
-/https:\/\/pkgs\.nginx\.com\/app-protect-x-plus/ {
-    gsub(/https:\/\/pkgs\.nginx\.com\/app-protect-x-plus\/alpine\/v\$\(grep -E -o/, repo_url "/release-napx/$(grep -E -o")
-    gsub(/\/main/, "")
-    # Add the master branch repo and allow-untrusted flag
-    sub(/>> \/etc\/apk\/repositories \\$/, ">> /etc/apk/repositories \\")
-    print
-    print "           && printf \"%s\\n\" \"" repo_url "/master/$(grep -E -o '"'"'^[0-9]+\\.[0-9]+'"'"' /etc/alpine-release)\" >> /etc/apk/repositories \\"
-    next
+# The dev packages are unsigned, so their sources are marked trusted.
+/deb \[signed-by=\/usr\/share\/keyrings\/nginx\.asc\] https:\/\/%s %s nginx-plus/ {
+    sub(/\[signed-by=\/usr\/share\/keyrings\/nginx\.asc\] https:\/\/%s/, "[trusted=yes] %s")
 }
-/apk add --no-cache app-protect-module-plus/ {
-    gsub(/apk add --no-cache app-protect-module-plus/, "apk add --no-cache --allow-untrusted app-protect-module-plus")
+/app-protect-x-plus\/ubuntu/ {
+    sub(/"\$\{NAP_WAF_PKG_HOST\}\/app-protect-x-plus\/ubuntu" "\$\{VERSION_CODENAME\}"/,
+        "\"" repo_url "/release-napx\" \"${VERSION_CODENAME}\" \"" repo_url "/master\" \"${VERSION_CODENAME}\"")
 }
 { print }
-' >"${DOCKERFILE_TMP}"
+' "${DOCKERFILE}" >"${DOCKERFILE_TMP}"
+
+if ! grep -q "${NAP_WAF_REPO_URL}/master" "${DOCKERFILE_TMP}"; then
+    echo "Error: the NAP repo lines in ${DOCKERFILE} were not found; this script needs updating"
+    exit 1
+fi
 
 echo "Building NAP dev image..."
 docker build \
