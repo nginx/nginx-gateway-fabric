@@ -98,31 +98,29 @@ type Deployment struct {
 	// Captured with fileOverviews so a successful apply records the exact
 	// sent file snapshot even when latestFileNames changes independently.
 	pendingConfigFileHash string
-	// Latest configuration apply result used to publish status and reconcile
-	// configuration retries after updating nginx.
+	// The following status fields are protected by errLock:
+	// latestConfigError: set after apply, timeout or reconnect; cleared by a
+	// successful apply/reconnect with no outstanding pod errors; read by status and retry.
 	latestConfigError error
-	// timedOutPods keeps errors across disconnects. A successful reconnect clears
-	// its own connection key. A replacement with a different key clears old
-	// errors on the next clean broadcast; without subscribers, keep the error.
+	// timedOutPods: written on ack timeout, cleared by a clean acked broadcast
+	// or the pod's own successful reconnect; read by status and retry. Retain
+	// with zero subscribers: no delivery is confirmed and an agent may reconnect.
 	timedOutPods map[string]error
-	// lastTimeoutErr stores the most recently recorded push timeout error alongside timeoutSeq
-	// so API request polling can detect timeouts from the current broadcast without being
-	// poisoned by retained config timeouts from earlier pushes.
+	// timeoutSeq and lastTimeoutErr: updated together on each timeout, never
+	// cleared; read by broadcast status to distinguish new from retained failures.
 	lastTimeoutErr error
-	broadcaster    broadcast.Broadcaster
-	// error that is set when at least one upstream API call failed for a Pod.
-	// This is needed because subsequent API calls within the same update event could succeed,
-	// and therefore the previous error would be lost in the podUpstreamErrors map. It's used to preserve
-	// the error for when we write status after fully updating nginx.
+	// latestUpstreamError: set after a failed desired update or deferred replay,
+	// cleared at the start of a new desired update; read by status and resend logic.
 	latestUpstreamError error
+	// podStatuses: set from config/content responses and transient connection
+	// errors; overwritten on the next result, removed on disconnect; read by config status.
+	podStatuses map[string]error
+	// podUpstreamErrors: set from Plus API responses and initial replay;
+	// cleared by success, a new desired update or disconnect; read by upstream status.
+	podUpstreamErrors map[string]error
+	broadcaster       broadcast.Broadcaster
 	// zoneSizeOverrides is a map of upstream names to their current effective zone size state.
 	zoneSizeOverrides map[string]*zoneSizeState
-	// podStatuses tracks each pod's most recent configuration apply or content
-	// update result, independently of any acknowledged Plus API response.
-	podStatuses map[string]error
-	// podUpstreamErrors tracks Plus API response errors for the current request.
-	// Protected by errLock, like podStatuses.
-	podUpstreamErrors map[string]error
 	imageVersion      string
 	// gatewayName is the name of the Gateway associated with this Deployment.
 	gatewayName      string
@@ -140,7 +138,8 @@ type Deployment struct {
 	// user-provided volume mounts (e.g. the data keys of a Secret or ConfigMap backing a volume).
 	mountedFileNames []string
 	volumeMounts     []v1.VolumeMount
-	timeoutSeq       uint64
+	// Paired with lastTimeoutErr under errLock.
+	timeoutSeq uint64
 
 	FileLock            sync.RWMutex
 	errLock             sync.RWMutex

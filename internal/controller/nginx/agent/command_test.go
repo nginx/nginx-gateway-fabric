@@ -1142,7 +1142,7 @@ func TestSetInitialConfig_Errors(t *testing.T) {
 				test.setup(msgr, deployment)
 			}
 
-			err = cs.setInitialConfig(t.Context(), &grpcContext.GrpcInfo{}, deployment, conn, msgr)
+			err = cs.setInitialConfig(t.Context(), &grpcContext.GrpcInfo{}, deployment, conn, msgr, "nginx:v1.0.0")
 
 			g.Expect(err).To(HaveOccurred())
 			g.Expect(err.Error()).To(ContainSubstring(test.errString))
@@ -1257,7 +1257,7 @@ func TestSetInitialConfig_ConfigApplyRetry(t *testing.T) {
 				UUID:        "1234567",
 				SANamespace: "test",
 				SAName:      "nginx-deployment",
-			}, deployment, conn, msgr)
+			}, deployment, conn, msgr, "nginx:v1.0.0")
 			g.Expect(err).ToNot(HaveOccurred())
 
 			calls := retry.calls
@@ -1597,7 +1597,10 @@ func TestValidatePodImageVersion(t *testing.T) {
 				nil,
 			)
 
-			err = cs.validatePodImageVersion(t.Context(), test.podName, test.parent, test.parentType, test.expectedImage)
+			image, err := cs.getPodImageVersion(t.Context(), test.podName, test.parent, test.parentType)
+			if err == nil {
+				err = cs.validatePodImageVersion(test.parent, image, test.expectedImage)
+			}
 
 			if test.errString != "" {
 				g.Expect(err).To(HaveOccurred())
@@ -2105,7 +2108,7 @@ func TestSetInitialConfig_PhaseBudgetDefersBusinessErrorReplay(t *testing.T) {
 		ErrorsFunc:   func() <-chan error { return errCh },
 	}
 
-	err = cs.setInitialConfig(t.Context(), grpcInfo, deployment, conn, msgr)
+	err = cs.setInitialConfig(t.Context(), grpcInfo, deployment, conn, msgr, "nginx:v1.0.0")
 	// The acknowledged business error exhausts the first action's retry
 	// budget. The next action is deferred to a normal retry, not a reconnect.
 	g.Expect(sendCalls).To(Equal(2))
@@ -2556,7 +2559,7 @@ func TestSetInitialConfig_ConnectionKeyScopedClearPodPushTimeout(t *testing.T) {
 	}
 
 	// Pod B completing initial config cleanly must not clear Pod A's ConnectionKey timeout.
-	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoB, deployment, conn, newOKMessenger())).To(Succeed())
+	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoB, deployment, conn, newOKMessenger(), "nginx:v1.0.0")).To(Succeed())
 	g.Expect(deployment.GetConfigurationStatus()).To(MatchError(timeoutErr))
 
 	// An acknowledged replay of cached upstream actions does not acknowledge the failed desired update.
@@ -2567,7 +2570,7 @@ func TestSetInitialConfig_ConnectionKeyScopedClearPodPushTimeout(t *testing.T) {
 	}})
 	deployment.SetLatestUpstreamError(timeoutErr)
 	msg := newOKMessenger()
-	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoA, deployment, conn, msg)).To(Succeed())
+	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoA, deployment, conn, msg, "nginx:v1.0.0")).To(Succeed())
 	g.Expect(msg.SendCalls()).To(HaveLen(2))
 	g.Expect(deployment.GetConfigurationStatus()).To(MatchError(timeoutErr))
 	g.Expect(retryScheduler.snapshot()).To(BeEmpty())
@@ -2575,7 +2578,7 @@ func TestSetInitialConfig_ConnectionKeyScopedClearPodPushTimeout(t *testing.T) {
 	deployment.SetLatestUpstreamError(nil)
 
 	// Pod A completing initial config cleanly must clear its own ConnectionKey timeout.
-	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoA, deployment, conn, newOKMessenger())).To(Succeed())
+	g.Expect(cs.setInitialConfig(t.Context(), grpcInfoA, deployment, conn, newOKMessenger(), "nginx:v1.0.0")).To(Succeed())
 	g.Expect(deployment.GetConfigurationStatus()).ToNot(HaveOccurred())
 	g.Expect(retryScheduler.snapshot()).To(Equal([]retryCall{{deployment: conn.ParentName}}))
 }
@@ -2681,42 +2684,29 @@ func (r slowInitialConfigReader) Get(
 	}
 }
 
-func TestSetInitialConfig_ImageValidationHasOwnDeadline(t *testing.T) {
+func TestSubscribe_ImageValidationHasOwnDeadline(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)
-	b := &broadcastfakes.BroadcasterMock{}
+	b := broadcast.NewDeploymentBroadcaster(t.Context())
 	metrics := &recordingConfigPushMetrics{}
 	retry := &recordingRetryScheduler{}
 	cs, deployment := newDefaultSubscribeDeployment(t, b, metrics, retry)
 	cs.configAckTimeout = 500 * time.Millisecond
 	cs.k8sReader = slowInitialConfigReader{Reader: cs.k8sReader, delay: 750 * time.Millisecond}
-	info := &grpcContext.GrpcInfo{UUID: "pod", SANamespace: "test", SAName: "nginx-deployment"}
-	conn := &agentgrpc.Connection{
-		ParentName: types.NamespacedName{Namespace: "test", Name: "nginx-deployment"},
-		ParentType: nginxTypes.DeploymentType,
-		InstanceID: "nginx-id",
-		PodName:    "nginx-pod",
-	}
 
-	msgCh := make(chan *pb.DataPlaneResponse, 1)
-	msgr := &messengerfakes.MessengerMock{
-		SendFunc: func(_ context.Context, req *pb.ManagementPlaneRequest) error {
-			msgCh <- &pb.DataPlaneResponse{
-				MessageMeta:     &pb.MessageMeta{CorrelationId: req.GetMessageMeta().GetCorrelationId()},
-				CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
-			}
-			return nil
-		},
-		MessagesFunc: func() <-chan *pb.DataPlaneResponse { return msgCh },
-		ErrorsFunc:   func() <-chan error { return nil },
-	}
-	deployment.FileLock.RLock()
-	defer deployment.FileLock.RUnlock()
-	g.Expect(cs.setInitialConfig(t.Context(), info, deployment, conn, msgr)).To(Succeed())
-	g.Expect(deployment.GetConfigurationStatus()).ToNot(HaveOccurred())
+	ctx, cancel := createGrpcContextWithCancel(t)
+	defer cancel()
+	server := newMockSubscribeServer(ctx)
+	defer close(server.recvChan)
+	done := make(chan error, 1)
+	go func() { done <- cs.Subscribe(server) }()
+	acknowledgeInitialConfig(t, server, cs.statusQueue)
+	g.Expect(deployment.GetConfigurationStatus()).To(Succeed())
 	durations, timeouts, _ := metrics.snapshot()
 	g.Expect(durations).To(HaveLen(1))
 	g.Expect(timeouts).To(BeEmpty())
+	cancel()
+	g.Eventually(done, 3*time.Second).Should(Receive(HaveOccurred()))
 }
 
 func TestSetInitialConfig_PhaseAllowsSeveralSuccessfulAcknowledgments(t *testing.T) {
@@ -2754,7 +2744,7 @@ func TestSetInitialConfig_PhaseAllowsSeveralSuccessfulAcknowledgments(t *testing
 	}
 	deployment.FileLock.RLock()
 	defer deployment.FileLock.RUnlock()
-	g.Expect(cs.setInitialConfig(t.Context(), info, deployment, conn, msgr)).To(Succeed())
+	g.Expect(cs.setInitialConfig(t.Context(), info, deployment, conn, msgr, "nginx:v1.0.0")).To(Succeed())
 	g.Expect(msgr.SendCalls()).To(HaveLen(3))
 	g.Expect(deployment.GetConfigurationStatus()).ToNot(HaveOccurred())
 }
@@ -3217,4 +3207,443 @@ func TestWaitForInitialConfigApply_ExpiredDeadlineRejectsReadyAck(t *testing.T) 
 		g.Expect(applyErr).ToNot(HaveOccurred())
 		g.Expect(grpcStatus.Code(connErr)).To(Equal(codes.DeadlineExceeded))
 	}
+}
+
+// blockedInitialImageReader lets a writer progress while a pod image lookup
+// is in flight, without relying on real API latency.
+type blockedInitialImageReader struct {
+	client.Reader
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r blockedInitialImageReader) Get(
+	ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
+) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	close(r.started)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-r.release:
+		return err
+	}
+}
+
+func TestSubscribe_InitialImageLookupDoesNotHoldFileLock(t *testing.T) {
+	t.Parallel()
+
+	for _, upgrade := range []bool{false, true} {
+		name := "latest configuration"
+		if upgrade {
+			name = "rolling upgrade rejects old image"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			cs, d := newDefaultSubscribeDeployment(t, broadcast.NewDeploymentBroadcaster(t.Context()), nil, nil)
+			started, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
+			cs.k8sReader = blockedInitialImageReader{Reader: cs.k8sReader, started: started, release: release}
+
+			ctx, cancel := createGrpcContextWithCancel(t)
+			defer cancel()
+			server := newMockSubscribeServer(ctx)
+			defer close(server.recvChan)
+			done := make(chan error, 1)
+			go func() { done <- cs.Subscribe(server) }()
+
+			g.Eventually(started, 5*time.Second).Should(BeClosed())
+			writerDone := make(chan struct{})
+			go func() {
+				defer close(writerDone)
+				if upgrade {
+					d.SetImageVersion("nginx:v2.0.0")
+					return
+				}
+				d.FileLock.Lock()
+				defer d.FileLock.Unlock()
+				d.SetFiles([]File{{
+					Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "updated-during-lookup"},
+					Contents: []byte("updated config"),
+				}}, nil, nil, nil)
+			}()
+			g.Eventually(writerDone, 2*time.Second).Should(BeClosed(), "a Kubernetes image lookup must not hold FileLock")
+			unblock()
+			if upgrade {
+				var subErr error
+				g.Eventually(done, 3*time.Second).Should(Receive(&subErr))
+				g.Expect(grpcStatus.Code(subErr)).To(Equal(codes.FailedPrecondition))
+				g.Expect(subErr).To(MatchError(ContainSubstring("nginx image version mismatch")))
+				g.Expect(server.sendChan).To(BeEmpty())
+				return
+			}
+
+			ensureFileWasSent(g, server, &pb.File{FileMeta: &pb.FileMeta{
+				Name: "nginx.conf", Hash: "updated-during-lookup",
+			}})
+			server.recvChan <- &pb.DataPlaneResponse{CommandResponse: &pb.CommandResponse{
+				Status: pb.CommandResponse_COMMAND_STATUS_OK,
+			}}
+			statusCtx, stop := context.WithTimeout(ctx, 3*time.Second)
+			defer stop()
+			g.Expect(cs.statusQueue.Dequeue(statusCtx)).ToNot(BeNil())
+			cancel()
+			g.Eventually(done, 3*time.Second).Should(Receive(HaveOccurred()))
+		})
+	}
+}
+
+func TestSubscribe_ZeroSubscribersRetainsTimeoutUntilReconnect(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	retry := &recordingRetryScheduler{}
+	cs, d := newDefaultSubscribeDeployment(t, broadcast.NewDeploymentBroadcaster(t.Context()), nil, retry)
+	cs.configAckTimeout = 500 * time.Millisecond
+
+	start := func() (*mockSubscribeServer, <-chan error, context.CancelFunc) {
+		ctx, cancel := createGrpcContextWithCancel(t)
+		server := newMockSubscribeServer(ctx)
+		done := make(chan error, 1)
+		go func() { done <- cs.Subscribe(server) }()
+		return server, done, cancel
+	}
+	first, done, cancel := start()
+	defer cancel()
+	defer close(first.recvChan)
+	acknowledgeInitialConfig(t, first, cs.statusQueue)
+
+	updater := &NginxUpdaterImpl{logger: logr.Discard()}
+	update := func() bool {
+		d.FileLock.Lock()
+		defer d.FileLock.Unlock()
+		return updater.UpdateConfig(d, []File{{
+			Meta:     &pb.FileMeta{Name: "nginx.conf", Hash: "new-config"},
+			Contents: []byte("new config"),
+		}}, nil, nil, nil)
+	}
+	pushed := make(chan bool, 1)
+	go func() { pushed <- update() }()
+	g.Eventually(first.sendChan, 3*time.Second).Should(Receive())
+	// The sole connection times out, so no agent can confirm delivery.
+	g.Eventually(done, 3*time.Second).Should(Receive(HaveOccurred()))
+	g.Eventually(pushed, 3*time.Second).Should(Receive(BeFalse()))
+	statusCtx, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	timeoutStatus := cs.statusQueue.Dequeue(statusCtx)
+	g.Expect(timeoutStatus).ToNot(BeNil())
+	g.Expect(timeoutStatus.Error).To(HaveOccurred())
+
+	// The retry path with zero subscribers must not record a successful apply
+	// or discard evidence of a missed configuration. A scaled-down Gateway is
+	// indistinguishable from a temporarily disconnected post-timeout Gateway here.
+	for range 2 {
+		g.Expect(update()).To(BeFalse())
+		g.Expect(d.GetLatestConfigError()).To(MatchError(ContainSubstring("timed out")))
+		g.Expect(d.GetConfigurationStatus()).To(MatchError(ContainSubstring("timed out")))
+	}
+	g.Expect(d.appliedConfigVersion).To(BeEmpty())
+	calls := retry.snapshot()
+	g.Expect(calls[len(calls)-1].configErr).To(HaveOccurred())
+
+	second, secondDone, secondCancel := start()
+	defer secondCancel()
+	defer close(second.recvChan)
+	ensureFileWasSent(g, second, &pb.File{FileMeta: &pb.FileMeta{Name: "nginx.conf", Hash: "new-config"}})
+	second.recvChan <- &pb.DataPlaneResponse{CommandResponse: &pb.CommandResponse{
+		Status: pb.CommandResponse_COMMAND_STATUS_OK,
+	}}
+	recovered := cs.statusQueue.Dequeue(statusCtx)
+	g.Expect(recovered).ToNot(BeNil())
+	g.Expect(recovered.Error).To(Succeed())
+	// Wait for the initial subscription's retry reconciliation as well as status.
+	d.FileLock.Lock()
+	calls = retry.snapshot()
+	d.FileLock.Unlock()
+	g.Expect(d.GetConfigurationStatus()).To(Succeed())
+	g.Expect(d.GetLatestConfigError()).To(Succeed())
+	g.Expect(calls[len(calls)-1].configErr).To(Succeed())
+	secondCancel()
+	g.Eventually(secondDone, 3*time.Second).Should(Receive(HaveOccurred()))
+}
+
+type apiSendErrorServer struct {
+	*mockSubscribeServer
+}
+
+func (s *apiSendErrorServer) Send(msg *pb.ManagementPlaneRequest) error {
+	if msg.GetActionRequest() != nil {
+		return errors.New("stream send failed")
+	}
+	return s.mockSubscribeServer.Send(msg)
+}
+
+func TestSubscribe_PlusTransportFailureReplaysDesiredActionsOnReconnect(t *testing.T) {
+	t.Parallel()
+	for _, sendFails := range []bool{false, true} {
+		name := "connection EOF"
+		if sendFails {
+			name = "stream send error"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			b := &observingCancelBroadcaster{Broadcaster: broadcast.NewDeploymentBroadcaster(t.Context())}
+			retry := &recordingRetryScheduler{}
+			cs, d := newDefaultSubscribeDeployment(t, b, nil, retry)
+			cs.configAckTimeout = 3 * time.Second
+			statusAtCancel := make(chan error, 2)
+			b.beforeCancel = func() { statusAtCancel <- d.GetConfigurationStatus() }
+			ctx, cancel := createGrpcContextWithCancel(t)
+			defer cancel()
+			first := newMockSubscribeServer(ctx)
+			if sendFails {
+				defer close(first.recvChan)
+			}
+			done := make(chan error, 1)
+			go func() {
+				if sendFails {
+					done <- cs.Subscribe(&apiSendErrorServer{first})
+				} else {
+					done <- cs.Subscribe(first)
+				}
+			}()
+			acknowledgeInitialConfig(t, first, cs.statusQueue)
+			u := &NginxUpdaterImpl{plus: true, retryTimeout: time.Second, logger: logr.Discard()}
+			desired := dataplane.Configuration{Upstreams: []dataplane.Upstream{{Name: "desired"}}}
+			updateDone := make(chan struct{})
+			go func() {
+				d.FileLock.Lock()
+				defer d.FileLock.Unlock()
+				u.UpdateUpstreamServers(d, desired)
+				close(updateDone)
+			}()
+			if !sendFails {
+				g.Eventually(first.sendChan, 3*time.Second).Should(Receive())
+				close(first.recvChan)
+			}
+			g.Eventually(statusAtCancel, 3*time.Second).Should(Receive(BeNil()))
+			g.Eventually(done, 3*time.Second).Should(Receive(HaveOccurred()))
+			g.Eventually(updateDone, 3*time.Second).Should(BeClosed())
+			g.Expect(d.GetConfigurationStatus()).To(Succeed())
+			g.Expect(d.GetLatestConfigError()).To(Succeed())
+			g.Expect(d.GetLatestUpstreamError()).To(Succeed())
+			g.Expect(d.GetNGINXPlusActions()).To(HaveLen(1))
+			cancel()
+
+			newCtx, newCancel := createGrpcContextWithCancel(t)
+			defer newCancel()
+			second := newMockSubscribeServer(newCtx)
+			defer close(second.recvChan)
+			secondDone := make(chan error, 1)
+			go func() { secondDone <- cs.Subscribe(second) }()
+			var req *pb.ManagementPlaneRequest
+			g.Eventually(second.sendChan, 3*time.Second).Should(Receive(&req))
+			g.Expect(req.GetConfigApplyRequest()).ToNot(BeNil())
+			second.recvChan <- &pb.DataPlaneResponse{
+				MessageMeta:     &pb.MessageMeta{CorrelationId: req.GetMessageMeta().GetCorrelationId()},
+				CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
+			}
+			g.Eventually(second.sendChan, 3*time.Second).Should(Receive(&req))
+			g.Expect(req.GetActionRequest().GetNginxPlusAction().GetUpdateHttpUpstreamServers().
+				GetHttpUpstreamName()).To(Equal("desired"))
+			second.recvChan <- &pb.DataPlaneResponse{
+				MessageMeta:     &pb.MessageMeta{CorrelationId: req.GetMessageMeta().GetCorrelationId()},
+				CommandResponse: &pb.CommandResponse{Status: pb.CommandResponse_COMMAND_STATUS_OK},
+			}
+			statusCtx, stop := context.WithTimeout(newCtx, 3*time.Second)
+			defer stop()
+			result := cs.statusQueue.Dequeue(statusCtx)
+			g.Expect(result).ToNot(BeNil())
+			g.Expect(result.Error).To(Succeed())
+			newCancel()
+			g.Eventually(secondDone, 3*time.Second).Should(Receive(HaveOccurred()))
+		})
+	}
+}
+
+func TestSubscribe_DeferredReplayBusinessErrorDoesNotRearmConfigRetry(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	scheduler := &recordingRetryScheduler{}
+	cs, d := newDefaultSubscribeDeployment(t, broadcast.NewDeploymentBroadcaster(t.Context()), nil, scheduler)
+	cs.configAckTimeout = 2 * time.Second
+	cs.initialConfigTimeout = 400 * time.Millisecond
+	newSub := func(id string) *mockSubscribeServer {
+		ctx, cancel := context.WithCancel(t.Context())
+		s := newMockSubscribeServer(grpcContext.NewGrpcContext(ctx, grpcContext.GrpcInfo{
+			UUID: id, SANamespace: "test", SAName: "nginx-deployment",
+		}))
+		go func() { _ = cs.Subscribe(s) }()
+		t.Cleanup(func() { cancel(); close(s.recvChan) })
+		return s
+	}
+	take := func(s *mockSubscribeServer, want string) *pb.ManagementPlaneRequest {
+		t.Helper()
+		var req *pb.ManagementPlaneRequest
+		g.Eventually(s.sendChan, 3*time.Second).Should(Receive(&req))
+		if want == "apply" {
+			g.Expect(req.GetConfigApplyRequest()).ToNot(BeNil())
+		} else {
+			g.Expect(req.GetActionRequest().GetNginxPlusAction().GetUpdateHttpUpstreamServers().
+				GetHttpUpstreamName()).To(Equal(want))
+		}
+		return req
+	}
+	reply := func(s *mockSubscribeServer, r *pb.ManagementPlaneRequest, err string) {
+		stat := pb.CommandResponse_COMMAND_STATUS_OK
+		if err != "" {
+			stat = pb.CommandResponse_COMMAND_STATUS_ERROR
+		}
+		s.recvChan <- &pb.DataPlaneResponse{
+			MessageMeta:     &pb.MessageMeta{CorrelationId: r.GetMessageMeta().GetCorrelationId()},
+			CommandResponse: &pb.CommandResponse{Status: stat, Error: err},
+		}
+	}
+	finishInitial := func() error {
+		t.Helper()
+		ctx, stop := context.WithTimeout(t.Context(), 2*time.Second)
+		defer stop()
+		item := cs.statusQueue.Dequeue(ctx)
+		g.Expect(item).ToNot(BeNil())
+		// Establish that the publisher callback and its retry callback both finished.
+		d.FileLock.Lock()
+		defer d.FileLock.Unlock()
+		return item.Error
+	}
+	u := &NginxUpdaterImpl{plus: true, retryTimeout: 70 * time.Millisecond, logger: logr.Discard()}
+	file := File{Meta: &pb.FileMeta{Name: "nginx.conf", Hash: "unchanged"}, Contents: []byte("worker_processes 1;")}
+	old := dataplane.Configuration{Upstreams: []dataplane.Upstream{{Name: "old-one"}, {Name: "old-two"}}}
+	desired := dataplane.Configuration{Upstreams: []dataplane.Upstream{{Name: "desired"}}}
+	push := func(config bool, upstream *dataplane.Configuration) <-chan bool {
+		out := make(chan bool, 1)
+		go func() {
+			d.FileLock.Lock()
+			defer d.FileLock.Unlock()
+			pushed := false
+			if config {
+				pushed = u.UpdateConfig(d, []File{file}, nil, nil, nil)
+			}
+			if upstream != nil {
+				u.UpdateUpstreamServers(d, *upstream)
+			}
+			out <- pushed
+		}()
+		return out
+	}
+	wait := func(out <-chan bool) bool {
+		t.Helper()
+		var pushed bool
+		g.Eventually(out, 3*time.Second).Should(Receive(&pushed))
+		return pushed
+	}
+
+	first := newSub("first")
+	reply(first, take(first, "apply"), "")
+	g.Expect(finishInitial()).To(Succeed())
+	out := push(true, nil)
+	reply(first, take(first, "apply"), "")
+	g.Expect(wait(out)).To(BeTrue())
+	out = push(false, &old)
+	reply(first, take(first, "old-one"), "")
+	reply(first, take(first, "old-two"), "")
+	wait(out)
+
+	out = push(false, &desired)
+	reply(first, take(first, "desired"), "ordinary Plus rejection")
+	wait(out)
+	g.Expect(d.GetLatestConfigError()).To(Succeed())
+	g.Expect(d.GetLatestUpstreamError()).To(HaveOccurred())
+	before := len(scheduler.snapshot())
+
+	second := newSub("second")
+	reply(second, take(second, "apply"), "")
+	slow := take(second, "old-one")
+	time.Sleep(570 * time.Millisecond) // only admission elapsed; its actual ACK is timely
+	reply(second, slow, "")
+	g.Expect(finishInitial()).To(HaveOccurred())
+	calls := scheduler.snapshot()
+	g.Expect(calls).To(HaveLen(before + 1))
+	g.Expect(calls[len(calls)-1].configErr).To(HaveOccurred())
+	for attempt := 1; attempt <= 3; attempt++ {
+		out = push(true, &desired) // no K8s event: just mirror the normal updater invoked by this timer
+		reply(first, take(first, "desired"), "ordinary Plus rejection")
+		reply(second, take(second, "desired"), "ordinary Plus rejection")
+		g.Expect(wait(out)).To(BeFalse())
+		g.Expect(d.GetLatestConfigError()).To(Succeed(), "timer pass %d", attempt)
+		g.Expect(d.GetLatestUpstreamError()).To(MatchError(ContainSubstring("ordinary Plus rejection")))
+	}
+}
+
+// A business failure while replaying cached actions for a new connection is
+// transient to that pod. Reconnecting and applying the same cached actions
+// successfully must clear the error without waiting for another K8s event.
+func TestSubscribe_InitialCachedBusinessErrorClearsAfterSuccessfulReconnect(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	scheduler := &recordingRetryScheduler{}
+	cs, d := newDefaultSubscribeDeployment(t, broadcast.NewDeploymentBroadcaster(t.Context()), nil, scheduler)
+	cs.configAckTimeout = 500 * time.Millisecond
+	cs.initialConfigTimeout = 3 * time.Second
+	cs.initialUpstreamPollInterval = 2 * time.Second
+	action := &pb.NGINXPlusAction{Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
+		UpdateHttpUpstreamServers: buildHTTPUpstreamServers(dataplane.Upstream{Name: "cached"}),
+	}}
+	d.SetNGINXPlusActions([]*pb.NGINXPlusAction{action})
+	start := func() (*mockSubscribeServer, <-chan error) {
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		server := newMockSubscribeServer(grpcContext.NewGrpcContext(ctx, grpcContext.GrpcInfo{
+			UUID: "pod", SANamespace: "test", SAName: "nginx-deployment",
+		}))
+		done := make(chan error, 1)
+		go func() { done <- cs.Subscribe(server) }()
+		return server, done
+	}
+	reply := func(server *mockSubscribeServer, isAPI bool, business string) {
+		t.Helper()
+		var r *pb.ManagementPlaneRequest
+		g.Eventually(server.sendChan, 3*time.Second).Should(Receive(&r))
+		g.Expect(r.GetActionRequest() != nil).To(Equal(isAPI))
+		stat := pb.CommandResponse_COMMAND_STATUS_OK
+		if business != "" {
+			stat = pb.CommandResponse_COMMAND_STATUS_ERROR
+		}
+		server.recvChan <- &pb.DataPlaneResponse{
+			MessageMeta:     &pb.MessageMeta{CorrelationId: r.GetMessageMeta().GetCorrelationId()},
+			CommandResponse: &pb.CommandResponse{Status: stat, Error: business},
+		}
+	}
+	publishedStatus := func() error {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		obj := cs.statusQueue.Dequeue(ctx)
+		g.Expect(obj).ToNot(BeNil())
+		// Wait for both the status publication and retry reconciliation.
+		d.FileLock.Lock()
+		defer d.FileLock.Unlock()
+		return obj.Error
+	}
+
+	first, done := start()
+	reply(first, false, "")
+	reply(first, true, "temporary cached replay rejection")
+	g.Expect(publishedStatus()).To(MatchError(ContainSubstring("temporary cached replay rejection")))
+	g.Expect(d.GetLatestConfigError()).To(Succeed())
+	g.Expect(d.GetLatestUpstreamError()).To(HaveOccurred())
+	close(first.recvChan)
+	g.Eventually(done, 2*time.Second).Should(Receive(HaveOccurred()))
+	g.Expect(d.GetLatestUpstreamError()).To(Succeed())
+
+	second, done := start()
+	reply(second, false, "")
+	reply(second, true, "")
+	g.Expect(publishedStatus()).To(Succeed())
+	g.Expect(d.GetLatestConfigError()).To(Succeed())
+	g.Expect(d.GetLatestUpstreamError()).To(Succeed())
+	close(second.recvChan)
+	g.Eventually(done, 2*time.Second).Should(Receive(HaveOccurred()))
 }

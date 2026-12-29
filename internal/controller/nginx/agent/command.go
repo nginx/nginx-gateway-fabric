@@ -222,6 +222,10 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	msgr := messenger.New(in)
 	go msgr.Run(ctx)
 
+	// Resolve the reported image without blocking concurrent configuration writers.
+	podName := types.NamespacedName{Namespace: conn.ParentName.Namespace, Name: conn.PodName}
+	nginxImage, imageErr := cs.getPodImageVersion(ctx, podName, conn.ParentName, conn.ParentType)
+
 	// Subscribe to broadcaster first, then apply current config before starting event loop
 	// Lock deployment for entire subscription + initial config process to prevent race conditions.
 	// Without this lock, the following race condition could occur:
@@ -236,15 +240,21 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	// then applies any concurrent updates that come in after the lock is released, or the subscriber gets the lock
 	// after the concurrent update, and applies that latest config in setInitialConfig() after subscribing,
 	// ensuring it doesn't miss any updates.
-	// Waiting under this lock is bounded by image validation (30s), the 45s
-	// admission window including initial config apply, and the final in-flight
-	// acknowledgment (up to 30s), for a total timeout budget of 105s.
+	// Image lookup has finished. Compare against the expected image under this
+	// lock so a concurrent upgrade cannot admit a stale pod. Waiting under the
+	// lock has a 45s admission window and one in-flight acknowledgment (up to 30s).
 	deployment.FileLock.RLock()
+	if imageErr != nil {
+		cs.logAndSendErrorStatus(&grpcInfo, deployment, conn, imageErr)
+		deployment.RemovePodStatus(grpcInfo.ConnectionKey())
+		deployment.FileLock.RUnlock()
+		return grpcStatus.Errorf(codes.FailedPrecondition, "nginx image version validation failed: %s", imageErr.Error())
+	}
 	// subscribe to the deployment broadcaster to get file updates
 	broadcaster := deployment.GetBroadcaster()
 	channels := broadcaster.Subscribe()
 
-	if err := cs.setInitialConfig(ctx, &grpcInfo, deployment, conn, msgr); err != nil {
+	if err := cs.setInitialConfig(ctx, &grpcInfo, deployment, conn, msgr, nginxImage); err != nil {
 		// Cancel subscription BEFORE releasing lock, this should help in cleaning
 		// up any channels or goroutines that are waiting on this subscription.
 		// This should also help in preventing the broadcaster from sending messages to this
@@ -452,6 +462,10 @@ func (cs *commandService) sendSubscriptionBroadcast(
 		}
 
 		cs.logger.Error(err, "Error sending request to agent")
+		// A transport failure removes the subscription, unlike an acknowledged
+		// Plus API business error. Subscribe removes this transient pod status
+		// before canceling the subscription. Reconnect replays cached actions,
+		// which are updated by successful desired updates (including when no subscribers remain).
 		deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 
 		return "", time.Time{}, 0, grpcStatus.Error(codes.Internal, err.Error())
@@ -484,6 +498,8 @@ func (cs *commandService) subscriptionConnectionError(
 	cs.logger.Error(err, "Connection error",
 		"connectionParentType", conn.ParentType, "connectionParentName", conn.ParentName,
 		"uuid", grpcInfo.UUID)
+	// As with a failed send, this is a departing connection's transient status,
+	// not an acknowledged upstream response.
 	deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
 	if pendingCorrelationID != "" {
 		cs.logger.V(1).Info(
@@ -702,22 +718,15 @@ func (cs *commandService) setInitialConfig(
 	deployment *Deployment,
 	conn *agentgrpc.Connection,
 	msgr messenger.Messenger,
+	nginxImage string,
 ) error {
-	podName := types.NamespacedName{Namespace: conn.ParentName.Namespace, Name: conn.PodName}
-	if err := cs.validatePodImageVersion(
-		ctx,
-		podName,
-		conn.ParentName,
-		conn.ParentType,
-		deployment.imageVersion,
-	); err != nil {
+	if err := cs.validatePodImageVersion(conn.ParentName, nginxImage, deployment.imageVersion); err != nil {
 		cs.logAndSendErrorStatus(grpcInfo, deployment, conn, err)
 		return grpcStatus.Errorf(codes.FailedPrecondition, "nginx image version validation failed: %s", err.Error())
 	}
 
-	// API validation has its own timeout and is not an agent acknowledgment.
-	// Bound the initial phase independently; never cut short an already sent
-	// request, since reconnecting would have to replay the same prefix again.
+	// Never cut short an already sent request, since reconnecting would have
+	// to replay the same prefix again.
 	phaseDeadline := time.Now().Add(cs.initialConfigTimeout)
 
 	fileOverviews, configVersion := deployment.GetFileOverviews()
@@ -1062,16 +1071,15 @@ func buildPlusAPIRequest(action *pb.NGINXPlusAction, instanceID string) *pb.Mana
 	}
 }
 
-// validatePodImageVersion checks that the connecting pod's nginx image matches the expected version.
+// getPodImageVersion resolves the connecting pod's nginx image.
 // Uses the Pod's image when the pod name is known, preferring the image recorded in the Pod's
 // NginxImageAnnotation, and falls back to the DaemonSet/Deployment spec when it is not.
-func (cs *commandService) validatePodImageVersion(
+func (cs *commandService) getPodImageVersion(
 	ctx context.Context,
 	podName types.NamespacedName,
 	parent types.NamespacedName,
 	parentType string,
-	expectedImage string,
-) error {
+) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -1091,31 +1099,37 @@ func (cs *commandService) validatePodImageVersion(
 				}
 			}
 			if !found {
-				return fmt.Errorf("nginx container not found in Pod %q", podName.Name)
+				return "", fmt.Errorf("nginx container not found in Pod %q", podName.Name)
 			}
 			if templateImage := pod.Annotations[nginxTypes.NginxImageAnnotation]; templateImage != "" {
 				nginxImage = templateImage
 			}
 		case client.IgnoreNotFound(err) != nil:
-			return fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
+			return "", fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
 		default:
 			hostNetwork, specImage, specErr := cs.getParentHostNetworkAndImage(ctx, parent, parentType)
 			if specErr != nil {
-				return specErr
+				return "", specErr
 			}
 			if !hostNetwork {
-				return fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
+				return "", fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
 			}
 			nginxImage = specImage
 		}
 	} else {
 		_, specImage, err := cs.getParentHostNetworkAndImage(ctx, parent, parentType)
 		if err != nil {
-			return err
+			return "", err
 		}
 		nginxImage = specImage
 	}
 
+	return nginxImage, nil
+}
+
+// validatePodImageVersion compares the retrieved image against the current
+// expected image. The caller must hold FileLock when reading the expected image.
+func (cs *commandService) validatePodImageVersion(parent types.NamespacedName, nginxImage, expectedImage string) error {
 	if nginxImage != expectedImage {
 		return fmt.Errorf("nginx image version mismatch: has %q but expected %q", nginxImage, expectedImage)
 	}
