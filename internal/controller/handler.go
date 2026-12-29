@@ -353,15 +353,20 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 
 			deployment.FileLock.Lock()
 			configPushed := h.updateNginxConf(logger, deployment, cfg, volumeMounts, mountedFileNames)
-			deployment.FileLock.Unlock()
 
 			configErr := deployment.GetLatestConfigError()
 			upstreamErr := deployment.GetLatestUpstreamError()
 
 			activeDeployments[gw.DeploymentName] = struct{}{}
 			if h.cfg.configRetry != nil {
-				h.cfg.configRetry.ReconcileAfterPush(gw.DeploymentName, configErr, upstreamErr)
+				// The regular update has attempted the desired upstream actions.
+				// Only config errors (including retained ACK timeouts) warrant
+				// another scheduled retry; ordinary upstream errors do not.
+				h.cfg.configRetry.Reconcile(gw.DeploymentName, configErr)
 			}
+			// Decide retry state before allowing a new subscriber to register
+			// incomplete initial replay under the read lock.
+			deployment.FileLock.Unlock()
 
 			statusObj = &status.QueueObject{
 				UpdateType:        status.UpdateAll,

@@ -157,8 +157,7 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 
 	// Retry even when the desired actions equal the cache if a newly
 	// subscribed pod could not complete its initial replay.
-	retryUpstreams := deployment.GetLatestUpstreamError() != nil
-	deployment.SetLatestUpstreamError(nil)
+	retryUpstreams := deployment.beginUpstreamUpdate()
 
 	var errs []error
 	var applied bool

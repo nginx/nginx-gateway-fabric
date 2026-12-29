@@ -1408,3 +1408,19 @@ func TestSendConfig_ClearedTimeoutIsNotRestoredByFailedRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestLatestUpstreamError_CombinesDistinctCurrentAndDesiredErrors(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	d := newDeployment(nil, "gateway")
+	desiredErr := errors.New("desired update rejected")
+	replayErr := errors.New("initial replay rejected")
+	d.recordUpstreamResponse("first", desiredErr)
+	d.SetLatestUpstreamError(desiredErr)
+	g.Expect(d.GetLatestUpstreamError()).To(BeIdenticalTo(desiredErr))
+	d.recordUpstreamResponse("second", replayErr)
+	g.Expect(errors.Is(d.GetLatestUpstreamError(), desiredErr)).To(BeTrue())
+	g.Expect(errors.Is(d.GetLatestUpstreamError(), replayErr)).To(BeTrue())
+	d.RemovePodStatus("second")
+	g.Expect(d.GetLatestUpstreamError()).To(BeIdenticalTo(desiredErr))
+}

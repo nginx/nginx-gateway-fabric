@@ -33,10 +33,10 @@ import (
 const (
 	connectionWaitTimeout   = 30 * time.Second
 	defaultConfigAckTimeout = 30 * time.Second
-	// Stop starting initial replay requests after two minutes. An in-flight
+	// Stop starting initial replay requests after 45s. An in-flight
 	// request still has its own 30s acknowledgment budget; unfinished replay
 	// continues through the ordinary config retry path.
-	defaultInitialConfigTimeout        = 2 * time.Minute
+	defaultInitialConfigTimeout        = 45 * time.Second
 	defaultInitialUpstreamPollInterval = 500 * time.Millisecond
 	defaultSlowAckThreshold            = 10 * time.Second
 	configPushPhaseInitial             = "initial"
@@ -211,7 +211,6 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 		)
 		return err
 	}
-	defer deployment.RemovePodStatus(grpcInfo.ConnectionKey())
 
 	cs.logger.Info(
 		"Successfully connected to nginx agent",
@@ -237,6 +236,9 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	// then applies any concurrent updates that come in after the lock is released, or the subscriber gets the lock
 	// after the concurrent update, and applies that latest config in setInitialConfig() after subscribing,
 	// ensuring it doesn't miss any updates.
+	// Waiting under this lock is bounded by image validation (30s), the 45s
+	// admission window including initial config apply, and the final in-flight
+	// acknowledgment (up to 30s), for a total timeout budget of 105s.
 	deployment.FileLock.RLock()
 	// subscribe to the deployment broadcaster to get file updates
 	broadcaster := deployment.GetBroadcaster()
@@ -247,13 +249,20 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 		// up any channels or goroutines that are waiting on this subscription.
 		// This should also help in preventing the broadcaster from sending messages to this
 		// subscriber while we're trying to clean up and return due to the error.
+		deployment.RemovePodStatus(grpcInfo.ConnectionKey())
 		broadcaster.CancelSubscription(channels.ID)
 		deployment.FileLock.RUnlock()
 		return err
 	}
 
 	deployment.FileLock.RUnlock()
-	defer broadcaster.CancelSubscription(channels.ID)
+	defer func() {
+		// Remove the departing pod before cancellation releases a publisher.
+		// Retained timeout errors survive the removal. An ordinary disconnect
+		// is not an acknowledgment or a reason to retry a missing pod.
+		deployment.RemovePodStatus(grpcInfo.ConnectionKey())
+		broadcaster.CancelSubscription(channels.ID)
+	}()
 
 	return cs.serveSubscription(ctx, &grpcInfo, deployment, conn, msgr, broadcaster, channels)
 }
@@ -515,8 +524,11 @@ func (cs *commandService) recordSubscriptionResponse(
 		}
 		err = fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
 	}
-	clearTimeout := pendingCorrelationID != "" && pendingMsgType != broadcast.APIRequest
-	deployment.recordSubscriptionResponse(grpcInfo.ConnectionKey(), err, clearTimeout)
+	if pendingCorrelationID != "" && pendingMsgType == broadcast.APIRequest {
+		deployment.recordUpstreamResponse(grpcInfo.ConnectionKey(), err)
+	} else {
+		deployment.recordSubscriptionResponse(grpcInfo.ConnectionKey(), err, pendingCorrelationID != "")
+	}
 	return true
 }
 
@@ -735,11 +747,7 @@ func (cs *commandService) setInitialConfig(
 		// ordinary config retry replay the remaining desired upstream actions.
 		deferredReplayErr = errors.Join(append(upstreamErrs, upstreamConnErr)...)
 	}
-	allErr := errors.Join(append([]error{applyErr}, upstreamErrs...)...)
-	if deferredReplayErr != nil {
-		allErr = errors.Join(applyErr, deferredReplayErr)
-	}
-	cs.finishInitialConfig(grpcInfo, deployment, conn, applyErr, allErr, deferredReplayErr)
+	cs.finishInitialConfig(grpcInfo, deployment, conn, applyErr, errors.Join(upstreamErrs...), deferredReplayErr)
 	return nil
 }
 
@@ -747,17 +755,17 @@ func (cs *commandService) finishInitialConfig(
 	grpcInfo *grpcContext.GrpcInfo,
 	deployment *Deployment,
 	conn *agentgrpc.Connection,
-	applyErr, allErr, deferredReplayErr error,
+	applyErr, upstreamErr, deferredReplayErr error,
 ) {
 	if deferredReplayErr != nil {
 		cs.logger.Error(
 			deferredReplayErr, "Initial upstream replay budget exhausted; scheduling retry", "uuid", grpcInfo.UUID,
 		)
 	} else {
-		cs.logInitialConfigResult(grpcInfo, conn, allErr)
+		cs.logInitialConfigResult(grpcInfo, conn, errors.Join(applyErr, upstreamErr))
 	}
 
-	deployment.finishInitialConfig(grpcInfo.ConnectionKey(), applyErr, allErr, deferredReplayErr,
+	deployment.finishInitialConfig(grpcInfo.ConnectionKey(), applyErr, upstreamErr, deferredReplayErr,
 		func(configErr error) {
 			cs.enqueueConfigStatus(deployment, conn, configErr)
 		},

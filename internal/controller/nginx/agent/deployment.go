@@ -98,10 +98,8 @@ type Deployment struct {
 	// Captured with fileOverviews so a successful apply records the exact
 	// sent file snapshot even when latestFileNames changes independently.
 	pendingConfigFileHash string
-	// error that is set if a ConfigApply call failed for a Pod. This is needed
-	// because if subsequent upstream API calls are made within the same update event,
-	// and are successful, the previous error would be lost in the podStatuses map.
-	// It's used to preserve the error for when we write status after fully updating nginx.
+	// Latest configuration apply result used to publish status and reconcile
+	// configuration retries after updating nginx.
 	latestConfigError error
 	// timedOutPods keeps errors across disconnects. A successful reconnect clears
 	// its own connection key. A replacement with a different key clears old
@@ -114,15 +112,18 @@ type Deployment struct {
 	broadcaster    broadcast.Broadcaster
 	// error that is set when at least one upstream API call failed for a Pod.
 	// This is needed because subsequent API calls within the same update event could succeed,
-	// and therefore the previous error would be lost in the podStatuses map. It's used to preserve
+	// and therefore the previous error would be lost in the podUpstreamErrors map. It's used to preserve
 	// the error for when we write status after fully updating nginx.
 	latestUpstreamError error
 	// zoneSizeOverrides is a map of upstream names to their current effective zone size state.
 	zoneSizeOverrides map[string]*zoneSizeState
-	// podStatuses is a map of all Pods for this Deployment and the most recent error
-	// (or nil if successful) that occurred on a config call to the nginx agent.
-	podStatuses  map[string]error
-	imageVersion string
+	// podStatuses tracks each pod's most recent configuration apply or content
+	// update result, independently of any acknowledged Plus API response.
+	podStatuses map[string]error
+	// podUpstreamErrors tracks Plus API response errors for the current request.
+	// Protected by errLock, like podStatuses.
+	podUpstreamErrors map[string]error
+	imageVersion      string
 	// gatewayName is the name of the Gateway associated with this Deployment.
 	gatewayName      string
 	nginxPlusActions []*pb.NGINXPlusAction
@@ -231,7 +232,38 @@ func (d *Deployment) GetLatestUpstreamError() error {
 	d.errLock.RLock()
 	defer d.errLock.RUnlock()
 
-	return d.latestUpstreamError
+	return d.getLatestUpstreamError()
+}
+
+// getLatestUpstreamError combines the last desired update result and current
+// pod-specific replay/API failures. Caller holds errLock.
+func (d *Deployment) getLatestUpstreamError() error {
+	errs := make([]error, 0, len(d.podUpstreamErrors)+1)
+	if d.latestUpstreamError != nil {
+		errs = append(errs, d.latestUpstreamError)
+	}
+	for _, err := range d.podUpstreamErrors {
+		if err != nil && !errors.Is(d.latestUpstreamError, err) {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	return errors.Join(errs...)
+}
+
+// beginUpstreamUpdate starts a new desired update, superseding previous
+// pod-specific replay results. Failed prior updates force a resend even
+// when the desired actions equal the cached actions.
+func (d *Deployment) beginUpstreamUpdate() bool {
+	d.errLock.Lock()
+	defer d.errLock.Unlock()
+
+	retry := d.getLatestUpstreamError() != nil
+	d.latestUpstreamError = nil
+	clear(d.podUpstreamErrors)
+	return retry
 }
 
 // RecordConfigApplyResult returns the current configuration error, and records configVersion as
@@ -286,6 +318,7 @@ func (d *Deployment) recordPodPushTimeout(pod string, err error) {
 
 // recordConfigPushTimeout records the failed push and publishes its aggregate
 // status while holding errLock, preventing a reconnect from reordering the updates.
+// The publish callback must not call back into Deployment.
 func (d *Deployment) recordConfigPushTimeout(pod string, err error, publish func(error)) {
 	d.errLock.Lock()
 	defer d.errLock.Unlock()
@@ -293,7 +326,28 @@ func (d *Deployment) recordConfigPushTimeout(pod string, err error, publish func
 	d.podStatuses[pod] = err
 	d.recordPodPushTimeout(pod, err)
 	d.latestConfigError = d.getConfigurationStatus()
-	publish(d.latestConfigError)
+	publish(errors.Join(d.latestConfigError, d.getLatestUpstreamError()))
+}
+
+// recordUpstreamResponse records a Plus API response without changing config
+// apply status or clearing a retained acknowledgment timeout.
+func (d *Deployment) recordUpstreamResponse(pod string, err error) {
+	d.errLock.Lock()
+	defer d.errLock.Unlock()
+
+	d.recordUpstreamError(pod, err)
+}
+
+// recordUpstreamError assumes errLock is held.
+func (d *Deployment) recordUpstreamError(pod string, err error) {
+	if err == nil {
+		delete(d.podUpstreamErrors, pod)
+		return
+	}
+	if d.podUpstreamErrors == nil {
+		d.podUpstreamErrors = make(map[string]error)
+	}
+	d.podUpstreamErrors[pod] = err
 }
 
 func (d *Deployment) recordSubscriptionResponse(pod string, err error, clearTimeout bool) {
@@ -306,34 +360,37 @@ func (d *Deployment) recordSubscriptionResponse(pod string, err error, clearTime
 	}
 }
 
+// recordPodErrorStatus publishes while holding errLock. The publish callback must
+// not call back into Deployment.
 func (d *Deployment) recordPodErrorStatus(pod string, err error, publish func(error)) {
 	d.errLock.Lock()
 	defer d.errLock.Unlock()
 
 	d.podStatuses[pod] = err
-	publish(d.getConfigurationStatus())
+	publish(errors.Join(d.getConfigurationStatus(), d.getLatestUpstreamError()))
 }
 
 // finishInitialConfig applies and publishes the pod result atomically with retry
 // reconciliation so a healthy reconnect cannot cancel another pod's timeout.
+// The callbacks must not call back into Deployment.
 func (d *Deployment) finishInitialConfig(
 	pod string,
-	applyErr, allErr, deferredReplayErr error,
+	applyErr, upstreamErr, deferredReplayErr error,
 	publish, reconcile func(error),
 ) {
 	d.errLock.Lock()
 	defer d.errLock.Unlock()
 
 	// Initial config replays cached actions, not a failed desired upstream update.
-	if allErr == nil && d.latestUpstreamError == nil {
+	if applyErr == nil && upstreamErr == nil && deferredReplayErr == nil && d.latestUpstreamError == nil {
 		delete(d.timedOutPods, pod)
 	}
-	d.podStatuses[pod] = allErr
+	d.podStatuses[pod] = applyErr
+	d.recordUpstreamError(pod, upstreamErr)
 	if deferredReplayErr != nil {
 		// The configuration request completed, but cached upstream replay
 		// did not. Keep that failure in the existing upstream retry state,
 		// not the per-pod config status or missing-ack timeout map.
-		d.podStatuses[pod] = applyErr
 		d.latestUpstreamError = errors.Join(d.latestUpstreamError, deferredReplayErr)
 	}
 	d.latestConfigError = d.getConfigurationStatus()
@@ -344,7 +401,8 @@ func (d *Deployment) finishInitialConfig(
 
 	// A successful reconnect cannot publish a healthy Gateway while another
 	// pod's desired upstream update or deferred replay remains incomplete.
-	combinedErr := errors.Join(d.latestConfigError, d.latestUpstreamError)
+	upstreamStatus := d.getLatestUpstreamError()
+	combinedErr := errors.Join(d.latestConfigError, upstreamStatus)
 	publish(combinedErr)
 	if deferredReplayErr != nil {
 		reconcile(combinedErr)
@@ -381,7 +439,7 @@ func (d *Deployment) SendConfig(msg broadcast.NginxAgentMessage) bool {
 	}
 	// A clean acknowledged broadcast proves earlier timeouts no longer block
 	// configuration delivery. Keep them in a single map until that happens.
-	if applied && d.getCurrentPushStatus(beforeTimeoutSeq) == nil {
+	if applied && d.getCurrentPushStatus(d.podStatuses, beforeTimeoutSeq) == nil {
 		clear(d.timedOutPods)
 	}
 
@@ -402,6 +460,7 @@ func (d *Deployment) RemovePodStatus(podName string) {
 	defer d.errLock.Unlock()
 
 	delete(d.podStatuses, podName)
+	delete(d.podUpstreamErrors, podName)
 }
 
 // GetConfigurationStatus returns the current config status for this Deployment. It combines
@@ -442,20 +501,20 @@ func (d *Deployment) getTimeoutSeq() uint64 {
 	return d.timeoutSeq
 }
 
-// getAPIRequestStatus returns errors from active pod statuses plus any timeout recorded
+// getAPIRequestStatus returns errors from Plus API responses plus any timeout recorded
 // since beforeTimeoutSeq, ignoring retained config push timeouts from earlier broadcasts.
 func (d *Deployment) getAPIRequestStatus(beforeTimeoutSeq uint64) error {
 	d.errLock.RLock()
 	defer d.errLock.RUnlock()
 
-	return d.getCurrentPushStatus(beforeTimeoutSeq)
+	return d.getCurrentPushStatus(d.podUpstreamErrors, beforeTimeoutSeq)
 }
 
 // getCurrentPushStatus describes the current broadcast, excluding earlier retained
 // timeouts. Caller holds errLock.
-func (d *Deployment) getCurrentPushStatus(beforeTimeoutSeq uint64) error {
-	errs := make([]error, 0, len(d.podStatuses)+1)
-	for _, err := range d.podStatuses {
+func (d *Deployment) getCurrentPushStatus(podErrors map[string]error, beforeTimeoutSeq uint64) error {
+	errs := make([]error, 0, len(podErrors)+1)
+	for _, err := range podErrors {
 		if err != nil {
 			errs = append(errs, err)
 		}

@@ -340,7 +340,10 @@ func TestUpdateUpstreamServers(t *testing.T) {
 
 			testErr := errors.New("test error")
 			if test.expErr {
-				deployment.SetPodErrorStatus("pod1", testErr)
+				fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool {
+					deployment.recordUpstreamResponse("pod1", testErr)
+					return true
+				}
 			}
 
 			var conf dataplane.Configuration
@@ -454,7 +457,7 @@ func TestUpdateUpstreamServers(t *testing.T) {
 
 				g.Expect(deployment.GetLatestUpstreamError()).To(Equal(expErr))
 				// ensure that the error is cleared after the next config is applied
-				deployment.SetPodErrorStatus("pod1", nil)
+				fakeBroadcaster.SendFunc = func(broadcast.NginxAgentMessage) bool { return true }
 				updater.UpdateUpstreamServers(deployment, conf)
 				g.Expect(deployment.GetLatestUpstreamError()).ToNot(HaveOccurred())
 				// The retry must actually resend the actions (not be short-circuited by a
@@ -826,11 +829,11 @@ func TestUpdateUpstreamServers_RetainedConfigTimeoutDoesNotBlockAPIRetries(t *te
 		podStatuses: make(map[string]error),
 	}
 	deployment.RecordPodPushTimeout("pod1", retainedTimeout)
-	deployment.SetPodErrorStatus("pod2", nil)
+	deployment.recordUpstreamResponse("pod2", nil)
 	deployment.broadcaster = &broadcastfakes.BroadcasterMock{
 		SendFunc: func(broadcast.NginxAgentMessage) bool {
 			sendCount++
-			deployment.SetPodErrorStatus("pod2", nil)
+			deployment.recordUpstreamResponse("pod2", nil)
 			return true
 		},
 	}
@@ -908,7 +911,7 @@ func TestUpdateUpstreamServers_APIBusinessErrorWithRetainedConfigTimeout(t *test
 	deployment.RecordPodPushTimeout("pod1", retainedConfigTimeout)
 	deployment.broadcaster = &broadcastfakes.BroadcasterMock{
 		SendFunc: func(broadcast.NginxAgentMessage) bool {
-			deployment.SetPodErrorStatus("pod2", apiBizErr)
+			deployment.recordUpstreamResponse("pod2", apiBizErr)
 			return true
 		},
 	}
@@ -932,4 +935,36 @@ func TestUpdateUpstreamServers_APIBusinessErrorWithRetainedConfigTimeout(t *test
 	g.Expect(upstreamErr.Error()).ToNot(ContainSubstring(retainedConfigTimeout.Error()))
 	// Retained config timeout must remain intact in configuration status.
 	g.Expect(deployment.GetConfigurationStatus()).To(MatchError(ContainSubstring(retainedConfigTimeout.Error())))
+}
+
+func TestUpdateUpstreamServers_DesiredUpdateSupersedesInitialReplayError(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+	d := newDeployment(nil, "gateway")
+	desired := dataplane.Configuration{Upstreams: []dataplane.Upstream{{Name: "cached"}}}
+	d.SetNGINXPlusActions([]*pb.NGINXPlusAction{{
+		Action: &pb.NGINXPlusAction_UpdateHttpUpstreamServers{
+			UpdateHttpUpstreamServers: buildHTTPUpstreamServers(desired.Upstreams[0]),
+		},
+	}})
+	replayErr := errors.New("initial replay rejected")
+	d.recordUpstreamResponse("pod", replayErr)
+	broadcaster := &broadcastfakes.BroadcasterMock{
+		SendFunc: func(broadcast.NginxAgentMessage) bool {
+			d.recordUpstreamResponse("pod", nil)
+			return true
+		},
+	}
+	d.broadcaster = broadcaster
+	updater := &NginxUpdaterImpl{plus: true, retryTimeout: time.Second, logger: logr.Discard()}
+	updater.UpdateUpstreamServers(d, desired)
+	g.Expect(broadcaster.SendCalls()).To(HaveLen(1))
+	g.Expect(d.GetLatestUpstreamError()).To(Succeed())
+
+	// Empty desired upstreams supersede the obsolete cached replay error too.
+	d.recordUpstreamResponse("pod", replayErr)
+	updater.UpdateUpstreamServers(d, dataplane.Configuration{})
+	g.Expect(broadcaster.SendCalls()).To(HaveLen(1))
+	g.Expect(d.GetLatestUpstreamError()).To(Succeed())
+	g.Expect(d.GetNGINXPlusActions()).To(BeEmpty())
 }

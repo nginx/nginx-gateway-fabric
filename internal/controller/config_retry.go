@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"errors"
 	"math"
 	"sync"
 	"time"
@@ -60,27 +59,7 @@ func newConfigRetryScheduler(ctx context.Context, eventCh chan<- any) *configRet
 func (s *configRetryScheduler) Reconcile(deployment types.NamespacedName, configErr error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reconcile(deployment, configErr)
-}
 
-// ReconcileAfterPush continues recovery while either configuration or upstream
-// errors remain, but does not start periodic retries for ordinary upstream-only
-// business errors. The command service starts recovery explicitly on timeouts
-// or incomplete initial replay.
-func (s *configRetryScheduler) ReconcileAfterPush(deployment types.NamespacedName, configErr, upstreamErr error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if configErr == nil && upstreamErr != nil {
-		if _, recovering := s.retries[deployment]; !recovering {
-			return
-		}
-	}
-	s.reconcile(deployment, errors.Join(configErr, upstreamErr))
-}
-
-// reconcile assumes mu is held.
-func (s *configRetryScheduler) reconcile(deployment types.NamespacedName, configErr error) {
 	state, exists := s.retries[deployment]
 
 	if configErr == nil {
