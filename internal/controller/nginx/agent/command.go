@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -33,7 +34,11 @@ import (
 const (
 	connectionWaitTimeout = 30 * time.Second
 	nginxContainerName    = "nginx"
-	upstreamWorkerCount   = 10
+	// upstreamWorkerCount is the number of goroutines that send NGINX Plus API
+	// actions concurrently during the initial upstream sync in setInitialConfig.
+	// 10 balances latency reduction against gRPC stream contention on the single
+	// agent connection.
+	upstreamWorkerCount = 10
 )
 
 //go:generate go tool moq -skip-ensure -pkg agentfakes -out agentfakes/fake_config_retry_scheduler.go . ConfigRetryScheduler
@@ -494,6 +499,8 @@ func (cs *commandService) setInitialConfig(
 		"uuid", grpcInfo.UUID,
 	)
 	if connErr != nil {
+		cs.logger.Error(connErr, "Error setting initial configuration", "uuid", grpcInfo.UUID)
+		cs.logAndSendErrorStatus(grpcInfo, deployment, conn, connErr)
 		return connErr
 	}
 	errs = append(errs, upstreamErrs...)
@@ -609,11 +616,13 @@ func (cs *commandService) applyUpstreamActionsParallel(
 	workers := min(upstreamWorkerCount, len(actions))
 
 	var (
-		mu       sync.Mutex
-		errList  []error
-		fatal    error
-		workerWg sync.WaitGroup
+		mu        sync.Mutex
+		errList   []error
+		fatal     error
+		workerWg  sync.WaitGroup
+		completed atomic.Int64
 	)
+	total := len(actions)
 
 	workerWg.Add(workers)
 	for range workers {
@@ -627,8 +636,15 @@ func (cs *commandService) applyUpstreamActionsParallel(
 						fatal = ce
 					}
 					mu.Unlock()
-					return // stream is broken; no point continuing
+					cancelPool()
+					return
 				}
+				n := completed.Add(1)
+				cs.logger.V(1).Info("Applied upstream action",
+					"completed", n,
+					"total", total,
+					"podName", conn.PodName,
+				)
 				if ae != nil {
 					mu.Lock()
 					errList = append(errList, ae)
@@ -681,6 +697,13 @@ func (cs *commandService) applyOneUpstreamAction(
 			if err := msgr.Send(ctx, plusReq); err != nil {
 				router.unregister(corrID)
 				connErrSeen = true
+				// When the stream breaks, cancelAll stores the specific error and
+				// cancels the pool context. Workers blocked in Send see ctx.Err()
+				// which is a generic "context canceled". Prefer the router's stream
+				// error so the caller sees the real cause (e.g. EOF → Aborted).
+				if se := router.streamErr(); se != nil {
+					return false, se
+				}
 				return false, grpcStatus.Error(codes.Internal, err.Error())
 			}
 
@@ -705,6 +728,10 @@ func (cs *commandService) applyOneUpstreamAction(
 					return false, result.connErr
 				}
 				if result.applyErr != nil {
+					cs.logger.V(1).Info("Upstream action apply error, retrying",
+						"error", result.applyErr,
+						"podName", conn.PodName,
+					)
 					overallApplyErr = errors.Join(overallApplyErr, result.applyErr)
 					// applyErr is accumulated in overallApplyErr; returning nil signals PollUntilContextCancel to retry
 					return false, nil //nolint:nilerr

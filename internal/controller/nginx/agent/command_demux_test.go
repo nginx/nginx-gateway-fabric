@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
@@ -72,7 +73,7 @@ func newTestCS(t *testing.T) *commandService {
 		nil,
 	)
 	cs.upstreamRetryInterval = 0
-	cs.upstreamRetryTimeout = 5 * 1e9 // 5 seconds
+	cs.upstreamRetryTimeout = 5 * time.Second
 	return cs
 }
 
@@ -350,8 +351,8 @@ func TestApplyUpstreamActionsParallel_WorkersRespectWorkerCountCap(t *testing.T)
 	t.Parallel()
 	g := NewWithT(t)
 
-	// 3 actions with a worker cap of 10 — should use 3 workers, not 10.
-	const n = 3
+	// Use more actions than upstreamWorkerCount to verify the cap.
+	const n = upstreamWorkerCount + 5
 	actions := makeHTTPUpstreamActions(n)
 
 	sentReqs := make(chan *pb.ManagementPlaneRequest, n)
@@ -360,9 +361,20 @@ func TestApplyUpstreamActionsParallel_WorkersRespectWorkerCountCap(t *testing.T)
 
 	msgr := newEchoMessenger(sentReqs, msgCh, errCh)
 
+	var maxInFlight atomic.Int32
+	var inFlight atomic.Int32
+
 	go func() {
 		for range n {
 			req := <-sentReqs
+			cur := inFlight.Add(1)
+			for {
+				old := maxInFlight.Load()
+				if cur <= old || maxInFlight.CompareAndSwap(old, cur) {
+					break
+				}
+			}
+			inFlight.Add(-1)
 			msgCh <- makeOKAck(req.GetMessageMeta().GetCorrelationId())
 		}
 	}()
@@ -374,6 +386,7 @@ func TestApplyUpstreamActionsParallel_WorkersRespectWorkerCountCap(t *testing.T)
 	g.Expect(connErr).ToNot(HaveOccurred())
 	g.Expect(applyErrs).To(BeEmpty())
 	g.Expect(msgr.SendCalls()).To(HaveLen(n))
+	g.Expect(int(maxInFlight.Load())).To(BeNumerically("<=", upstreamWorkerCount))
 }
 
 func TestApplyUpstreamActionsParallel_StreamErrorAfterRetryIsFatal(t *testing.T) {

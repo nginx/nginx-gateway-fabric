@@ -28,6 +28,18 @@ func changedUpstreamActions(prev, desired []*pb.NGINXPlusAction) []*pb.NGINXPlus
 	return changed
 }
 
+// upstreamNameFromAction returns the upstream name embedded in an NGINXPlusAction.
+func upstreamNameFromAction(action *pb.NGINXPlusAction) string {
+	switch a := action.Action.(type) {
+	case *pb.NGINXPlusAction_UpdateHttpUpstreamServers:
+		return a.UpdateHttpUpstreamServers.GetHttpUpstreamName()
+	case *pb.NGINXPlusAction_UpdateStreamServers:
+		return a.UpdateStreamServers.GetUpstreamStreamName()
+	default:
+		return ""
+	}
+}
+
 // indexActionsByName splits a list of NGINXPlusActions into two maps, keyed by upstream name:
 // one for HTTP upstream actions and one for stream upstream actions.
 func indexActionsByName(

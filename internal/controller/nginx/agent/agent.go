@@ -192,7 +192,18 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 		return
 	}
 
-	for _, action := range changedActions {
+	changedNames := make(map[string]bool, len(changedActions))
+	for _, a := range changedActions {
+		changedNames[upstreamNameFromAction(a)] = true
+	}
+
+	cache := make([]*pb.NGINXPlusAction, 0, len(actions))
+	for _, action := range actions {
+		if !changedNames[upstreamNameFromAction(action)] {
+			cache = append(cache, action)
+			continue
+		}
+
 		msg := broadcast.NginxAgentMessage{
 			Type:            broadcast.APIRequest,
 			NGINXPlusAction: action,
@@ -203,21 +214,21 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 			errs = append(errs, fmt.Errorf(
 				"couldn't update upstream via the API: %w", err,
 			))
+		} else {
+			cache = append(cache, action)
 		}
 		applied = applied || requestApplied
 	}
 
+	deployment.SetNGINXPlusActions(cache)
+
 	if len(errs) != 0 {
 		deployment.SetLatestUpstreamError(errors.Join(errs...))
-		return
 	}
 
 	if applied {
 		n.logger.Info("Updated upstream servers using NGINX Plus API")
 	}
-
-	// Store the most recent actions on the deployment so any new subscribers can apply them when first connecting.
-	deployment.SetNGINXPlusActions(actions)
 }
 
 func buildHTTPUpstreamServers(upstream dataplane.Upstream) *pb.UpdateHTTPUpstreamServers {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 
 	pb "github.com/nginx/agent/v3/api/grpc/mpi/v1"
@@ -57,6 +58,16 @@ func (r *responseRouter) register(corrID string) <-chan ackResult {
 	return ch
 }
 
+// streamErr returns the fatal error if the router has been closed by cancelAll,
+// or nil if it is still open. Workers use this to surface the specific stream
+// error when their Send fails due to a context cancellation.
+func (r *responseRouter) streamErr() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.closeErr
+}
+
 // unregister removes corrID from the map without delivering a result.
 // Used when a send fails before the ack can arrive so deliver does not
 // write to an abandoned channel.
@@ -66,9 +77,10 @@ func (r *responseRouter) unregister(corrID string) {
 	r.mu.Unlock()
 }
 
-// deliver routes result to the goroutine waiting on corrID.
-// Unknown corrIDs are silently dropped (stale ack from a previous retry attempt).
-func (r *responseRouter) deliver(corrID string, result ackResult) {
+// deliver routes result to the goroutine waiting on corrID and reports whether a
+// matching registration was found. Unknown corrIDs return false (stale ack from
+// a previous retry attempt).
+func (r *responseRouter) deliver(corrID string, result ackResult) bool {
 	r.mu.Lock()
 	ch, ok := r.pending[corrID]
 	if ok {
@@ -79,6 +91,7 @@ func (r *responseRouter) deliver(corrID string, result ackResult) {
 	if ok {
 		ch <- result // never blocks: channel is buffered with capacity 1
 	}
+	return ok
 }
 
 // cancelAll marks the router closed, cancels the pool context, and delivers
@@ -137,7 +150,10 @@ func runDemux(ctx context.Context, msgr messenger.Messenger, router *responseRou
 			if res.GetStatus() != pb.CommandResponse_COMMAND_STATUS_OK {
 				result.applyErr = fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
 			}
-			router.deliver(corrID, result)
+			if !router.deliver(corrID, result) {
+				slog.DebugContext(ctx, "Dropped response with unregistered correlation ID",
+					"correlationId", corrID)
+			}
 		}
 	}
 }
