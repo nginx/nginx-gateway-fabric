@@ -3988,6 +3988,14 @@ spec:
                               NodeSelector is a selector which must be true for the pod to fit on a node.
                               Selector which must match a node's labels for the pod to be scheduled on that node.
                             type: object
+                          priorityClassName:
+                            description: |-
+                              PriorityClassName is the name of the PriorityClass of the pod.
+                              The PriorityClass must exist, or the pod is rejected when it is created.
+                              If not set, the pod gets the cluster's default priority, or zero if there is no default.
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
                           terminationGracePeriodSeconds:
                             description: |-
                               TerminationGracePeriodSeconds is the optional duration in seconds the pod needs to terminate gracefully.
@@ -8817,6 +8825,14 @@ spec:
                               NodeSelector is a selector which must be true for the pod to fit on a node.
                               Selector which must match a node's labels for the pod to be scheduled on that node.
                             type: object
+                          priorityClassName:
+                            description: |-
+                              PriorityClassName is the name of the PriorityClass of the pod.
+                              The PriorityClass must exist, or the pod is rejected when it is created.
+                              If not set, the pod gets the cluster's default priority, or zero if there is no default.
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
                           terminationGracePeriodSeconds:
                             description: |-
                               TerminationGracePeriodSeconds is the optional duration in seconds the pod needs to terminate gracefully.

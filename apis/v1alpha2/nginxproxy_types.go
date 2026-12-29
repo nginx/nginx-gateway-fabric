@@ -1067,6 +1067,15 @@ type PodSpec struct {
 	// +optional
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
 
+	// PriorityClassName is the name of the PriorityClass of the pod.
+	// The PriorityClass must exist, or the pod is rejected when it is created.
+	// If not set, the pod gets the cluster's default priority, or zero if there is no default.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	PriorityClassName *string `json:"priorityClassName,omitempty"`
+
 	// Affinity is the pod's scheduling constraints.
 	//
 	// +optional

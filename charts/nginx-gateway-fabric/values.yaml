@@ -844,6 +844,9 @@ nginx:
     # -- The termination grace period of the NGINX data plane pod.
     # terminationGracePeriodSeconds: 30
 
+    # -- The name of the PriorityClass of the NGINX data plane pod.
+    # priorityClassName: ""
+
     # -- Tolerations for the NGINX data plane pod.
     # tolerations: []
 

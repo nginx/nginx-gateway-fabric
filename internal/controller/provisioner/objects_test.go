@@ -281,6 +281,7 @@ func TestBuildNginxResourceObjects(t *testing.T) {
 
 	template := dep.Spec.Template
 	g.Expect(template.GetAnnotations()).To(HaveKey("prometheus.io/scrape"))
+	g.Expect(template.Spec.PriorityClassName).To(BeEmpty())
 	g.Expect(template.Spec.Containers).To(HaveLen(1))
 	container := template.Spec.Containers[0]
 	g.Expect(template.GetAnnotations()).To(HaveKeyWithValue(nginxTypes.NginxImageAnnotation, container.Image))
@@ -562,6 +563,7 @@ func TestBuildNginxResourceObjects_NginxProxyConfig(t *testing.T) {
 				},
 				Pod: ngfAPIv1alpha2.PodSpec{
 					TerminationGracePeriodSeconds: helpers.GetPointer[int64](25),
+					PriorityClassName:             helpers.GetPointer("gateway-critical"),
 				},
 				Container: ngfAPIv1alpha2.ContainerSpec{
 					Image: &ngfAPIv1alpha2.Image{
@@ -665,6 +667,7 @@ func TestBuildNginxResourceObjects_NginxProxyConfig(t *testing.T) {
 
 	template := dep.Spec.Template
 	g.Expect(*template.Spec.TerminationGracePeriodSeconds).To(Equal(int64(25)))
+	g.Expect(template.Spec.PriorityClassName).To(Equal("gateway-critical"))
 
 	container := template.Spec.Containers[0]
 
@@ -1644,6 +1647,7 @@ func TestBuildNginxResourceObjects_DaemonSet(t *testing.T) {
 			DaemonSet: &ngfAPIv1alpha2.DaemonSetSpec{
 				Pod: ngfAPIv1alpha2.PodSpec{
 					TerminationGracePeriodSeconds: helpers.GetPointer[int64](25),
+					PriorityClassName:             helpers.GetPointer("gateway-critical"),
 				},
 				Container: ngfAPIv1alpha2.ContainerSpec{
 					Image: &ngfAPIv1alpha2.Image{
@@ -1695,6 +1699,7 @@ func TestBuildNginxResourceObjects_DaemonSet(t *testing.T) {
 	template := ds.Spec.Template
 	g.Expect(template.GetAnnotations()).To(HaveKey("prometheus.io/scrape"))
 	g.Expect(*template.Spec.TerminationGracePeriodSeconds).To(Equal(int64(25)))
+	g.Expect(template.Spec.PriorityClassName).To(Equal("gateway-critical"))
 
 	container := template.Spec.Containers[0]
 	g.Expect(container.Image).To(Equal("nginx-repo:1.1.1"))
