@@ -1765,7 +1765,7 @@ var _ = Describe("getGatewayAddressesForStatus", func() {
 		Expect(*addrs[0].Type).To(Equal(gatewayv1.IPAddressType))
 	})
 
-	It("returns no addresses when a LoadBalancer Service has no spec IPAddress or assigned IP", func() {
+	It("returns no addresses when the Gateway has an empty IPAddress and the LoadBalancer has no IP yet", func() {
 		specAddresses := []gatewayv1.GatewaySpecAddress{
 			{
 				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
