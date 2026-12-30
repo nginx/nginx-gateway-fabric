@@ -1286,11 +1286,12 @@ func getGatewayAddresses(
 }
 
 // gatewayExpectsLoadBalancerIngress returns true when the Gateway declares at least one
-// IP-type spec address, meaning the provisioner will patch the Service's LoadBalancer
-// Ingress status with those IPs.
+// IP-type spec address with a non-empty value, meaning the provisioner will patch the
+// Service's LoadBalancer Ingress status with those IPs.
+// Empty values are treated as automatic address assignment requests.
 func gatewayExpectsLoadBalancerIngress(gateway *graph.Gateway) bool {
 	for _, addr := range gateway.Source.Spec.Addresses {
-		if addr.Type != nil && *addr.Type == gatewayv1.IPAddressType {
+		if addr.Type != nil && *addr.Type == gatewayv1.IPAddressType && addr.Value != "" {
 			return true
 		}
 	}
@@ -1347,12 +1348,16 @@ func getRoutableAddresses(svc *v1.Service, specAddresses []gatewayv1.GatewaySpec
 	hostSeen := make(map[string]struct{})
 
 	var addresses, hostnames []string
+	var hasEmptyIPRequest bool
 
 	for _, addr := range specAddresses {
 		if addr.Type != nil && *addr.Type == gatewayv1.IPAddressType {
-			if _, ok := addrSeen[addr.Value]; !ok {
-				addrSeen[addr.Value] = struct{}{}
-				addresses = append(addresses, addr.Value)
+			if addr.Value == "" {
+				// Track that an empty IP was requested so the service IP fallback
+				// runs even when explicit addresses are present.
+				hasEmptyIPRequest = true
+			} else {
+				addresses = appendUnique(addresses, addrSeen, addr.Value)
 			}
 		}
 	}
@@ -1360,29 +1365,28 @@ func getRoutableAddresses(svc *v1.Service, specAddresses []gatewayv1.GatewaySpec
 	switch svc.Spec.Type {
 	case v1.ServiceTypeLoadBalancer:
 		for _, ingress := range svc.Status.LoadBalancer.Ingress {
-			if ingress.IP != "" {
-				if _, ok := addrSeen[ingress.IP]; !ok {
-					addrSeen[ingress.IP] = struct{}{}
-					addresses = append(addresses, ingress.IP)
-				}
-			}
-			if ingress.Hostname != "" {
-				if _, ok := hostSeen[ingress.Hostname]; !ok {
-					hostSeen[ingress.Hostname] = struct{}{}
-					hostnames = append(hostnames, ingress.Hostname)
-				}
-			}
+			addresses = appendUnique(addresses, addrSeen, ingress.IP)
+			hostnames = appendUnique(hostnames, hostSeen, ingress.Hostname)
 		}
 	default:
-		if len(addresses) == 0 && svc.Spec.ClusterIP != "" {
-			if _, ok := addrSeen[svc.Spec.ClusterIP]; !ok {
-				addrSeen[svc.Spec.ClusterIP] = struct{}{}
-				addresses = append(addresses, svc.Spec.ClusterIP)
-			}
+		if len(addresses) == 0 || hasEmptyIPRequest {
+			addresses = appendUnique(addresses, addrSeen, svc.Spec.ClusterIP)
 		}
 	}
 
 	return addresses, hostnames
+}
+
+// appendUnique appends val to the slice if it is non-empty and not already in seen.
+func appendUnique(slice []string, seen map[string]struct{}, val string) []string {
+	if val == "" {
+		return slice
+	}
+	if _, ok := seen[val]; ok {
+		return slice
+	}
+	seen[val] = struct{}{}
+	return append(slice, val)
 }
 
 // getDeploymentContext gets the deployment context metadata for N+ reporting.
