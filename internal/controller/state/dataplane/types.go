@@ -92,6 +92,9 @@ type Configuration struct {
 	// InferenceEnabled indicates whether the inference_epp Rust module must be loaded because at least
 	// one location has an inference endpoint picker configuration.
 	InferenceEnabled bool
+	// MCPEnabled indicates whether the mcp-aggregator Rust module must be loaded because at least one MCPRoute
+	// rule has more than one member.
+	MCPEnabled bool
 	// ZoneSizeMaxSize is the maximum zone size, in bytes, that an automatically-sized
 	// ("auto") upstream zone can grow to.
 	ZoneSizeMaxSize int64
@@ -678,14 +681,26 @@ type MatchRule struct {
 	Inference bool
 }
 
-// MCPSettings holds the MCPRoute settings of a MatchRule. The path of the member's MCP endpoint is
+// MCPSettings holds the MCPRoute settings of a MatchRule. With a single member, the path of its MCP endpoint is
 // configured through the RequestURLRewrite filter of the MatchRule.
 type MCPSettings struct {
+	// Generation identifies the rule's members; merged list cursors of another generation are rejected.
+	Generation string
+	// Members holds one entry per Backend of the MatchRule's BackendGroup, in the same order.
+	Members []MCPMember
+}
+
+// MCPMember holds the settings of one member of an MCPRoute rule.
+type MCPMember struct {
+	// CredentialSecret is the Secret that holds the credential. It is only set if CredentialFileID is.
+	CredentialSecret types.NamespacedName
 	// CredentialFileID identifies the file (in AuthSecrets) that holds the value of the Authorization header of
 	// requests to the member, as a map entry. It is empty if the member has no usable credential.
 	CredentialFileID AuthFileID
-	// CredentialSecret is the Secret that holds the credential. It is only set if CredentialFileID is.
-	CredentialSecret types.NamespacedName
+	// Prefix is the member's prefix.
+	Prefix string
+	// Path is the path of the member's MCP endpoint.
+	Path string
 }
 
 // GuardrailsConfig contains the ai-guardrails / ExtProcess configuration that must be emitted into the

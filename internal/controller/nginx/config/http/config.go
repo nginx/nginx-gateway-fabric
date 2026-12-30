@@ -394,6 +394,8 @@ type AuthAPIKey struct {
 
 // MCPConfig holds the values for proxying MCP traffic to a member of an MCPRoute.
 type MCPConfig struct {
+	// Aggregator, when set, serves the members of the rule through the mcp-aggregator module.
+	Aggregator *MCPAggregator
 	// CredentialKey is the key of the credential Secret in the credential map. The location sets $mcp_member to it
 	// so that only this location reads the credential. When empty, the member has no credential.
 	CredentialKey string
@@ -402,8 +404,30 @@ type MCPConfig struct {
 	CredentialVar string
 	// ReadTimeout renders proxy_read_timeout, which must be long enough for streamed (SSE) responses.
 	ReadTimeout string
+	// ConnectTimeout, when set, renders proxy_connect_timeout and proxy_send_timeout.
+	ConnectTimeout string
 	// ClearAuthorization clears the Authorization header if it's not needed by MCP or JWT auth.
 	ClearAuthorization bool
+}
+
+// MCPAggregator holds the mcp-aggregator module directives of a location.
+type MCPAggregator struct {
+	// Generation identifies the members; merged list cursors of another generation are rejected.
+	Generation string
+	// Members holds the members in order.
+	Members []MCPAggregatorMember
+	// Headers are set on the requests to the members, replacing same-named client headers.
+	Headers []Header
+}
+
+// MCPAggregatorMember holds the internal locations of one member of an MCPRoute rule.
+type MCPAggregatorMember struct {
+	// Prefix is the member's tool name prefix.
+	Prefix string
+	// ListPath is the location that list requests to the member are sent to.
+	ListPath string
+	// CallPath is the location that other requests to the member are redirected to.
+	CallPath string
 }
 
 // GuardrailsConfig holds the values for the ai-guardrails module directives on a location.
@@ -476,6 +500,7 @@ type ServerConfig struct {
 	Upstreams                []Upstream
 	APIKeySafeLogPath        string
 	APIKeySafeLogFormatName  string
+	Version                  string
 	RewriteClientIP          shared.RewriteClientIPSettings
 	IPFamily                 shared.IPFamily
 	Plus                     bool

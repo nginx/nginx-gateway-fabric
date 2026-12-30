@@ -1141,7 +1141,7 @@ func createInitializeCommand() *cobra.Command {
 
 				return initialize(initializeConfig{
 					fileManager:   file.NewStdLibOSFileManager(),
-					fileGenerator: ngxConfig.NewGeneratorImpl(plus, nil, nil),
+					fileGenerator: ngxConfig.NewGeneratorImpl(plus, version, nil, nil),
 					logger:        logger,
 					podUID:        podUID,
 					clusterUID:    clusterUID,

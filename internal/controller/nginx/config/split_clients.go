@@ -7,6 +7,7 @@ import (
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/dataplane"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 )
 
@@ -199,8 +200,10 @@ func percentOf(weight, totalWeight int32) float64 {
 	return math.Floor(p*100) / 100
 }
 
+// backendGroupNeedsSplit returns true if the group has multiple backends. The backends of an MCPRoute rule are its
+// members, which the aggregator addresses individually.
 func backendGroupNeedsSplit(group dataplane.BackendGroup) bool {
-	return len(group.Backends) > 1
+	return len(group.Backends) > 1 && group.RouteType != graph.RouteTypeMCP
 }
 
 // backendGroupName returns the name of the backend group.

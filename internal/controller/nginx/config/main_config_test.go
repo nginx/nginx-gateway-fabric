@@ -161,27 +161,37 @@ func TestExecuteMainConfig_Guardrails(t *testing.T) {
 func TestExecuteMainConfig_Inference(t *testing.T) {
 	t.Parallel()
 
-	inferenceOff := dataplane.Configuration{
-		InferenceEnabled: false,
-	}
-	inferenceOn := dataplane.Configuration{
-		InferenceEnabled: true,
-	}
-	loadModuleDirective := "load_module modules/libinference.so;"
+	inferenceDirective := "load_module modules/libinference.so;"
+	mcpDirective := "load_module modules/libmcp_aggregator.so;"
 
 	tests := []struct {
 		name                   string
+		loadModuleDirective    string
 		conf                   dataplane.Configuration
 		expLoadModuleDirective bool
 	}{
 		{
 			name:                   "inference off",
-			conf:                   inferenceOff,
+			loadModuleDirective:    inferenceDirective,
+			conf:                   dataplane.Configuration{InferenceEnabled: false},
 			expLoadModuleDirective: false,
 		},
 		{
 			name:                   "inference on",
-			conf:                   inferenceOn,
+			loadModuleDirective:    inferenceDirective,
+			conf:                   dataplane.Configuration{InferenceEnabled: true},
+			expLoadModuleDirective: true,
+		},
+		{
+			name:                   "mcp aggregator off",
+			loadModuleDirective:    mcpDirective,
+			conf:                   dataplane.Configuration{MCPEnabled: false},
+			expLoadModuleDirective: false,
+		},
+		{
+			name:                   "mcp aggregator on",
+			loadModuleDirective:    mcpDirective,
+			conf:                   dataplane.Configuration{MCPEnabled: true},
 			expLoadModuleDirective: true,
 		},
 	}
@@ -195,9 +205,9 @@ func TestExecuteMainConfig_Inference(t *testing.T) {
 			g.Expect(res).To(HaveLen(1))
 			g.Expect(res[0].dest).To(Equal(mainIncludesConfigFile))
 			if test.expLoadModuleDirective {
-				g.Expect(res[0].data).To(ContainSubstring(loadModuleDirective))
+				g.Expect(res[0].data).To(ContainSubstring(test.loadModuleDirective))
 			} else {
-				g.Expect(res[0].data).ToNot(ContainSubstring(loadModuleDirective))
+				g.Expect(res[0].data).ToNot(ContainSubstring(test.loadModuleDirective))
 			}
 		})
 	}

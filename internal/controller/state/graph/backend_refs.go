@@ -137,7 +137,7 @@ func addBackendRefsToRules(
 
 			// A member whose credential can't be resolved must not be programmed, so requests to it are rejected
 			// instead of being forwarded without the credential.
-			if rule.MCP.hasInvalidCredential() {
+			if rule.MCP.hasInvalidCredential(refIdx) {
 				ref.Valid = false
 			}
 
@@ -147,20 +147,32 @@ func addBackendRefsToRules(
 			}
 		}
 
-		if len(backendRefs) > 1 {
-			cond := validateBackendTLSPolicyMatchingAllBackends(backendRefs)
-			if cond != nil {
-				route.Conditions = append(route.Conditions, *cond)
-				// mark all backendRefs as invalid
-				for i := range backendRefs {
-					backendRefs[i].Valid = false
-				}
-			}
+		// Each MCPRoute member gets its own location, so members can have different BackendTLSPolicies.
+		if route.RouteType != RouteTypeMCP {
+			invalidateBackendRefsWithMismatchedTLS(route, backendRefs)
 		}
 		route.Spec.Rules[idx].BackendRefs = backendRefs
 		if cond := invalidateRuleIfExternalAuthBackendUnresolved(route, idx); cond != nil {
 			route.Conditions = append(route.Conditions, *cond)
 		}
+	}
+}
+
+// invalidateBackendRefsWithMismatchedTLS marks all backendRefs invalid if they don't share one backend TLS
+// configuration, because they share a location.
+func invalidateBackendRefsWithMismatchedTLS(route *L7Route, backendRefs []BackendRef) {
+	if len(backendRefs) < 2 {
+		return
+	}
+
+	cond := validateBackendTLSPolicyMatchingAllBackends(backendRefs)
+	if cond == nil {
+		return
+	}
+
+	route.Conditions = append(route.Conditions, *cond)
+	for i := range backendRefs {
+		backendRefs[i].Valid = false
 	}
 }
 

@@ -153,6 +153,7 @@ func TestGenerate(t *testing.T) {
 	plus := true
 	generator := config.NewGeneratorImpl(
 		plus,
+		"",
 		&ngfConfig.UsageReportConfig{Endpoint: "test-endpoint"},
 		nil,
 	)
@@ -399,7 +400,7 @@ func TestGenerate_ProxyCacheZoneMatchesLevels(t *testing.T) {
 				},
 			}
 
-			result := config.NewGeneratorImpl(false, nil, nil).Generate(logr.Discard(), conf, config.Overrides{})
+			result := config.NewGeneratorImpl(false, "", nil, nil).Generate(logr.Discard(), conf, config.Overrides{})
 
 			files := make(map[string]string, len(result.ConfigApplyFiles))
 			for _, f := range result.ConfigApplyFiles {

@@ -14764,7 +14764,13 @@ func TestDetectModuleFlags(t *testing.T) {
 		},
 	}
 	withNeither := []VirtualServer{
-		{PathRules: []PathRule{{MatchRules: []MatchRule{{}}}}},
+		{PathRules: []PathRule{{MatchRules: []MatchRule{
+			{},
+			{MCP: &MCPSettings{Members: []MCPMember{{}}}},
+		}}}},
+	}
+	withMCP := []VirtualServer{
+		{PathRules: []PathRule{{MatchRules: []MatchRule{{MCP: &MCPSettings{Members: []MCPMember{{}, {}}}}}}}},
 	}
 
 	g := NewWithT(t)
@@ -14774,8 +14780,10 @@ func TestDetectModuleFlags(t *testing.T) {
 	g.Expect(flags.InferenceEnabled).To(BeFalse())
 
 	flags = detectModuleFlags(withNeither)
-	g.Expect(flags.GuardrailsEnabled).To(BeFalse())
-	g.Expect(flags.InferenceEnabled).To(BeFalse())
+	g.Expect(flags).To(Equal(moduleFlags{}))
+
+	flags = detectModuleFlags(withNeither, withMCP)
+	g.Expect(flags).To(Equal(moduleFlags{MCPEnabled: true}))
 
 	flags = detectModuleFlags(withNeither, withGuardrails)
 	g.Expect(flags.GuardrailsEnabled).To(BeTrue())
@@ -14805,26 +14813,44 @@ func TestBuildConfiguration_MCPRoute(t *testing.T) {
 	const credentialFileID AuthFileID = "mcp_credential_test_mcp-token" //nolint:gosec // file ID, not a credential
 
 	tests := []struct {
-		settings      *graph.MCPRuleSettings
-		expMCP        *MCPSettings
 		name          string
+		expRewrite    string
 		expCredential string
+		members       []graph.MCPMember
+		expMembers    []MCPMember
 	}{
 		{
-			name:     "member without a credential rewrites the path only",
-			settings: &graph.MCPRuleSettings{Path: "/member"},
-			expMCP:   &MCPSettings{},
+			name:       "member without a credential rewrites the path only",
+			members:    []graph.MCPMember{{Prefix: "a", Path: "/member"}},
+			expMembers: []MCPMember{{Prefix: "a", Path: "/member"}},
+			expRewrite: "/member",
 		},
 		{ //nolint:gosec // test token, not a credential
-			name:          "member with a credential writes the credential file",
-			settings:      &graph.MCPRuleSettings{Path: "/", CredentialSecret: &secretNsName, Token: "test-token"},
-			expMCP:        &MCPSettings{CredentialFileID: credentialFileID, CredentialSecret: secretNsName},
+			name:    "member with a credential writes the credential file",
+			members: []graph.MCPMember{{Prefix: "a", Path: "/", CredentialSecret: &secretNsName, Token: "test-token"}},
+			expMembers: []MCPMember{
+				{Prefix: "a", Path: "/", CredentialFileID: credentialFileID, CredentialSecret: secretNsName},
+			},
+			expRewrite:    "/",
 			expCredential: "\"test/mcp-token\" \"Bearer test-token\";\n",
 		},
 		{
-			name:     "invalid credential is not programmed",
-			settings: &graph.MCPRuleSettings{Path: "/", CredentialSecret: &secretNsName},
-			expMCP:   &MCPSettings{},
+			name:       "invalid credential is not programmed",
+			members:    []graph.MCPMember{{Prefix: "a", Path: "/", CredentialSecret: &secretNsName}},
+			expMembers: []MCPMember{{Prefix: "a", Path: "/"}},
+			expRewrite: "/",
+		},
+		{ //nolint:gosec // test token, not a credential
+			name: "several members keep their own paths and credentials, without a rule-wide rewrite",
+			members: []graph.MCPMember{
+				{Prefix: "a", Path: "/one"},
+				{Prefix: "b", Path: "/two", CredentialSecret: &secretNsName, Token: "test-token"},
+			},
+			expMembers: []MCPMember{
+				{Prefix: "a", Path: "/one"},
+				{Prefix: "b", Path: "/two", CredentialFileID: credentialFileID, CredentialSecret: secretNsName},
+			},
+			expCredential: "\"test/mcp-token\" \"Bearer test-token\";\n",
 		},
 	}
 
@@ -14833,8 +14859,13 @@ func TestBuildConfiguration_MCPRoute(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			route := newTestRoute(graph.RouteTypeMCP, "mcp", "foo.example.com", validBackendRef)
-			route.Spec.Rules[0].MCP = test.settings
+			route := newTestRoute(
+				graph.RouteTypeMCP,
+				"mcp",
+				"foo.example.com",
+				slices.Repeat([]graph.BackendRef{validBackendRef}, len(test.members))...,
+			)
+			route.Spec.Rules[0].MCP = &graph.MCPRuleSettings{Generation: "gen", Members: test.members}
 			gr := getModifiedGraph(func(g *graph.Graph) *graph.Graph {
 				gw := g.Gateways[gatewayNsName]
 				gw.Listeners = append(gw.Listeners, &graph.Listener{
@@ -14868,10 +14899,17 @@ func TestBuildConfiguration_MCPRoute(t *testing.T) {
 				}
 			}
 			g.Expect(mr).ToNot(BeNil())
-			g.Expect(mr.MCP).To(Equal(test.expMCP))
-			g.Expect(mr.Filters.RequestURLRewrite).To(Equal(&HTTPURLRewriteFilter{
-				Path: &HTTPPathModifier{Type: ReplaceFullPath, Replacement: test.settings.Path},
-			}))
+			g.Expect(mr.MCP).To(Equal(&MCPSettings{Generation: "gen", Members: test.expMembers}))
+			g.Expect(mr.BackendGroup.Backends).To(HaveLen(len(test.members)))
+			g.Expect(result.MCPEnabled).To(Equal(len(test.members) > 1))
+
+			if test.expRewrite == "" {
+				g.Expect(mr.Filters.RequestURLRewrite).To(BeNil())
+			} else {
+				g.Expect(mr.Filters.RequestURLRewrite).To(Equal(&HTTPURLRewriteFilter{
+					Path: &HTTPPathModifier{Type: ReplaceFullPath, Replacement: test.expRewrite},
+				}))
+			}
 
 			if test.expCredential == "" {
 				g.Expect(result.AuthSecrets).ToNot(HaveKey(credentialFileID))
@@ -14888,23 +14926,26 @@ func TestBuildMCPCredentialFiles(t *testing.T) {
 
 	sharedSecret := types.NamespacedName{Namespace: "test", Name: "shared"}
 	invalidOnlySecret := types.NamespacedName{Namespace: "test", Name: "invalid-only"}
-	rule := func(secret types.NamespacedName, filtersValid bool) graph.RouteRule {
+	secondSecret := types.NamespacedName{Namespace: "test", Name: "second"}
+	rule := func(filtersValid bool, credentials ...types.NamespacedName) graph.RouteRule {
+		members := []graph.MCPMember{{}}
+		for _, secret := range credentials {
+			members = append(members, graph.MCPMember{CredentialSecret: &secret, Token: "test-token"})
+		}
+
 		return graph.RouteRule{
 			ValidMatches: true,
 			Filters:      graph.RouteRuleFilters{Valid: filtersValid},
-			MCP: &graph.MCPRuleSettings{
-				CredentialSecret: &secret,
-				Token:            "test-token",
-			},
+			MCP:          &graph.MCPRuleSettings{Members: members},
 		}
 	}
 
 	route := &graph.L7Route{
 		Valid: true,
 		Spec: graph.L7RouteSpec{Rules: []graph.RouteRule{
-			rule(invalidOnlySecret, false),
-			rule(sharedSecret, false),
-			rule(sharedSecret, true),
+			rule(false, invalidOnlySecret),
+			rule(false, sharedSecret),
+			rule(true, sharedSecret, secondSecret),
 		}},
 	}
 	gw := &graph.Gateway{Listeners: []*graph.Listener{{
@@ -14914,10 +14955,14 @@ func TestBuildMCPCredentialFiles(t *testing.T) {
 
 	files := buildMCPCredentialFiles(gw)
 
-	g.Expect(files).To(HaveLen(1))
+	g.Expect(files).To(HaveLen(2))
 	g.Expect(files).To(HaveKeyWithValue(
 		GenerateMCPCredentialFileID(sharedSecret.Namespace, sharedSecret.Name),
 		AuthFileData("\"test/shared\" \"Bearer test-token\";\n"),
+	))
+	g.Expect(files).To(HaveKeyWithValue(
+		GenerateMCPCredentialFileID(secondSecret.Namespace, secondSecret.Name),
+		AuthFileData("\"test/second\" \"Bearer test-token\";\n"),
 	))
 	g.Expect(files).ToNot(HaveKey(GenerateMCPCredentialFileID(invalidOnlySecret.Namespace, invalidOnlySecret.Name)))
 }
@@ -14980,7 +15025,7 @@ func newTestRoute(routeType graph.RouteType, name, hostname string, refs ...grap
 	route.Spec.Rules[0].BackendRefs = refs
 
 	if routeType == graph.RouteTypeMCP {
-		route.Spec.Rules[0].MCP = &graph.MCPRuleSettings{Path: "/"}
+		route.Spec.Rules[0].MCP = &graph.MCPRuleSettings{Members: []graph.MCPMember{{Path: "/"}}}
 	}
 
 	return route

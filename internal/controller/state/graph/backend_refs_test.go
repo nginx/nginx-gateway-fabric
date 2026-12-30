@@ -1176,6 +1176,63 @@ func TestAddBackendRefsToRules(t *testing.T) {
 			name:     "invalid backendRef - backend TLS policies do not match for all backends",
 		},
 		{
+			route: modRoute(createRoute("mr2", RouteTypeMCP, "Service", 2, "svc1"), func(route *L7Route) *L7Route {
+				route.Spec.Rules[0].RouteBackendRefs[1].Name = "svc2"
+				return route
+			}),
+			expectedBackendRefs: []BackendRef{
+				{
+					SvcNsName:          svc1NsName,
+					ServicePort:        svc1.Spec.Ports[0],
+					Valid:              true,
+					Weight:             1,
+					BackendTLSPolicy:   btp1,
+					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+				},
+				{
+					SvcNsName:          svc2NsName,
+					ServicePort:        svc2.Spec.Ports[1],
+					Valid:              true,
+					Weight:             5,
+					BackendTLSPolicy:   btp2,
+					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+				},
+			},
+			// Not policiesNotMatching: the test mutates the policies, and the cases run in parallel.
+			policies: map[types.NamespacedName]*BackendTLSPolicy{
+				{Namespace: "test", Name: "btp1"}: getPolicy("btp1", "svc1", "test1"),
+				{Namespace: "test", Name: "btp2"}: getPolicy("btp2", "svc2", "test2"),
+			},
+			name: "MCPRoute members with different backend TLS policies",
+		},
+		{
+			route: modRoute(createRoute("mr3", RouteTypeMCP, "Service", 2, "svc1"), func(route *L7Route) *L7Route {
+				route.Spec.Rules[0].MCP = &MCPRuleSettings{Members: []MCPMember{
+					{},
+					{CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "missing"}},
+				}}
+				return route
+			}),
+			expectedBackendRefs: []BackendRef{
+				{
+					SvcNsName:          svc1NsName,
+					ServicePort:        svc1.Spec.Ports[0],
+					Valid:              true,
+					Weight:             1,
+					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+				},
+				{
+					SvcNsName:          svc1NsName,
+					ServicePort:        svc1.Spec.Ports[1],
+					Valid:              false,
+					Weight:             5,
+					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+				},
+			},
+			policies: emptyPolicies,
+			name:     "MCPRoute member with an unresolved credential is invalid, the other member is not",
+		},
+		{
 			route: modRoute(createRoute("hr4", RouteTypeHTTP, "Service", 1, "svc1"), func(route *L7Route) *L7Route {
 				route.Spec.Rules[0].RouteBackendRefs = nil
 				return route

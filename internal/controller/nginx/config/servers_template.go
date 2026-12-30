@@ -293,7 +293,26 @@ server {
         auth_request {{ $l.AuthExternalRequest.InternalPath }};
             {{- range $h := $l.AuthExternalRequest.AllowedResponseHeaders }}
         auth_request_set {{ extAuthResponseVar $h }} {{ upstreamHTTPVar $h }};
+                {{- if not (and $l.MCP $l.MCP.Aggregator) }}
         proxy_set_header {{ $h }} {{ extAuthResponseVar $h }};
+                {{- end }}
+            {{- end }}
+        {{- end }}
+
+        {{- if and $l.MCP $l.MCP.Aggregator }}
+            {{- with $l.MCP.Aggregator }}
+        {{- /* The aggregator reads request bodies from memory. */}}
+        client_body_buffer_size 1m;
+        mcp_aggregator_generation {{ .Generation }};
+                {{- if $.Version }}
+        mcp_aggregator_server_version {{ $.Version }};
+                {{- end }}
+                {{- range .Members }}
+        mcp_aggregator_member {{ .Prefix }} {{ .ListPath }} {{ .CallPath }};
+                {{- end }}
+                {{- range .Headers }}
+        mcp_aggregator_header {{ .Name }} {{ .Value }};
+                {{- end }}
             {{- end }}
         {{- end }}
 
@@ -381,6 +400,10 @@ server {
                 {{- end }}
         proxy_buffering off;
         proxy_read_timeout {{ $l.MCP.ReadTimeout }};
+                {{- if $l.MCP.ConnectTimeout }}
+        proxy_connect_timeout {{ $l.MCP.ConnectTimeout }};
+        proxy_send_timeout {{ $l.MCP.ConnectTimeout }};
+                {{- end }}
                 {{- /* An internal redirect keeps $mcp_member, so the target location could read the credential. */}}
         proxy_ignore_headers X-Accel-Redirect;
             {{- end }}
