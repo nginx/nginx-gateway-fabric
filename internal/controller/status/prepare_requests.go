@@ -441,8 +441,10 @@ func PrepareActiveRouteRequests(
 	return reqs
 }
 
-// removeDuplicateIndexParentRefs removes duplicate ParentRefs by Idx, keeping the first occurrence.
-// If an Idx is duplicated, the SectionName for the stored ParentRef is nil.
+// removeDuplicateIndexParentRefs removes duplicate ParentRefs by Idx.
+// If an Idx is duplicated, the SectionName for the stored ParentRef is nil, and the stored Attachment is chosen
+// independently of the order of the ParentRefs: an attached ParentRef wins over an unattached one, and an attached
+// ParentRef without failed conditions wins over an attached one that has them.
 func removeDuplicateIndexParentRefs(parentRefs []graph.ParentRef) []graph.ParentRef {
 	idxToParentRef := make(map[int][]graph.ParentRef)
 	for _, ref := range parentRefs {
@@ -467,10 +469,13 @@ func removeDuplicateIndexParentRefs(parentRefs []graph.ParentRef) []graph.Parent
 		}
 
 		for _, ref := range refs {
-			if ref.Attachment.Attached {
-				if len(ref.Attachment.FailedConditions) == 0 || winningParentRef.Attachment == nil {
-					winningParentRef.Attachment = ref.Attachment
-				}
+			if ref.Attachment == nil || !ref.Attachment.Attached {
+				continue
+			}
+
+			winner := winningParentRef.Attachment
+			if winner == nil || !winner.Attached || len(ref.Attachment.FailedConditions) == 0 {
+				winningParentRef.Attachment = ref.Attachment
 			}
 		}
 		results = append(results, winningParentRef)
