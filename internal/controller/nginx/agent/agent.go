@@ -181,11 +181,32 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 		actions = append(actions, action)
 	}
 
-	if actionsEqual(deployment.GetNGINXPlusActions(), actions) {
-		return
+	prevActions := deployment.GetNGINXPlusActions()
+	changedActions := changedUpstreamActions(prevActions, actions)
+
+	// Pointer set: changedUpstreamActions returns pointers from the desired
+	// slice, so pointer identity against actions is safe and avoids the
+	// name-collision issue between HTTP and stream upstreams.
+	changedSet := make(map[*pb.NGINXPlusAction]struct{}, len(changedActions))
+	for _, a := range changedActions {
+		changedSet[a] = struct{}{}
 	}
 
+	// Index previous cache so failed upstreams keep their last-known-good entry.
+	// Uses type-qualified keys to avoid collision between HTTP and stream upstreams
+	// that share the same name.
+	prevByKey := make(map[string]*pb.NGINXPlusAction, len(prevActions))
+	for _, a := range prevActions {
+		prevByKey[upstreamKeyFromAction(a)] = a
+	}
+
+	cache := make([]*pb.NGINXPlusAction, 0, len(actions))
 	for _, action := range actions {
+		if _, changed := changedSet[action]; !changed {
+			cache = append(cache, action)
+			continue
+		}
+
 		msg := broadcast.NginxAgentMessage{
 			Type:            broadcast.APIRequest,
 			NGINXPlusAction: action,
@@ -196,21 +217,27 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 			errs = append(errs, fmt.Errorf(
 				"couldn't update upstream via the API: %w", err,
 			))
+			// Keep the previous cached entry so reconnecting pods get
+			// last-known-good servers rather than nothing.
+			if prev, ok := prevByKey[upstreamKeyFromAction(action)]; ok {
+				cache = append(cache, prev)
+			}
+		} else {
+			cache = append(cache, action)
 		}
 		applied = applied || requestApplied
 	}
 
+	// Prune deleted upstreams: actions not in desired are absent from cache.
+	deployment.SetNGINXPlusActions(cache)
+
 	if len(errs) != 0 {
 		deployment.SetLatestUpstreamError(errors.Join(errs...))
-		return
 	}
 
 	if applied {
 		n.logger.Info("Updated upstream servers using NGINX Plus API")
 	}
-
-	// Store the most recent actions on the deployment so any new subscribers can apply them when first connecting.
-	deployment.SetNGINXPlusActions(actions)
 }
 
 func buildHTTPUpstreamServers(upstream dataplane.Upstream) *pb.UpdateHTTPUpstreamServers {
