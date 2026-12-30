@@ -100,21 +100,21 @@ jobs:
         with:
           platforms: arm64
 
-      - name: Build Rust modules (musl/${{ matrix.arch }})
+      # The release tag's Dockerfile defaults to the libc its nginx image needs.
+      - name: Build Rust modules (${{ matrix.arch }})
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           file: build/Dockerfile.rustmodules
           context: "."
           platforms: linux/${{ matrix.arch }}
-          build-args: LIBC=musl
           outputs: type=local,dest=${{ github.workspace }}/rust-modules
-          cache-from: type=gha,scope=rust-modules-musl-${{ matrix.arch }}-oss
-          cache-to: type=gha,scope=rust-modules-musl-${{ matrix.arch }}-oss,mode=max
+          cache-from: type=gha,scope=rust-modules-release-${{ matrix.arch }}-oss
+          cache-to: type=gha,scope=rust-modules-release-${{ matrix.arch }}-oss,mode=max
 
       - name: Upload Rust modules
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rust-modules-alpine-${{ matrix.arch }}-oss-${{ github.run_id }}
+          name: rust-modules-${{ matrix.arch }}-oss-${{ github.run_id }}
           path: ${{ github.workspace }}/rust-modules
           retention-days: 1
 
@@ -127,7 +127,7 @@ jobs:
       image: nginx
       platforms: "linux/arm64,linux/amd64"
       tag: v${{ needs.variables.outputs.ngf_tag }}
-      rust_modules_artifact: rust-modules-alpine-*-oss-${{ github.run_id }}
+      rust_modules_artifact: rust-modules-*-oss-${{ github.run_id }}
     permissions:
       contents: read # for docker/build-push-action to read repo content
       security-events: write # for github/codeql-action/upload-sarif to upload SARIF results

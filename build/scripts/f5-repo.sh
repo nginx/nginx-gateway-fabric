@@ -41,18 +41,6 @@ creds() {
     sed -i "/^baseurl *=/a username=$(esc "${F5_REPO_USER}")\npassword=$(esc "${F5_REPO_TOKEN}")" "$1"
 }
 
-setup_alpine() {
-    require F5_REPO_USER "${F5_REPO_USER}"
-    require F5_REPO_HOST "${F5_REPO_HOST}"
-    require F5_ALPINE_REPO "${F5_ALPINE_REPO}"
-    backup /etc/apk/repositories || return 0
-    # '@' in the user name (e.g. an email) must be percent-encoded inside a URL
-    user=$(printf '%s' "${F5_REPO_USER}" | sed 's/@/%40/g')
-    url=$(esc "https://${user}:${F5_REPO_TOKEN}@${F5_REPO_HOST}/artifactory/${F5_ALPINE_REPO}/")
-    sed -i "s|https\?://dl-cdn.alpinelinux.org/alpine/|${url}|" /etc/apk/repositories
-    log "/etc/apk/repositories -> https://${F5_REPO_HOST}/artifactory/${F5_ALPINE_REPO}/"
-}
-
 setup_debian() {
     require F5_REPO_USER "${F5_REPO_USER}"
     require F5_REPO_HOST "${F5_REPO_HOST}"
@@ -76,6 +64,30 @@ Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
     log "${f}: main/updates -> ${base}/${F5_DEBIAN_REPO}, security -> ${security}"
+    apt_auth
+}
+
+setup_ubuntu() {
+    require F5_REPO_USER "${F5_REPO_USER}"
+    require F5_REPO_HOST "${F5_REPO_HOST}"
+    f=/etc/apt/sources.list.d/ubuntu.sources
+    backup "$f" || return 0
+    base="https://${F5_REPO_HOST}/artifactory"
+    # amd64 uses archive/security.ubuntu.com, every other arch ports.ubuntu.com; the archive mirror also serves the security suites
+    if grep -q 'ports.ubuntu.com' "$f"; then
+        require F5_UBUNTU_PORTS_REPO "${F5_UBUNTU_PORTS_REPO}"
+        sed -i "s|https\?://ports.ubuntu.com/ubuntu-ports/\?|$(esc "${base}/${F5_UBUNTU_PORTS_REPO}/")|" "$f"
+        log "${f} -> ${base}/${F5_UBUNTU_PORTS_REPO}/"
+    else
+        require F5_UBUNTU_REPO "${F5_UBUNTU_REPO}"
+        sed -i "s#https\?://\(archive\|security\).ubuntu.com/ubuntu/\?#$(esc "${base}/${F5_UBUNTU_REPO}/")#" "$f"
+        log "${f} -> ${base}/${F5_UBUNTU_REPO}/"
+    fi
+    apt_auth
+}
+
+# apt credentials and settings for the Artifactory host, shared by Debian and Ubuntu
+apt_auth() {
     # apt matches credentials on the exact host name; the file is deleted by restore
     track /etc/apt/auth.conf.d/f5-auth.conf
     printf 'machine %s\nlogin %s\npassword %s\n' "${F5_REPO_HOST}" "${F5_REPO_USER}" "${F5_REPO_TOKEN}" >/etc/apt/auth.conf.d/f5-auth.conf
@@ -153,8 +165,8 @@ setup | restore)
     fi
     . /etc/os-release
     case "$1:${ID}" in
-    setup:alpine) setup_alpine ;;
     setup:debian) setup_debian ;;
+    setup:ubuntu) setup_ubuntu ;;
     setup:rhel) setup_rhel ;;
     restore:*) restore ;;
     setup:*) ;;

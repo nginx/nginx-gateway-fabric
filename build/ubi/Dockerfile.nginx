@@ -45,6 +45,15 @@ FROM ${GHCR_REGISTRY}/nginx/dependencies/nginx-ubi@${UBI10_PACKAGES_ARM64_DIGEST
 
 FROM ubi10-packages-${TARGETARCH} AS ubi10-packages
 
+FROM --platform=$BUILDPLATFORM ${DOCKER_REGISTRY}/library/golang:1.27 AS supervisor-builder
+
+ARG TARGETARCH
+
+WORKDIR /src
+COPY go.mod ./
+COPY cmd/nginx-supervisor cmd/nginx-supervisor
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /nginx-supervisor ./cmd/nginx-supervisor
+
 FROM ${DOCKER_REGISTRY}/redhat/ubi10-minimal:10.3 AS ubi-nginx
 
 ARG NGINX_VERSION
@@ -110,7 +119,7 @@ RUN mkdir -p /var/run/nginx /usr/lib64/nginx/modules \
 RUN chown -R 101:1001 /etc/nginx /var/cache/nginx
 
 # Copy configuration files and scripts
-COPY build/entrypoint.sh /agent/entrypoint.sh
+COPY --link --from=supervisor-builder /nginx-supervisor /usr/bin/nginx-supervisor
 COPY ${NJS_DIR}/ /usr/lib64/nginx/modules/njs/
 COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libai_guardrails.so /usr/lib64/nginx/modules/libai_guardrails.so
 COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libinference.so /usr/lib64/nginx/modules/libinference.so
@@ -124,4 +133,4 @@ RUN mkdir -p /run && touch /run/.containerenv
 # Switch to non-root user
 USER 101:1001
 
-ENTRYPOINT ["/agent/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/nginx-supervisor"]

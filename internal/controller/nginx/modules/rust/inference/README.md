@@ -203,4 +203,4 @@ The production `.so` is **not** built by the `make` targets above. It is built b
 artifacts; the NGINX image Dockerfiles (`build/Dockerfile.nginx*`,
 `build/ubi/Dockerfile.nginx*`) then `COPY` them into the final image at
 `/usr/lib/nginx/modules/`. See the header comment in `build/Dockerfile.rustmodules`
-for usage examples (OSS vs Plus, musl vs glibc).
+for usage examples (OSS vs Plus).

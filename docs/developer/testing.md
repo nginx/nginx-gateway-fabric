@@ -81,8 +81,10 @@ Follow the steps below for manual testing:
    - The generated nginx config. Make sure it's correct.
 
      ```shell
-     kubectl exec -it -n <nginx-pod-namespace> <nginx-pod-name> -- nginx -T
+     kubectl exec -n <nginx-pod-namespace> <nginx-pod-name> -c nginx -- nginx -T
      ```
+
+     The NGINX image has no shell. To inspect other files, see [Debugging the NGINX Data Plane](/docs/developer/debugging.md#debugging-the-nginx-data-plane).
 
    - The statuses of the Gateway API Resources. Make sure they look correct.
 

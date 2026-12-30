@@ -3,8 +3,8 @@
 # bump-nginx-versions.sh
 #
 # Updates the pinned NGINX, NGINX Plus, and F5 WAF for NGINX versions across
-# the build files. The WAF module version is given once, in apk format, and
-# also written in rpm format for the UBI images.
+# the build files. The WAF module version is given in dotted form and written
+# in deb/rpm format.
 #
 # Usage:
 #   bump-nginx-versions.sh --show
@@ -18,7 +18,7 @@
 #   --nginx-source X     NGINX source version built for the Rust FFI bindings,
 #                        e.g. 1.31.3
 #   --nginx-plus X       NGINX Plus release, e.g. R37.1
-#   --nap-waf-module X   WAF module version in apk format, e.g. 37.1.5.715
+#   --nap-waf-module X   WAF module version in dotted form, e.g. 37.1.5.715
 #   --nap-waf-release X  WAF release deployed as the sidecar tag, e.g. 5.15.0
 #   --agent X            NGINX Agent version, e.g. v3.12.0
 #   --dry-run            report what would change without writing
@@ -101,12 +101,12 @@ validate() {
 [ -z "${NAP_WAF_RELEASE}" ] || validate "WAF release" "${NAP_WAF_RELEASE}" '^[0-9]+\.[0-9]+\.[0-9]+$' "5.15.0"
 [ -z "${AGENT}" ] || validate "agent version" "${AGENT}" '^v[0-9]+\.[0-9]+\.[0-9]+$' "v3.12.0"
 
-NAP_WAF_MODULE_RPM=""
+NAP_WAF_MODULE_PKG=""
 if [ -n "${NAP_WAF_MODULE}" ]; then
     validate "WAF module version" "${NAP_WAF_MODULE}" \
         '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' "37.1.5.715"
-    # 37.1.5.715 (apk) becomes 37.1+5.715 (rpm): the second separator differs.
-    NAP_WAF_MODULE_RPM="$(printf '%s' "${NAP_WAF_MODULE}" |
+    # 37.1.5.715 becomes 37.1+5.715, the deb and rpm package version.
+    NAP_WAF_MODULE_PKG="$(printf '%s' "${NAP_WAF_MODULE}" |
         awk -F. '{ printf "%s.%s+%s.%s", $1, $2, $3, $4 }')"
 fi
 
@@ -236,11 +236,11 @@ apply_all() {
     fi
 
     if [ -n "${NAP_WAF_MODULE}" ]; then
-        echo "F5 WAF module (two formats from one version):"
-        echo " build/Dockerfile.nginxplus (apk)"
-        set_arg "build/Dockerfile.nginxplus" APP_PROTECT_VERSION "${NAP_WAF_MODULE}"
-        echo " build/ubi/Dockerfile.nginxplus (rpm)"
-        set_arg "build/ubi/Dockerfile.nginxplus" APP_PROTECT_VERSION "${NAP_WAF_MODULE_RPM}"
+        echo "F5 WAF module:"
+        for f in "${PLUS_DOCKERFILES[@]}"; do
+            echo " ${f}"
+            set_arg "${f}" APP_PROTECT_VERSION "${NAP_WAF_MODULE_PKG}"
+        done
     fi
 
     if [ -n "${NAP_WAF_RELEASE}" ]; then

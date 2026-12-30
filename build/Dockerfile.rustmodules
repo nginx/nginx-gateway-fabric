@@ -8,23 +8,17 @@
 # NGINX_PLUS_SOURCE_VERSION (also pinned in this file). Both are maintained
 # by .github/scripts/bump-nginx-versions.sh.
 #
-# Usage:
-#   # Alpine / musl for OSS (default NGINX_VERSION):
-#   docker build --target export --output type=local,dest=out \
-#       --build-arg LIBC=musl -f build/Dockerfile.rustmodules .
+# The modules are built on Debian bookworm, whose glibc is older than that of
+# every image that loads them (Ubuntu and UBI).
 #
-#   # Alpine / musl for Plus (override with the Plus source pin):
+# Usage:
+#   # OSS (default NGINX_VERSION):
 #   docker build --target export --output type=local,dest=out \
-#       --build-arg LIBC=musl --build-arg NGINX_VERSION=$NGINX_PLUS_SOURCE_VERSION \
 #       -f build/Dockerfile.rustmodules .
 #
-#   # Debian / glibc for OSS:
+#   # Plus (override with the Plus source pin):
 #   docker build --target export --output type=local,dest=out \
-#       --build-arg LIBC=glibc -f build/Dockerfile.rustmodules .
-#
-#   # Debian / glibc for Plus:
-#   docker build --target export --output type=local,dest=out \
-#       --build-arg LIBC=glibc --build-arg NGINX_VERSION=$NGINX_PLUS_SOURCE_VERSION \
+#       --build-arg NGINX_VERSION=$NGINX_PLUS_SOURCE_VERSION \
 #       -f build/Dockerfile.rustmodules .
 #
 # Produces:  out/libai_guardrails.so  out/libinference.so
@@ -37,50 +31,13 @@ ARG NGINX_VERSION=1.31.11
 # Bumped by .github/scripts/bump-nginx-versions.sh --nginx-source
 ARG NGINX_PLUS_SOURCE_VERSION=1.31.8
 
-# LIBC chooses which builder to export from: "musl" (Alpine) or "glibc" (UBI/Debian).
-ARG LIBC=musl
-
 ARG DOCKER_REGISTRY=docker.io
 
-# ── musl (Alpine) nginx source ──────────────────────────────────────────
-FROM ${DOCKER_REGISTRY}/library/alpine:3.24 AS nginx-source-musl
+# The CA bundle that lets bookworm-slim reach Artifactory over https before ca-certificates is installed.
+FROM ${DOCKER_REGISTRY}/library/rust:slim-bookworm AS ca-certs
 
-ARG NGINX_VERSION
-ARG F5_REPO_HOST
-ARG F5_ALPINE_REPO
-
-RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
-    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
-    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
-    /tmp/f5-repo.sh setup \
-    && apk add --no-cache gcc musl-dev openssl-dev pcre2-dev zlib-dev linux-headers perl make curl \
-    && /tmp/f5-repo.sh restore
-
-ARG NGINX_SOURCE_HOST=nginx.org
-RUN --mount=type=secret,id=nginx-pkg-hosts,required=false \
-    --mount=type=secret,id=nginx-repo.crt,required=false \
-    --mount=type=secret,id=nginx-repo.key,required=false \
-    if [ -f /run/secrets/nginx-pkg-hosts ]; then . /run/secrets/nginx-pkg-hosts; fi \
-    && cert="" \
-    && if [ -f /run/secrets/nginx-repo.crt ]; then \
-           cert="--cert /run/secrets/nginx-repo.crt --key /run/secrets/nginx-repo.key"; \
-       fi \
-    && path="download/nginx-${NGINX_VERSION}.tar.gz" \
-    && if curl -fsSL ${cert} -o /tmp/nginx.tar.gz "https://${NGINX_SOURCE_HOST}/${path}"; then \
-           echo "NGINX ${NGINX_VERSION} source: configured host"; \
-       elif [ "${NGINX_SOURCE_HOST}" != "nginx.org" ] \
-           && curl -fsSL -o /tmp/nginx.tar.gz "https://nginx.org/${path}"; then \
-           echo "NGINX ${NGINX_VERSION} source: not on the configured host, using nginx.org"; \
-       else \
-           echo "error: NGINX ${NGINX_VERSION} source not found" >&2; exit 1; \
-       fi \
-    && tar xzf /tmp/nginx.tar.gz \
-    && rm /tmp/nginx.tar.gz
-
-RUN cd nginx-${NGINX_VERSION} && ./configure --with-compat --with-http_ssl_module
-
-# ── glibc (Debian) nginx source ─────────────────────────────────────────
-FROM ${DOCKER_REGISTRY}/library/debian:bookworm-slim AS nginx-source-glibc
+# ── nginx source ────────────────────────────────────────────────────────
+FROM ${DOCKER_REGISTRY}/library/debian:bookworm-slim AS nginx-source
 
 ARG NGINX_VERSION
 ARG F5_REPO_HOST
@@ -88,7 +45,7 @@ ARG F5_DEBIAN_REPO
 ARG F5_DEBIAN_SECURITY_REPO
 
 RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
-    --mount=type=bind,from=nginx-source-musl,src=/etc/ssl/certs/ca-certificates.crt,target=/tmp/ca.crt \
+    --mount=type=bind,from=ca-certs,src=/etc/ssl/certs/ca-certificates.crt,target=/tmp/ca.crt \
     --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
     --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
     /tmp/f5-repo.sh setup \
@@ -120,49 +77,15 @@ RUN --mount=type=secret,id=nginx-pkg-hosts,required=false \
 
 RUN cd nginx-${NGINX_VERSION} && ./configure --with-compat --with-http_ssl_module
 
-# ── Rust builder (musl) ─────────────────────────────────────────────────
-FROM ${DOCKER_REGISTRY}/library/rust:alpine AS builder-musl
-
-ARG F5_REPO_HOST
-ARG F5_ALPINE_REPO
-
-# Pin clang20-dev: clang21's libclang.so cannot be dlopen'd on Alpine musl.
-RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
-    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
-    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
-    /tmp/f5-repo.sh setup \
-    && apk add --no-cache musl-dev openssl-dev perl make \
-    pcre2-dev zlib-dev linux-headers clang20-dev \
-    && /tmp/f5-repo.sh restore
-
-ARG NGINX_VERSION
-
-COPY --from=nginx-source-musl /nginx-${NGINX_VERSION} /nginx-src
-
-ENV NGINX_SOURCE_DIR=/nginx-src
-ENV RUSTFLAGS="-C target-feature=-crt-static"
-
-WORKDIR /build/ai-guardrails
-COPY internal/controller/nginx/modules/rust/ai-guardrails/ ./
-RUN cargo build --release
-
-WORKDIR /build/inference
-COPY internal/controller/nginx/modules/rust/inference/ ./
-RUN cargo build --release
-
-RUN mkdir /out \
-    && cp /build/ai-guardrails/target/release/libai_guardrails.so /out/ \
-    && cp /build/inference/target/release/libinference.so /out/
-
-# ── Rust builder (glibc) ────────────────────────────────────────────────
-FROM ${DOCKER_REGISTRY}/library/rust:slim-bookworm AS builder-glibc
+# ── Rust builder ────────────────────────────────────────────────────────
+FROM ${DOCKER_REGISTRY}/library/rust:slim-bookworm AS builder
 
 ARG F5_REPO_HOST
 ARG F5_DEBIAN_REPO
 ARG F5_DEBIAN_SECURITY_REPO
 
 RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
-    --mount=type=bind,from=nginx-source-musl,src=/etc/ssl/certs/ca-certificates.crt,target=/tmp/ca.crt \
+    --mount=type=bind,from=ca-certs,src=/etc/ssl/certs/ca-certificates.crt,target=/tmp/ca.crt \
     --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
     --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
     /tmp/f5-repo.sh setup \
@@ -173,7 +96,7 @@ RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
 
 ARG NGINX_VERSION
 
-COPY --from=nginx-source-glibc /nginx-${NGINX_VERSION} /nginx-src
+COPY --from=nginx-source /nginx-${NGINX_VERSION} /nginx-src
 
 ENV NGINX_SOURCE_DIR=/nginx-src
 
@@ -189,11 +112,8 @@ RUN mkdir /out \
     && cp /build/ai-guardrails/target/release/libai_guardrails.so /out/ \
     && cp /build/inference/target/release/libinference.so /out/
 
-# ── libc selector ───────────────────────────────────────────────────────
-FROM builder-${LIBC} AS selected
-
 # ── export stage ────────────────────────────────────────────────────────
 # `docker build --target export --output type=local,dest=...` writes the .so
 # files to the host.
 FROM scratch AS export
-COPY --from=selected /out/ /
+COPY --from=builder /out/ /

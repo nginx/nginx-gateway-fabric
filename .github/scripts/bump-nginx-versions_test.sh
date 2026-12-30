@@ -44,7 +44,7 @@ EOF
     cat >"${r}/build/Dockerfile.nginxplus" <<'EOF'
 ARG NGINX_VERSION=1.31.3
 ARG NGINX_PLUS_VERSION=R37.1
-ARG APP_PROTECT_VERSION=37.1.5.715
+ARG APP_PROTECT_VERSION=37.1+5.715
 ARG NGINX_AGENT_VERSION=v3.12.0
 EOF
     cat >"${r}/build/ubi/Dockerfile.nginxplus" <<'EOF'
@@ -95,14 +95,14 @@ assert_says() {
     fi
 }
 
-# One WAF version in, both formats out: apk 38.0.6.800, rpm 38.0+6.800.
+# The dotted WAF version 38.0.6.800 is written as the package version 38.0+6.800.
 r=$(new_root waf)
 run "${r}" --nap-waf-module 38.0.6.800
 assert_rc "a WAF module bump succeeds" 0
-assert_pin "the alpine pin gets the apk format" "${r}/build/Dockerfile.nginxplus" APP_PROTECT_VERSION 38.0.6.800
+assert_pin "the ubuntu pin gets the deb format" "${r}/build/Dockerfile.nginxplus" APP_PROTECT_VERSION '38.0+6.800'
 assert_pin "the ubi pin gets the rpm format" "${r}/build/ubi/Dockerfile.nginxplus" APP_PROTECT_VERSION '38.0+6.800'
 
-# The rpm spelling is a valid output but not a valid input.
+# The package spelling is a valid output but not a valid input.
 r=$(new_root wafrpm)
 run "${r}" --nap-waf-module '38.0+6.800'
 assert_rc "the rpm format is rejected as input" 2

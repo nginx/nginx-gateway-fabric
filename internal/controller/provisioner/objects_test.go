@@ -579,6 +579,7 @@ func TestBuildNginxResourceObjects_NginxProxyConfig(t *testing.T) {
 						InitialDelaySeconds: helpers.GetPointer[int32](5),
 					},
 					HostPorts: []ngfAPIv1alpha2.HostPort{{ContainerPort: int32(8443), Port: int32(8443)}},
+					Debug:     helpers.GetPointer(true),
 				},
 			},
 		},
@@ -674,6 +675,8 @@ func TestBuildNginxResourceObjects_NginxProxyConfig(t *testing.T) {
 	}))
 
 	g.Expect(container.Image).To(Equal("nginx-repo:1.1.1"))
+	g.Expect(container.Command).To(Equal([]string{"/usr/bin/nginx-supervisor"}))
+	g.Expect(container.Args).To(Equal([]string{"--debug"}))
 	g.Expect(container.ImagePullPolicy).To(Equal(corev1.PullAlways))
 	g.Expect(container.Resources.Limits).To(HaveKey(corev1.ResourceCPU))
 	g.Expect(container.Resources.Limits[corev1.ResourceCPU].Format).To(Equal(resource.Format("100m")))

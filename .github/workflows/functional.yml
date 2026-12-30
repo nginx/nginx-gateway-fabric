@@ -210,7 +210,7 @@ jobs:
         if: ${{ inputs.image-source == 'build' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: rust-modules-${{ inputs.build-os == 'ubi' && 'ubi' || 'alpine' }}-amd64-${{ inputs.image == 'nginx' && 'oss' || 'plus' }}-${{ github.run_id }}
+          name: rust-modules-amd64-${{ inputs.image == 'nginx' && 'oss' || 'plus' }}-${{ github.run_id }}
           path: ${{ github.workspace }}/rust-modules-raw
 
       - name: Organize Rust modules
@@ -259,7 +259,7 @@ jobs:
       # value from an output. The repository is the staging registry's
       # nginx-gateway-fabric path, the one build.yml pushed to, and the
       # build-os suffix is composed here, so a ubi leg can't silently pull the
-      # un-suffixed (Alpine) tag.
+      # un-suffixed (Ubuntu) tag.
       # PULL_HOST is where the WAF compiler and sidecars come from: staging
       # for a registry source or a staging build, so they match the packages.
       - name: Resolve the images under test

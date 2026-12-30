@@ -14,7 +14,5 @@ nginx:
   container:
     lifecycle:
       preStop:
-        exec:
-          command:
-          - /bin/sleep
-          - "40"
+        sleep:
+          seconds: 40

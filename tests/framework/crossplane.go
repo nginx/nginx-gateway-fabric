@@ -9,7 +9,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	core "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -276,54 +275,40 @@ func injectCrossplaneContainer(
 		image = crossplaneImageRepo + "/" + image
 	}
 
-	pod := &core.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      ngfPodName,
-			Namespace: namespace,
-		},
-		Spec: core.PodSpec{
-			EphemeralContainers: []core.EphemeralContainer{
-				{
-					TargetContainerName: "nginx",
-					EphemeralContainerCommon: core.EphemeralContainerCommon{
-						Name:            "crossplane",
-						Image:           image,
-						ImagePullPolicy: "IfNotPresent",
-						Stdin:           true,
-						VolumeMounts: []core.VolumeMount{
-							{
-								MountPath: "/etc/nginx/conf.d",
-								Name:      "nginx-conf",
-							},
-							{
-								MountPath: "/etc/nginx/stream-conf.d",
-								Name:      "nginx-stream-conf",
-							},
-							{
-								MountPath: "/etc/nginx/main-includes",
-								Name:      "nginx-main-includes",
-							},
-							{
-								MountPath: "/etc/nginx/secrets",
-								Name:      "nginx-secrets",
-							},
-							{
-								MountPath: "/etc/nginx/includes",
-								Name:      "nginx-includes",
-							},
-						},
-					},
-				},
+	container := core.EphemeralContainer{
+		TargetContainerName: "nginx",
+		Name:                "crossplane",
+		Image:               image,
+		ImagePullPolicy:     "IfNotPresent",
+		Stdin:               true,
+		VolumeMounts: []core.VolumeMount{
+			{
+				MountPath: "/etc/nginx/conf.d",
+				Name:      "nginx-conf",
+			},
+			{
+				MountPath: "/etc/nginx/stream-conf.d",
+				Name:      "nginx-stream-conf",
+			},
+			{
+				MountPath: "/etc/nginx/main-includes",
+				Name:      "nginx-main-includes",
+			},
+			{
+				MountPath: "/etc/nginx/secrets",
+				Name:      "nginx-secrets",
+			},
+			{
+				MountPath: "/etc/nginx/includes",
+				Name:      "nginx-includes",
 			},
 		},
 	}
 
-	podClient := k8sClient.CoreV1().Pods(namespace)
-	if _, err := podClient.UpdateEphemeralContainers(ctx, ngfPodName, pod, metav1.UpdateOptions{}); err != nil {
-		containerErr := fmt.Errorf("error adding ephemeral container: %w", err)
-		GinkgoWriter.Printf("%v\n", containerErr)
+	if err := addEphemeralContainer(ctx, k8sClient, namespace, ngfPodName, container); err != nil {
+		GinkgoWriter.Printf("%v\n", err)
 
-		return containerErr
+		return err
 	}
 
 	return nil

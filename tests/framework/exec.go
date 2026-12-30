@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	core "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -27,6 +28,35 @@ func (rm *ResourceManager) ExecInPod(
 	command []string,
 ) (ExecResult, error) {
 	return execInPod(ctx, rm.ClientGoClient, rm.K8sConfig, namespace, podName, container, command)
+}
+
+// addEphemeralContainer adds container to the pod unless one with the same name is already there.
+// The existing ephemeral containers are kept, since the API rejects removing them.
+func addEphemeralContainer(
+	ctx context.Context,
+	k8sClient kubernetes.Interface,
+	namespace, podName string,
+	container core.EphemeralContainer,
+) error {
+	podClient := k8sClient.CoreV1().Pods(namespace)
+
+	pod, err := podClient.Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("error getting pod: %w", err)
+	}
+
+	for _, c := range pod.Spec.EphemeralContainers {
+		if c.Name == container.Name {
+			return nil
+		}
+	}
+
+	pod.Spec.EphemeralContainers = append(pod.Spec.EphemeralContainers, container)
+	if _, err := podClient.UpdateEphemeralContainers(ctx, podName, pod, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("error adding ephemeral container: %w", err)
+	}
+
+	return nil
 }
 
 // execInPod executes a command inside a container of a Kubernetes pod.

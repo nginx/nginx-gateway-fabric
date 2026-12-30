@@ -125,3 +125,38 @@ using your IDE.
   - [vscode instructions](https://github.com/golang/vscode-go/blob/master/docs/debugging.md)
 
 - Debug!
+
+## Debugging the NGINX Data Plane
+
+The NGINX image (other than the UBI variant) is distroless: it has no shell, package manager or coreutils, so `kubectl exec ... -- sh` or `cat` fails. The binaries it ships still work with `kubectl exec`:
+
+```console
+kubectl exec -n <nginx-pod-namespace> <nginx-pod-name> -c nginx -- nginx -T
+kubectl exec -n <nginx-pod-namespace> <nginx-pod-name> -c nginx -- nginx -V
+```
+
+For anything else, attach an ephemeral container with the tools you need, using the custom profile in [debug](/debug) that mounts the NGINX volumes at their usual paths:
+
+- **For NGINX OSS:**
+
+  ```console
+  kubectl debug -n <nginx-pod-namespace> <nginx-pod-name> -it --image=busybox:1.37 --target=nginx \
+    --profile=restricted --custom=debug/nginx-debug-profile.yaml
+  ```
+
+- **For NGINX Plus:** use [debug/nginx-plus-debug-profile.yaml](/debug/nginx-plus-debug-profile.yaml), which also mounts the upstream state files at `/var/lib/nginx/state`.
+
+The configuration, secrets, state and agent files are then readable in the debug container, for example `cat /etc/nginx/conf.d/http.conf`. The profiles mount the volumes read-only and run as the NGINX user (101:1001).
+
+`--target=nginx` shares the NGINX container's process namespace, so `ps` shows the NGINX and agent processes, and the rest of the NGINX container's filesystem is reachable through `/proc/<pid>/root`, for example:
+
+```console
+ls /proc/$(pgrep -o nginx)/root/etc/nginx
+```
+
+Things to know:
+
+- Adding an ephemeral container needs `patch` on the `pods/ephemeralcontainers` subresource, which the default `edit` and `admin` ClusterRoles do not grant. See [Permissions for ephemeral containers](https://kubernetes.io/docs/tasks/debug/debug-application/debug-running-pod/#permissions-for-ephemeral-containers).
+- An ephemeral container cannot be removed. It stays in the Pod spec, stopped once you exit, until the Pod is replaced. NGINX Gateway Fabric does not remove it, and does not replace the Pod because of it.
+- To install other tools, use an image that has them, with the same profile.
+- The NGINX App Protect WAF volumes are not in the profiles, since they only exist when WAF is enabled. Use `/proc/<pid>/root` to reach them.

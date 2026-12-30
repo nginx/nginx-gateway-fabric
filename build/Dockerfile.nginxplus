@@ -2,23 +2,74 @@
 
 ARG NGINX_VERSION=1.31.8
 ARG DOCKER_REGISTRY=docker.io
+ARG UBUNTU_VERSION=26.04
 
 FROM scratch AS nginx-files
 
-# the following links can be replaced with local files if needed, i.e. ADD --chown=101:1001 <local_file> <container_file>
-ADD --link --chown=101:1001 https://cs.nginx.com/static/keys/nginx_signing.rsa.pub nginx_signing.rsa.pub
+# the following links can be replaced with local files if needed, i.e. ADD --chmod=0644 <local_file> <container_file>
+# apt verifies signatures as the unprivileged _apt user, and a URL ADD is otherwise 0600.
+ADD --link --chmod=0644 https://cs.nginx.com/static/keys/nginx_signing.key nginx_signing.key
 
-FROM ${DOCKER_REGISTRY}/library/alpine:3.24
+FROM --platform=$BUILDPLATFORM ${DOCKER_REGISTRY}/library/golang:1.27 AS supervisor-builder
+
+ARG TARGETARCH
+
+WORKDIR /src
+COPY go.mod ./
+COPY cmd/nginx-supervisor cmd/nginx-supervisor
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /nginx-supervisor ./cmd/nginx-supervisor
+
+# chisel and its slice definitions are fetched by BuildKit, like the signing key above, not from inside a build container.
+FROM scratch AS chisel-amd64
+ADD --checksum=sha256:caa1f84ef144c3311d95ee464c1b72dd237e99055a8c58b791a5591abd42d9a1 \
+    https://github.com/canonical/chisel/releases/download/v1.5.1/chisel_v1.5.1_linux_amd64.tar.gz /chisel.tar.gz
+
+FROM scratch AS chisel-arm64
+ADD --checksum=sha256:081cd2fb438f735cc79a0e6310ffe43f3a06abb312027a7e4b59afa7a2399769 \
+    https://github.com/canonical/chisel/releases/download/v1.5.1/chisel_v1.5.1_linux_arm64.tar.gz /chisel.tar.gz
+
+FROM chisel-${BUILDARCH} AS chisel
+
+FROM scratch AS chisel-releases
+ARG UBUNTU_VERSION
+ADD https://github.com/canonical/chisel-releases.git#ubuntu-${UBUNTU_VERSION} /
+
+# The distroless base: glibc, CA certificates and the release files, cut from the Ubuntu archive.
+FROM --platform=$BUILDPLATFORM ${DOCKER_REGISTRY}/library/golang:1.27 AS base-rootfs
+
+ARG TARGETARCH
+
+# libc6_libs also carries the NSS modules glibc dlopen()s for name resolution, which ldd cannot find.
+# The agent's container CPU scraper execs `getconf CLK_TCK`.
+RUN --mount=type=bind,from=chisel,src=/chisel.tar.gz,target=/tmp/chisel.tar.gz \
+    --mount=type=bind,from=chisel-releases,target=/tmp/chisel-releases \
+    tar -xzf /tmp/chisel.tar.gz -C /usr/local/bin chisel \
+    && mkdir /rootfs \
+    && chisel cut --release /tmp/chisel-releases --arch "${TARGETARCH}" --root /rootfs \
+        base-files_base base-files_release-info base-files_chisel ca-certificates_data libc6_libs libc-bin_getconf
+
+FROM ${DOCKER_REGISTRY}/library/golang:1.27 AS agent-builder
+
+ARG NGINX_AGENT_BRANCH
+
+# Build nginx-agent from source
+RUN --mount=type=secret,id=goproxy,env=GOPROXY,required=false \
+    mkdir /agent \
+    && if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
+        git clone --branch "${NGINX_AGENT_BRANCH}" --depth 1 https://github.com/nginx/agent.git /tmp/agent \
+        && make -C /tmp/agent build \
+        && cp /tmp/agent/build/nginx-agent /tmp/agent/nginx-agent.conf /agent/; \
+    fi
+
+# Installs the packages with apt, then stages them and the libraries they link into /rootfs.
+FROM ${DOCKER_REGISTRY}/library/ubuntu:${UBUNTU_VERSION} AS rootfs
 
 ARG NGINX_PLUS_VERSION=R37.3
 # renovate: datasource=github-tags depName=nginx/agent
 ARG NGINX_AGENT_VERSION=v3.13.0
 ARG NGINX_AGENT_BRANCH
-ARG APP_PROTECT_VERSION=37.3.5.777
+ARG APP_PROTECT_VERSION=37.3+5.777
 ARG INCLUDE_NAP_WAF=false
-ARG NJS_DIR
-ARG NGINX_CONF_DIR
-ARG BUILD_AGENT
 ARG RUST_MODULES_DIR
 ARG TARGETARCH
 
@@ -30,102 +81,106 @@ ARG NGINX_AGENT_PKG_HOST=pkgs.nginx.com
 ARG NAP_WAF_PKG_HOST=pkgs.nginx.com
 
 ARG F5_REPO_HOST
-ARG F5_ALPINE_REPO
+ARG F5_UBUNTU_REPO
+ARG F5_UBUNTU_PORTS_REPO
 
-RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
-    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
-    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
-    /tmp/f5-repo.sh setup \
-    && apk upgrade --no-cache zlib \
-    && /tmp/f5-repo.sh restore
+ENV DEBIAN_FRONTEND=noninteractive
 
 # The package hosts can also be overridden by the optional nginx-pkg-hosts
 # secret, a file of NAME=host lines, which wins over the build args. A release
 # builds from an internal package host that must not appear in the published
 # image: a secret, unlike a build arg, is recorded in neither the image
-# history nor its provenance. With the secret, the package sources go to a
-# file of their own that apk reads for this install only, so the image's
-# /etc/apk/repositories does not name them either; without it, they are
-# appended to /etc/apk/repositories as they always have been.
+# history nor its provenance, and the apt files naming the hosts are removed
+# before the step ends.
 RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
+    --mount=type=bind,from=base-rootfs,src=/etc/ssl/certs/ca-certificates.crt,target=/tmp/ca.crt \
+    --mount=type=bind,from=nginx-files,src=nginx_signing.key,target=/usr/share/keyrings/nginx.asc \
     --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
     --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
-    --mount=type=secret,id=nginx-repo.crt,dst=/etc/apk/cert.pem,mode=0644 \
-    --mount=type=secret,id=nginx-repo.key,dst=/etc/apk/cert.key,mode=0644 \
     --mount=type=secret,id=nginx-pkg-hosts,required=false \
-    --mount=type=bind,from=nginx-files,src=nginx_signing.rsa.pub,target=/etc/apk/keys/nginx_signing.rsa.pub \
+    --mount=type=secret,id=nginx-repo.crt,dst=/etc/ssl/nginx/nginx-repo.crt,mode=0644 \
+    --mount=type=secret,id=nginx-repo.key,dst=/etc/ssl/nginx/nginx-repo.key,mode=0644 \
     /tmp/f5-repo.sh setup \
-    && addgroup -g 1001 -S nginx \
-    && adduser -S -D -H -u 101 -h /var/cache/nginx -s /sbin/nologin -G nginx -g nginx nginx \
-    && repos=/etc/apk/repositories \
-    && if [ -f /run/secrets/nginx-pkg-hosts ]; then \
-           . /run/secrets/nginx-pkg-hosts \
-           && repos=/tmp/repositories \
-           && cp /etc/apk/repositories "${repos}"; \
-       fi \
-    && alpine="v$(grep -E -o '^[0-9]+\.[0-9]+' /etc/alpine-release)" \
-    && printf "%s\n" "https://${NGINX_PLUS_PKG_HOST}/plus/${NGINX_PLUS_VERSION}/alpine/${alpine}/main" >> "${repos}" \
-    && printf "%s\n" "https://${NGINX_AGENT_PKG_HOST}/nginx-agent/alpine/${alpine}/main" >> "${repos}" \
+    && apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && if [ -f /run/secrets/nginx-pkg-hosts ]; then . /run/secrets/nginx-pkg-hosts; fi \
+    && . /etc/os-release \
+    && printf 'deb [signed-by=/usr/share/keyrings/nginx.asc] https://%s %s %s\n' \
+        "${NGINX_PLUS_PKG_HOST}/plus/${NGINX_PLUS_VERSION}/ubuntu" "${VERSION_CODENAME}" nginx-plus \
+        "${NGINX_AGENT_PKG_HOST}/nginx-agent/ubuntu" "${VERSION_CODENAME}" agent \
+        > /etc/apt/sources.list.d/nginx.list \
     && if [ "${INCLUDE_NAP_WAF}" = "true" ]; then \
-           printf "%s\n" "https://${NAP_WAF_PKG_HOST}/app-protect-x-plus/alpine/${alpine}/main" >> "${repos}" \
-           && apk add --no-cache --repositories-file "${repos}" app-protect-module-plus~=${APP_PROTECT_VERSION}; \
+           printf 'deb [signed-by=/usr/share/keyrings/nginx.asc] https://%s %s nginx-plus\n' \
+               "${NAP_WAF_PKG_HOST}/app-protect-x-plus/ubuntu" "${VERSION_CODENAME}" >> /etc/apt/sources.list.d/nginx.list; \
        fi \
-    && apk add --no-cache --repositories-file "${repos}" nginx-plus nginx-plus-module-njs nginx-plus-module-otel \
+    && for host in "${NGINX_PLUS_PKG_HOST}" "${NGINX_AGENT_PKG_HOST}" "${NAP_WAF_PKG_HOST}"; do \
+           printf 'Acquire::https::%s::%s "/etc/ssl/nginx/nginx-repo.%s";\n' \
+               "${host}" SslCert crt "${host}" SslKey key; \
+       done > /etc/apt/apt.conf.d/90nginx-repo \
+    && apt-get update \
+    && if [ "${INCLUDE_NAP_WAF}" = "true" ]; then \
+           apt-get install -y --no-install-recommends "app-protect-module-plus=${APP_PROTECT_VERSION}*"; \
+       fi \
+    && apt-get install -y --no-install-recommends nginx-plus nginx-plus-module-njs nginx-plus-module-otel \
     && if [ -z "${NGINX_AGENT_BRANCH}" ]; then \
-           apk add --no-cache --repositories-file "${repos}" nginx-agent=${NGINX_AGENT_VERSION#v}; \
+           apt-get install -y --no-install-recommends "nginx-agent=${NGINX_AGENT_VERSION#v}*"; \
        fi \
-    && rm -f /tmp/repositories \
+    && rm -rf /etc/apt/sources.list.d/nginx.list /etc/apt/apt.conf.d/90nginx-repo /var/lib/apt/lists/* \
     && /tmp/f5-repo.sh restore
 
-# Build nginx-agent from source
-RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
-    --mount=type=secret,id=goproxy,env=GOPROXY,required=false \
-    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
-    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
-    /tmp/f5-repo.sh setup \
+COPY --from=base-rootfs /rootfs/ /rootfs/
+COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libai_guardrails.so ${RUST_MODULES_DIR}/${TARGETARCH}/libinference.so /rootfs/usr/lib/nginx/modules/
+
+# The image has no shell or package manager, so everything nginx needs at runtime is laid out here.
+RUN --mount=type=bind,source=build/scripts/stage-rootfs.sh,target=/tmp/stage-rootfs.sh \
+    --mount=type=bind,from=agent-builder,src=/agent,target=/tmp/agent \
+    packages="nginx-plus nginx-plus-module-njs nginx-plus-module-otel" \
+    # app-protect-module-plus is a metapackage; the module itself is in nginx-plus-module-appprotect.
+    && if [ "${INCLUDE_NAP_WAF}" = "true" ]; then \
+           packages="${packages} app-protect-module-plus nginx-plus-module-appprotect app-protect-plugin"; \
+       fi \
     && if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
-        apk add --no-cache git go make \
-        && /tmp/f5-repo.sh restore \
-        && git clone --branch ${NGINX_AGENT_BRANCH} --depth 1 https://github.com/nginx/agent.git /tmp/agent \
-        && cd /tmp/agent \
-        && make build \
-        && cp /tmp/agent/build/nginx-agent /usr/bin/nginx-agent \
-        && mkdir -p /etc/nginx-agent \
-        && cp /tmp/agent/nginx-agent.conf /etc/nginx-agent/ \
-        && cd / \
-        && rm -rf /tmp/agent \
-        && apk del git go make; \
-    else \
-        /tmp/f5-repo.sh restore; \
-    fi
-
-RUN --mount=type=bind,source=build/scripts/f5-repo.sh,target=/tmp/f5-repo.sh \
-    --mount=type=secret,id=f5-repo-user,env=F5_REPO_USER,required=false \
-    --mount=type=secret,id=f5-repo-token,env=F5_REPO_TOKEN,required=false \
-    /tmp/f5-repo.sh setup \
-    && apk add --no-cache bash ca-certificates \
-    && /tmp/f5-repo.sh restore \
-    && mkdir -p /usr/lib/nginx/modules \
+           install -D -m 0755 /tmp/agent/nginx-agent /rootfs/usr/bin/nginx-agent \
+           && install -D -m 0644 /tmp/agent/nginx-agent.conf /rootfs/etc/nginx-agent/nginx-agent.conf; \
+       else \
+           packages="${packages} nginx-agent"; \
+       fi \
+    && sh /tmp/stage-rootfs.sh /rootfs ${packages} \
+    && printf '%s\n' 'root:x:0:0:root:/root:/usr/sbin/nologin' \
+        'nginx:x:101:1001:nginx:/var/cache/nginx:/usr/sbin/nologin' \
+        'nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin' > /rootfs/etc/passwd \
+    && printf '%s\n' 'root:x:0:' 'nginx:x:1001:' 'nogroup:x:65534:' > /rootfs/etc/group \
+    && mkdir -p /rootfs/run/nginx /rootfs/var/cache/nginx /rootfs/var/lib/nginx /rootfs/var/log/nginx \
     # forward request and error logs to docker log collector
-    && ln -sf /dev/stdout /var/log/nginx/access.log \
-    && ln -sf /dev/stderr /var/log/nginx/error.log
+    && ln -sf /dev/stdout /rootfs/var/log/nginx/access.log \
+    && ln -sf /dev/stderr /rootfs/var/log/nginx/error.log \
+    # the control plane points nginx at /etc/ssl/cert.pem for the system CA bundle
+    && ln -s certs/ca-certificates.crt /rootfs/etc/ssl/cert.pem \
+    # Create empty /run/.containerenv file so agent can identify that it's running in a container
+    && touch /rootfs/run/.containerenv \
+    && chown -R 101:1001 /rootfs/etc/nginx /rootfs/var/cache/nginx /rootfs/var/lib/nginx /rootfs/run/nginx
 
-COPY build/entrypoint.sh /agent/entrypoint.sh
-COPY ${NJS_DIR}/ /usr/lib/nginx/modules/njs/
-COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libai_guardrails.so /usr/lib/nginx/modules/libai_guardrails.so
-COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libinference.so /usr/lib/nginx/modules/libinference.so
-COPY ${NGINX_CONF_DIR}/nginx-plus.conf /etc/nginx/nginx.conf
-COPY ${NGINX_CONF_DIR}/grpc-error-locations.conf /etc/nginx/grpc-error-locations.conf
-COPY ${NGINX_CONF_DIR}/grpc-error-pages.conf /etc/nginx/grpc-error-pages.conf
+FROM scratch
 
-# Create empty /run/.containerenv file so agent can identify that it's running in a container
-RUN mkdir -p /run && touch /run/.containerenv
+ARG INCLUDE_NAP_WAF=false
+ARG NJS_DIR
+ARG NGINX_CONF_DIR
+ARG BUILD_AGENT
 
-RUN chown -R 101:1001 /etc/nginx /var/cache/nginx /var/lib/nginx
+COPY --link --from=rootfs /rootfs/ /
+COPY --link --from=supervisor-builder /nginx-supervisor /usr/bin/nginx-supervisor
+COPY --link ${NJS_DIR}/ /usr/lib/nginx/modules/njs/
+COPY --link --chown=101:1001 ${NGINX_CONF_DIR}/nginx-plus.conf /etc/nginx/nginx.conf
+COPY --link --chown=101:1001 ${NGINX_CONF_DIR}/grpc-error-locations.conf /etc/nginx/grpc-error-locations.conf
+COPY --link --chown=101:1001 ${NGINX_CONF_DIR}/grpc-error-pages.conf /etc/nginx/grpc-error-pages.conf
+
+# A scratch image has no PATH, and the agent finds the binaries it execs through it.
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 USER 101:1001
 
 LABEL org.nginx.ngf.image.build.agent="${BUILD_AGENT}"
 
 ENV USE_NAP_WAF=${INCLUDE_NAP_WAF}
-ENTRYPOINT ["/agent/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/nginx-supervisor"]
