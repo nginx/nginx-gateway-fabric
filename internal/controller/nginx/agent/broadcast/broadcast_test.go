@@ -3,7 +3,6 @@ package broadcast_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	. "github.com/onsi/gomega"
 
@@ -18,9 +17,6 @@ func TestSubscribe(t *testing.T) {
 
 	subscriber := broadcaster.Subscribe()
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
-
-	// Give time for subscription to be processed by the subscriber goroutine
-	time.Sleep(10 * time.Millisecond)
 
 	message := broadcast.NginxAgentMessage{
 		ConfigVersion: "v1",
@@ -54,9 +50,6 @@ func TestSubscribe_MultipleListeners(t *testing.T) {
 
 	g.Expect(subscriber1.ID).NotTo(BeEmpty())
 	g.Expect(subscriber2.ID).NotTo(BeEmpty())
-
-	// Give time for both subscriptions to be processed by the subscriber goroutine
-	time.Sleep(10 * time.Millisecond)
 
 	message := broadcast.NginxAgentMessage{
 		ConfigVersion: "v1",
@@ -160,9 +153,6 @@ func TestShutdown_ContextCancelAfterListenerReceivedMessage(t *testing.T) {
 	subscriber := broadcaster.Subscribe()
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
 
-	// Give time for subscription to be processed by the subscriber goroutine
-	time.Sleep(10 * time.Millisecond)
-
 	message := broadcast.NginxAgentMessage{
 		ConfigVersion: "v1",
 		Type:          broadcast.ConfigApplyRequest,
@@ -194,9 +184,6 @@ func TestCancelSubscription_UnblocksPublisherListenerReceivedMessage(t *testing.
 
 	subscriber := broadcaster.Subscribe()
 	g.Expect(subscriber.ID).NotTo(BeEmpty())
-
-	// Give time for subscription to be processed by the subscriber goroutine
-	time.Sleep(10 * time.Millisecond)
 
 	message := broadcast.NginxAgentMessage{
 		ConfigVersion: "v1",

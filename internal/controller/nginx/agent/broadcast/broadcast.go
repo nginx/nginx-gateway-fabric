@@ -23,6 +23,7 @@ type Broadcaster interface {
 type SubscriberChannels struct {
 	ListenCh   <-chan NginxAgentMessage
 	ResponseCh chan<- struct{}
+	Done       <-chan struct{}
 	ID         string
 }
 
@@ -37,7 +38,6 @@ type storedChannels struct {
 	// down. It is a child of the broadcaster context, so it will also be canceled on shutdown.
 	listenerCtx context.Context
 	cancel      context.CancelFunc
-	id          string
 }
 
 // DeploymentBroadcaster sends out a signal when an nginx Deployment has updated
@@ -46,74 +46,63 @@ type storedChannels struct {
 // the configuration was successfully applied.
 type DeploymentBroadcaster struct {
 	publishCh chan NginxAgentMessage
-	subCh     chan storedChannels
-	unsubCh   chan string
 	listeners map[string]storedChannels
 	// doneCh carries the number of listeners that acknowledged the in-flight message once
 	// publishing completes
 	doneCh chan int32
 	// broadcasterCtx is the main context for the broadcaster, which is canceled on shutdown.
 	// It is the parent context for all listener contexts.
-	broadcasterCtx    context.Context
-	broadcasterCancel context.CancelFunc
+	broadcasterCtx context.Context
 	// mu protects the listeners map. It is needed for concurrent access to
-	// the listeners map in the publisher and subscriber goroutines.
+	// the listeners map in the publisher and subscription handlers.
 	mu sync.RWMutex
 }
 
 // NewDeploymentBroadcaster returns a new instance of a DeploymentBroadcaster.
 func NewDeploymentBroadcaster(ctx context.Context) *DeploymentBroadcaster {
-	broadcasterCtx, broadcasterCancel := context.WithCancel(ctx)
-
 	broadcaster := &DeploymentBroadcaster{
-		listeners:         make(map[string]storedChannels),
-		publishCh:         make(chan NginxAgentMessage),
-		subCh:             make(chan storedChannels),
-		unsubCh:           make(chan string),
-		doneCh:            make(chan int32),
-		broadcasterCtx:    broadcasterCtx,
-		broadcasterCancel: broadcasterCancel,
+		listeners:      make(map[string]storedChannels),
+		publishCh:      make(chan NginxAgentMessage),
+		doneCh:         make(chan int32),
+		broadcasterCtx: ctx,
 	}
-
-	go broadcaster.subscriber()
 	go broadcaster.publisher()
-
 	return broadcaster
 }
 
-// Subscribe allows a listener to subscribe to broadcast messages. It returns the channel
-// to listen on for messages, as well as a channel to respond on.
+// CancelSubscription removes a Subscriber and unblocks a pending publisher.
+func (b *DeploymentBroadcaster) CancelSubscription(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if channels, exists := b.listeners[id]; exists {
+		channels.cancel()
+		delete(b.listeners, id)
+	}
+}
+
+// Subscribe returns channels for receiving messages and acknowledging each message.
+// Registration is synchronous so an initial configuration apply cannot finish
+// before the subscriber is visible to the next publisher.
 func (b *DeploymentBroadcaster) Subscribe() SubscriberChannels {
 	listenCh := make(chan NginxAgentMessage)
 	responseCh := make(chan struct{})
 	id := string(uuid.NewUUID())
-	// Create listener context as child of broadcaster context
-
 	listenerCtx, cancel := context.WithCancel(b.broadcasterCtx)
 
-	subscriberChans := SubscriberChannels{
-		ID:         id,
-		ListenCh:   listenCh,
-		ResponseCh: responseCh,
-	}
-	storedChans := storedChannels{
-		id:          id,
-		listenCh:    listenCh,
-		responseCh:  responseCh,
-		listenerCtx: listenerCtx,
-		cancel:      cancel,
+	channels := SubscriberChannels{
+		ID: id, ListenCh: listenCh, ResponseCh: responseCh, Done: listenerCtx.Done(),
 	}
 
-	select {
-	case <-b.broadcasterCtx.Done():
-		// Broadcaster is shutting down or already shut down. Returns channels so the caller
-		// can still interact with them while shutting down.
-		return subscriberChans
-	case b.subCh <- storedChans:
-		// Subscription sent successfully
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if listenerCtx.Err() == nil {
+		b.listeners[id] = storedChannels{
+			listenCh: listenCh, responseCh: responseCh, listenerCtx: listenerCtx, cancel: cancel,
+		}
+	} else {
+		cancel()
 	}
-
-	return subscriberChans
+	return channels
 }
 
 // Send the message to all listeners. Wait for all listeners to respond.
@@ -135,49 +124,9 @@ func (b *DeploymentBroadcaster) Send(message NginxAgentMessage) bool {
 	}
 }
 
-// CancelSubscription removes a Subscriber from the channel list.
-func (b *DeploymentBroadcaster) CancelSubscription(id string) {
-	select {
-	case b.unsubCh <- id:
-	case <-b.broadcasterCtx.Done():
-		// Broadcaster is shutting down or already shut down; avoid blocking send.
-		return
-	}
-}
-
-// subscriber handles subscription management and stop conditions. It is responsible for cleaning up resources
-// on shutdown/function return, specifically by canceling the broadcaster context (and thus all listener
-// contexts) to unblock any pending publisher goroutines.
-func (b *DeploymentBroadcaster) subscriber() {
-	// Canceling the broadcaster context will cancel all listener contexts since they are children,
-	// which will unblock any publishers waiting on those contexts.
-	defer b.broadcasterCancel()
-
-	for {
-		select {
-		case <-b.broadcasterCtx.Done():
-			return
-		case channels := <-b.subCh:
-			b.mu.Lock()
-			b.listeners[channels.id] = channels
-			b.mu.Unlock()
-		case id := <-b.unsubCh:
-			b.mu.Lock()
-			if channels, exists := b.listeners[id]; exists {
-				// Cancel listener's context to unblock publisher
-				channels.cancel()
-				delete(b.listeners, id)
-			}
-			b.mu.Unlock()
-		}
-	}
-}
-
 // publisher handles message publishing.
 func (b *DeploymentBroadcaster) publisher() {
-	// Due to the split between the subscription management and publishing,
-	// every blocking select in this function needs a way to be unblocked
-	// by the subscriber function.
+	// Cancellation must unblock every pending publisher.
 	for {
 		select {
 		case <-b.broadcasterCtx.Done():
@@ -195,25 +144,7 @@ func (b *DeploymentBroadcaster) publisher() {
 			var wg sync.WaitGroup
 			for _, channels := range currentListeners {
 				wg.Go(func() {
-					select {
-					case <-channels.listenerCtx.Done():
-						return
-					case <-b.broadcasterCtx.Done():
-						return
-					case channels.listenCh <- msg:
-						// Message sent successfully, now wait for response in next select
-					}
-
-					select {
-					case <-channels.listenerCtx.Done():
-						return
-					case <-b.broadcasterCtx.Done():
-						return
-					case <-channels.responseCh:
-						// Response received, count as acknowledged
-						acked.Add(1)
-						return
-					}
+					b.sendToListener(channels, msg, &acked)
 				})
 			}
 			wg.Wait()
@@ -253,4 +184,29 @@ type NginxAgentMessage struct {
 	FileOverviews []*pb.File
 	// Type defines the type of message to be sent.
 	Type MessageType
+}
+
+func (b *DeploymentBroadcaster) sendToListener(
+	channels storedChannels,
+	msg NginxAgentMessage,
+	acked *atomic.Int32,
+) {
+	select {
+	case <-channels.listenerCtx.Done():
+		return
+	case <-b.broadcasterCtx.Done():
+		return
+	case channels.listenCh <- msg:
+		// Message sent successfully, now wait for response in next select
+	}
+
+	select {
+	case <-channels.listenerCtx.Done():
+		return
+	case <-b.broadcasterCtx.Done():
+		return
+	case <-channels.responseCh:
+		// Response received, count as acknowledged
+		acked.Add(1)
+	}
 }

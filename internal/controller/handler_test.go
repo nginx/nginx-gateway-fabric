@@ -665,6 +665,84 @@ var _ = Describe("eventHandler", func() {
 				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
 			})
 
+			It("cancels a pending retry when only a business error remains", func() {
+				depNsName := types.NamespacedName{}
+				deployment := handler.cfg.nginxDeployments.LoadOrStore(ctx, depNsName, "gateway")
+				handler.cfg.configRetry.backoff.Duration = time.Hour
+				handler.cfg.configRetry.Reconcile(depNsName, errors.New("apply failed"))
+				deployment.SetLatestUpstreamError(errors.New("existing upstream error"))
+
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).ToNot(HaveKey(depNsName))
+
+				deployment.SetLatestUpstreamError(nil)
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).ToNot(HaveKey(depNsName))
+			})
+
+			It("does not rearm a fired retry after configuration recovers", func() {
+				depNsName := types.NamespacedName{}
+				deployment := handler.cfg.nginxDeployments.LoadOrStore(ctx, depNsName, "gateway")
+				deployment.SetLatestConfigError(errors.New("apply failed"))
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Eventually(retryEventCh).Should(Receive(Equal(events.ConfigRetryEvent{Deployment: depNsName})))
+
+				deployment.SetLatestConfigError(nil)
+				deployment.SetLatestUpstreamError(errors.New("upstream failed"))
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Consistently(retryEventCh).ShouldNot(Receive())
+				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
+
+				deployment.SetLatestUpstreamError(nil)
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
+			})
+
+			It("keeps initial replay registration ordered after retry reconciliation", func() {
+				depNsName := types.NamespacedName{}
+				deployment := handler.cfg.nginxDeployments.LoadOrStore(ctx, depNsName, "gateway")
+				scheduler := handler.cfg.configRetry
+				scheduler.backoff.Duration = time.Hour
+
+				// Hold the scheduler mutex so the handler cannot complete its
+				// retry decision while we check the initial subscriber's lock.
+				scheduler.mu.Lock()
+				updated := make(chan struct{})
+				done := make(chan struct{})
+				fakeNginxUpdater.UpdateConfigFunc = func(
+					*agent.Deployment, []agent.File, []agent.File, []v1.VolumeMount, []string,
+				) bool {
+					close(updated)
+					return true
+				}
+				go func() {
+					defer close(done)
+					handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				}()
+				defer func() {
+					scheduler.mu.Unlock()
+					Eventually(done).Should(BeClosed())
+				}()
+				Eventually(updated).Should(BeClosed())
+				Consistently(func() bool {
+					if deployment.FileLock.TryRLock() {
+						deployment.FileLock.RUnlock()
+						return true
+					}
+					return false
+				}, 100*time.Millisecond).Should(BeFalse())
+			})
+
+			It("does not start a new periodic retry for an ordinary upstream-only error", func() {
+				depNsName := types.NamespacedName{}
+				deployment := handler.cfg.nginxDeployments.LoadOrStore(ctx, depNsName, "gateway")
+				deployment.SetLatestUpstreamError(errors.New("persistent upstream business error"))
+
+				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
+				Expect(handler.cfg.configRetry.retries).To(BeEmpty())
+				Consistently(retryEventCh).ShouldNot(Receive())
+			})
+
 			It("does not schedule a retry for a Deployment without a config apply error", func() {
 				handler.HandleEventBatch(context.Background(), logr.Discard(), batch)
 

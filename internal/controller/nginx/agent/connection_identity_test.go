@@ -93,7 +93,7 @@ func newIdentityFixture(t *testing.T, g *WithT) identityFixture {
 
 	connTracker := agentgrpc.NewConnectionsTracker()
 	store := NewDeploymentStore(connTracker)
-	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), store, connTracker, status.NewQueue(), nil, nil)
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), store, connTracker, status.NewQueue(), nil, nil, nil)
 	fs := newFileService(logr.Discard(), store, connTracker)
 
 	agentADep := store.LoadOrStore(t.Context(), agentAParent, "gateway-a")
@@ -298,7 +298,7 @@ func TestAgentIdentity_SubscribeRejectsConnectionOfOtherIdentity(t *testing.T) {
 	}
 	store := NewDeploymentStore(connTracker)
 	store.LoadOrStore(t.Context(), agentAParent, "gateway-a")
-	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), store, connTracker, status.NewQueue(), nil, nil)
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), store, connTracker, status.NewQueue(), nil, nil, nil)
 
 	ctx, cancel := context.WithCancel(identityContext(t.Context(), agentBParent))
 	defer cancel()
@@ -321,7 +321,7 @@ func TestAgentIdentity_ReplicasOfOneGatewayStaySeparate(t *testing.T) {
 
 	connTracker := agentgrpc.NewConnectionsTracker()
 	store := NewDeploymentStore(connTracker)
-	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), store, connTracker, status.NewQueue(), nil, nil)
+	cs := newCommandService(logr.Discard(), fake.NewFakeClient(), store, connTracker, status.NewQueue(), nil, nil, nil)
 
 	replica := func(uuid string) grpcContext.GrpcInfo {
 		return grpcContext.GrpcInfo{UUID: uuid, SANamespace: agentAParent.Namespace, SAName: agentAParent.Name}

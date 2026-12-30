@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/metrics/collectors"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/broadcast"
 	agentgrpc "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/grpc"
 	grpcContext "github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/agent/grpc/context"
@@ -30,8 +31,17 @@ import (
 )
 
 const (
-	connectionWaitTimeout = 30 * time.Second
-	nginxContainerName    = "nginx"
+	connectionWaitTimeout   = 30 * time.Second
+	defaultConfigAckTimeout = 30 * time.Second
+	// Stop starting initial replay requests after 45s. An in-flight
+	// request still has its own 30s acknowledgment budget; unfinished replay
+	// continues through the ordinary config retry path.
+	defaultInitialConfigTimeout        = 45 * time.Second
+	defaultInitialUpstreamPollInterval = 500 * time.Millisecond
+	defaultSlowAckThreshold            = 10 * time.Second
+	configPushPhaseInitial             = "initial"
+	configPushPhaseBroadcast           = "broadcast"
+	nginxContainerName                 = "nginx"
 )
 
 //go:generate go tool moq -skip-ensure -pkg agentfakes -out agentfakes/fake_config_retry_scheduler.go . ConfigRetryScheduler
@@ -44,14 +54,18 @@ type ConfigRetryScheduler interface {
 // commandService handles the connection and subscription to the data plane agent.
 type commandService struct {
 	pb.CommandServiceServer
-	nginxDeployments  *DeploymentStore
-	statusQueue       *status.Queue
-	resetConnChan     <-chan struct{}
-	connTracker       agentgrpc.ConnectionsTracker
-	k8sReader         client.Reader
-	configRetry       ConfigRetryScheduler
-	logger            logr.Logger
-	connectionTimeout time.Duration
+	nginxDeployments            *DeploymentStore
+	statusQueue                 *status.Queue
+	resetConnChan               <-chan struct{}
+	connTracker                 agentgrpc.ConnectionsTracker
+	k8sReader                   client.Reader
+	configRetry                 ConfigRetryScheduler
+	metrics                     ConfigPushMetricsCollector
+	logger                      logr.Logger
+	connectionTimeout           time.Duration
+	configAckTimeout            time.Duration
+	initialConfigTimeout        time.Duration
+	initialUpstreamPollInterval time.Duration
 }
 
 func newCommandService(
@@ -62,16 +76,24 @@ func newCommandService(
 	statusQueue *status.Queue,
 	configRetry ConfigRetryScheduler,
 	resetConnChan <-chan struct{},
+	metrics ConfigPushMetricsCollector,
 ) *commandService {
+	if metrics == nil {
+		metrics = collectors.NewControllerNoopCollector()
+	}
 	return &commandService{
-		connectionTimeout: connectionWaitTimeout,
-		k8sReader:         reader,
-		logger:            logger,
-		connTracker:       connTracker,
-		nginxDeployments:  depStore,
-		statusQueue:       statusQueue,
-		configRetry:       configRetry,
-		resetConnChan:     resetConnChan,
+		connectionTimeout:           connectionWaitTimeout,
+		configAckTimeout:            defaultConfigAckTimeout,
+		initialConfigTimeout:        defaultInitialConfigTimeout,
+		initialUpstreamPollInterval: defaultInitialUpstreamPollInterval,
+		k8sReader:                   reader,
+		logger:                      logger,
+		connTracker:                 connTracker,
+		nginxDeployments:            depStore,
+		statusQueue:                 statusQueue,
+		configRetry:                 configRetry,
+		metrics:                     metrics,
+		resetConnChan:               resetConnChan,
 	}
 }
 
@@ -164,8 +186,6 @@ func (cs *commandService) CreateConnection(
 // If any connection or unrecoverable errors occur, return and agent should re-establish a subscription.
 // If errors occur with applying the config, log and put those errors into the status queue to be written
 // to the Gateway status.
-//
-//nolint:gocyclo // could be room for improvement here
 func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error {
 	ctx := in.Context()
 
@@ -191,7 +211,6 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 		)
 		return err
 	}
-	defer deployment.RemovePodStatus(grpcInfo.ConnectionKey())
 
 	cs.logger.Info(
 		"Successfully connected to nginx agent",
@@ -202,6 +221,10 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 
 	msgr := messenger.New(in)
 	go msgr.Run(ctx)
+
+	// Resolve the reported image without blocking concurrent configuration writers.
+	podName := types.NamespacedName{Namespace: conn.ParentName.Namespace, Name: conn.PodName}
+	nginxImage, imageErr := cs.getPodImageVersion(ctx, podName, conn.ParentName, conn.ParentType)
 
 	// Subscribe to broadcaster first, then apply current config before starting event loop
 	// Lock deployment for entire subscription + initial config process to prevent race conditions.
@@ -216,26 +239,53 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	// either the new subscriber gets the lock, subscribes and applies the latest config,
 	// then applies any concurrent updates that come in after the lock is released, or the subscriber gets the lock
 	// after the concurrent update, and applies that latest config in setInitialConfig() after subscribing,
-	// ensuring it doesn't miss any updates. Subscribing first also gives more time for the async subscription
-	// registration to complete before the lock is released.
+	// ensuring it doesn't miss any updates.
+	// Image lookup has finished. Compare against the expected image under this
+	// lock so a concurrent upgrade cannot admit a stale pod. Waiting under the
+	// lock has a 45s admission window and one in-flight acknowledgment (up to 30s).
 	deployment.FileLock.RLock()
+	if imageErr != nil {
+		cs.logAndSendErrorStatus(&grpcInfo, deployment, conn, imageErr)
+		deployment.RemovePodStatus(grpcInfo.ConnectionKey())
+		deployment.FileLock.RUnlock()
+		return grpcStatus.Errorf(codes.FailedPrecondition, "nginx image version validation failed: %s", imageErr.Error())
+	}
 	// subscribe to the deployment broadcaster to get file updates
 	broadcaster := deployment.GetBroadcaster()
 	channels := broadcaster.Subscribe()
 
-	if err := cs.setInitialConfig(ctx, &grpcInfo, deployment, conn, msgr); err != nil {
+	if err := cs.setInitialConfig(ctx, &grpcInfo, deployment, conn, msgr, nginxImage); err != nil {
 		// Cancel subscription BEFORE releasing lock, this should help in cleaning
 		// up any channels or goroutines that are waiting on this subscription.
 		// This should also help in preventing the broadcaster from sending messages to this
 		// subscriber while we're trying to clean up and return due to the error.
+		deployment.RemovePodStatus(grpcInfo.ConnectionKey())
 		broadcaster.CancelSubscription(channels.ID)
 		deployment.FileLock.RUnlock()
 		return err
 	}
 
 	deployment.FileLock.RUnlock()
-	defer broadcaster.CancelSubscription(channels.ID)
+	defer func() {
+		// Remove the departing pod before cancellation releases a publisher.
+		// Retained timeout errors survive the removal. An ordinary disconnect
+		// is not an acknowledgment or a reason to retry a missing pod.
+		deployment.RemovePodStatus(grpcInfo.ConnectionKey())
+		broadcaster.CancelSubscription(channels.ID)
+	}()
 
+	return cs.serveSubscription(ctx, &grpcInfo, deployment, conn, msgr, broadcaster, channels)
+}
+
+func (cs *commandService) serveSubscription(
+	ctx context.Context,
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	broadcaster broadcast.Broadcaster,
+	channels broadcast.SubscriberChannels,
+) error {
 	// pendingCorrelationID tracks the correlation ID of the in-flight broadcast request so that
 	// a stray or duplicate response (e.g. a delayed response from a previous request) can be
 	// distinguished from the actual response to the current request. Without this check, a stray
@@ -244,6 +294,10 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	//
 	// An empty value means there is no broadcast request currently in flight.
 	var pendingCorrelationID string
+	var pendingMsgType broadcast.MessageType
+	var ackStart time.Time
+	var ackTimer subscriptionAckTimer
+	defer ackTimer.stop()
 
 	for {
 		// When a message is received over the ListenCh, it is assumed and required that the
@@ -252,108 +306,69 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 		// must be locked to prevent the deployment files from changing during the transaction.
 		// This means that the lock is held until we receive either an error or response from agent
 		// (via msgr.Errors() or msgr.Messages()) and respond back, finally returning to the event handler
-		// which releases the lock.
+		// which releases the lock. A canceled or failed stream releases the
+		// publisher through CancelSubscription, never by signaling a false ack.
 		select {
 		case <-ctx.Done():
-			if pendingCorrelationID != "" {
-				trySignalBroadcastResponse(channels.ResponseCh)
-			}
 			return grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
 		case <-cs.resetConnChan:
-			if pendingCorrelationID != "" {
-				trySignalBroadcastResponse(channels.ResponseCh)
-			}
 			return grpcStatus.Error(codes.Unavailable, "TLS files updated")
+		case <-channels.Done:
+			return grpcStatus.Error(codes.Aborted, "broadcaster subscription canceled")
 		case msg := <-channels.ListenCh:
-			var req *pb.ManagementPlaneRequest
-			switch msg.Type {
-			case broadcast.ConfigApplyRequest:
-				req = buildRequest(msg.FileOverviews, conn.InstanceID, msg.ConfigVersion)
-				cs.logger.V(1).Info(
-					"Sending configuration to agent",
-					"requestType", msg.Type,
-					"uuid", grpcInfo.UUID,
-					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-					"numberOfFiles", len(msg.FileOverviews),
-				)
-			case broadcast.ContentUpdateRequest:
-				req = buildContentUpdateRequest(msg.FileOverviews, conn.InstanceID)
-				cs.logger.V(1).Info(
-					"Sending file content update to agent",
-					"requestType", msg.Type,
-					"uuid", grpcInfo.UUID,
-					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-					"numberOfFiles", len(msg.FileOverviews),
-				)
-			case broadcast.APIRequest:
-				req = buildPlusAPIRequest(msg.NGINXPlusAction, conn.InstanceID)
-				cs.logger.V(1).Info(
-					"Sending configuration to agent",
-					"requestType", msg.Type,
-					"uuid", grpcInfo.UUID,
-					"correlationId", req.GetMessageMeta().GetCorrelationId(),
-				)
-			default:
-				panic(fmt.Sprintf("unknown request type %d", msg.Type))
+			correlationID, started, remaining, err := cs.sendSubscriptionBroadcast(
+				ctx, grpcInfo, deployment, conn, msgr, broadcaster, channels, msg,
+			)
+			if err != nil {
+				return err
 			}
-
-			if err := msgr.Send(ctx, req); err != nil {
-				cs.logger.Error(err, "Error sending request to agent")
-				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-				trySignalBroadcastResponse(channels.ResponseCh)
-
-				return grpcStatus.Error(codes.Internal, err.Error())
-			}
-
-			// Track this broadcast request to distinguish it from initial config operations.
-			// Only broadcast operations should signal ResponseCh for coordination.
-			pendingCorrelationID = req.GetMessageMeta().GetCorrelationId()
-		case err = <-msgr.Errors():
-			cs.logger.Error(err, "Connection error",
-				"connectionParentType", conn.ParentType, "connectionParentName", conn.ParentName,
-				"uuid", grpcInfo.UUID)
-			deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-			if pendingCorrelationID != "" {
-				trySignalBroadcastResponse(channels.ResponseCh)
-				cs.logger.V(1).Info(
-					"Connection error during pending request, operation failed",
-					"uuid", grpcInfo.UUID,
-				)
-			}
-
-			if errors.Is(err, io.EOF) {
-				return grpcStatus.Error(codes.Aborted, err.Error())
-			}
-			return grpcStatus.Error(codes.Internal, err.Error())
+			pendingCorrelationID, pendingMsgType, ackStart = correlationID, msg.Type, started
+			ackTimer.start(remaining)
+		case <-ackTimer.ch:
+			ackTimer.stop()
+			return cs.handleBroadcastTimeout(
+				grpcInfo,
+				deployment,
+				conn,
+				pendingCorrelationID,
+				time.Since(ackStart),
+				broadcaster,
+				channels.ID,
+			)
+		case err := <-msgr.Errors():
+			return cs.subscriptionConnectionError(grpcInfo, deployment, conn, pendingCorrelationID, err)
 		case msg := <-msgr.Messages():
-			correlationID := msg.GetMessageMeta().GetCorrelationId()
-			if pendingCorrelationID != "" && correlationID != "" && correlationID != pendingCorrelationID {
-				cs.logger.V(1).Info(
-					"Ignoring response with unexpected correlation id, likely stale or duplicate",
-					"wantCorrelationId", pendingCorrelationID,
-					"gotCorrelationId", correlationID,
-					"uuid", grpcInfo.UUID,
+			// The timer and response can become ready together. A response
+			// after the deadline must not clear or count as a successful ack.
+			if pendingCorrelationID != "" && time.Since(ackStart) >= cs.configAckTimeout {
+				return cs.handleBroadcastTimeout(
+					grpcInfo, deployment, conn, pendingCorrelationID, time.Since(ackStart), broadcaster, channels.ID,
 				)
-				continue
 			}
-
-			res := msg.GetCommandResponse()
-			if res.GetStatus() != pb.CommandResponse_COMMAND_STATUS_OK {
-				if isRollbackMessage(res.GetMessage()) {
-					// we don't care about these messages, so ignore them
-					continue
-				}
-				err := fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
-				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-			} else {
-				deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), nil)
+			if !cs.recordSubscriptionResponse(
+				grpcInfo, deployment, msg.GetMessageMeta().GetCorrelationId(), msg.GetCommandResponse(),
+				pendingCorrelationID, pendingMsgType,
+			) {
+				continue
 			}
 
 			// Signal broadcast completion only for tracked broadcast operations.
 			// Initial config responses are ignored to prevent spurious success messages.
 			if pendingCorrelationID != "" {
-				signalBroadcastResponse(ctx, channels.ResponseCh)
+				ackTimer.stop()
+				// Count an acknowledgment only after notifying the waiting publisher.
+				if !signalBroadcastResponse(ctx, channels.ResponseCh, channels.Done) {
+					return grpcStatus.Error(codes.Aborted, "broadcaster subscription canceled")
+				}
+				cs.observeConfigAck(
+					configPushPhaseBroadcast,
+					conn,
+					grpcInfo,
+					pendingCorrelationID,
+					time.Since(ackStart),
+				)
 				pendingCorrelationID = ""
+				ackStart = time.Time{}
 			} else {
 				cs.logger.V(1).Info(
 					"Received response for non-broadcast request (likely initial config)",
@@ -365,17 +380,290 @@ func (cs *commandService) Subscribe(in pb.CommandService_SubscribeServer) error 
 	}
 }
 
-func trySignalBroadcastResponse(responseCh chan<- struct{}) {
-	select {
-	case responseCh <- struct{}{}:
+// subscriptionAckTimer keeps a select case disabled when no acknowledgment is pending.
+type subscriptionAckTimer struct {
+	timer *time.Timer
+	ch    <-chan time.Time
+}
+
+func (t *subscriptionAckTimer) start(timeout time.Duration) {
+	t.stop()
+	t.timer = time.NewTimer(timeout)
+	t.ch = t.timer.C
+}
+
+func (t *subscriptionAckTimer) stop() {
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	t.ch = nil
+}
+
+func (cs *commandService) sendSubscriptionBroadcast(
+	ctx context.Context,
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	broadcaster broadcast.Broadcaster,
+	channels broadcast.SubscriberChannels,
+	msg broadcast.NginxAgentMessage,
+) (string, time.Time, time.Duration, error) {
+	var req *pb.ManagementPlaneRequest
+	switch msg.Type {
+	case broadcast.ConfigApplyRequest:
+		req = buildRequest(msg.FileOverviews, conn.InstanceID, msg.ConfigVersion)
+		cs.logger.V(1).Info(
+			"Sending configuration to agent",
+			"requestType", msg.Type,
+			"uuid", grpcInfo.UUID,
+			"correlationId", req.GetMessageMeta().GetCorrelationId(),
+			"numberOfFiles", len(msg.FileOverviews),
+		)
+	case broadcast.ContentUpdateRequest:
+		req = buildContentUpdateRequest(msg.FileOverviews, conn.InstanceID)
+		cs.logger.V(1).Info(
+			"Sending file content update to agent",
+			"requestType", msg.Type,
+			"uuid", grpcInfo.UUID,
+			"correlationId", req.GetMessageMeta().GetCorrelationId(),
+			"numberOfFiles", len(msg.FileOverviews),
+		)
+	case broadcast.APIRequest:
+		req = buildPlusAPIRequest(msg.NGINXPlusAction, conn.InstanceID)
+		cs.logger.V(1).Info(
+			"Sending configuration to agent",
+			"requestType", msg.Type,
+			"uuid", grpcInfo.UUID,
+			"correlationId", req.GetMessageMeta().GetCorrelationId(),
+		)
 	default:
+		panic(fmt.Sprintf("unknown request type %d", msg.Type))
+	}
+
+	ackStart := time.Now()
+	sendCtx, sendCancel := context.WithTimeout(ctx, cs.configAckTimeout)
+	err := msgr.Send(sendCtx, req)
+	sendCancel()
+	correlationID := req.GetMessageMeta().GetCorrelationId()
+
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(sendCtx.Err(), context.DeadlineExceeded) {
+			return "", time.Time{}, 0, cs.handleBroadcastTimeout(
+				grpcInfo,
+				deployment,
+				conn,
+				req.GetMessageMeta().GetCorrelationId(),
+				time.Since(ackStart),
+				broadcaster,
+				channels.ID,
+			)
+		}
+
+		cs.logger.Error(err, "Error sending request to agent")
+		// A transport failure removes the subscription, unlike an acknowledged
+		// Plus API business error. Subscribe removes this transient pod status
+		// before canceling the subscription. Reconnect replays cached actions,
+		// which are updated by successful desired updates (including when no subscribers remain).
+		deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
+
+		return "", time.Time{}, 0, grpcStatus.Error(codes.Internal, err.Error())
+	}
+
+	// Track this broadcast request to distinguish it from initial config operations.
+	// Only broadcast operations should signal ResponseCh for coordination.
+	remaining := cs.configAckTimeout - time.Since(ackStart)
+	if remaining <= 0 {
+		return "", time.Time{}, 0, cs.handleBroadcastTimeout(
+			grpcInfo,
+			deployment,
+			conn,
+			correlationID,
+			time.Since(ackStart),
+			broadcaster,
+			channels.ID,
+		)
+	}
+	return correlationID, ackStart, remaining, nil
+}
+
+func (cs *commandService) subscriptionConnectionError(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	pendingCorrelationID string,
+	err error,
+) error {
+	cs.logger.Error(err, "Connection error",
+		"connectionParentType", conn.ParentType, "connectionParentName", conn.ParentName,
+		"uuid", grpcInfo.UUID)
+	// As with a failed send, this is a departing connection's transient status,
+	// not an acknowledged upstream response.
+	deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
+	if pendingCorrelationID != "" {
+		cs.logger.V(1).Info(
+			"Connection error during pending request, operation failed",
+			"uuid", grpcInfo.UUID,
+		)
+	}
+
+	if errors.Is(err, io.EOF) {
+		return grpcStatus.Error(codes.Aborted, err.Error())
+	}
+	return grpcStatus.Error(codes.Internal, err.Error())
+}
+
+func (cs *commandService) recordSubscriptionResponse(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	correlationID string,
+	res *pb.CommandResponse,
+	pendingCorrelationID string,
+	pendingMsgType broadcast.MessageType,
+) bool {
+	if pendingCorrelationID != "" && correlationID != "" && correlationID != pendingCorrelationID {
+		cs.logger.V(1).Info(
+			"Ignoring response with unexpected correlation id, likely stale or duplicate",
+			"wantCorrelationId", pendingCorrelationID,
+			"gotCorrelationId", correlationID,
+			"uuid", grpcInfo.UUID,
+		)
+		return false
+	}
+
+	var err error
+	if res.GetStatus() != pb.CommandResponse_COMMAND_STATUS_OK {
+		if isRollbackMessage(res.GetMessage()) {
+			// we don't care about these messages, so ignore them
+			return false
+		}
+		err = fmt.Errorf("msg: %s; error: %s", res.GetMessage(), res.GetError())
+	}
+	if pendingCorrelationID != "" && pendingMsgType == broadcast.APIRequest {
+		deployment.recordUpstreamResponse(grpcInfo.ConnectionKey(), err)
+	} else {
+		deployment.recordSubscriptionResponse(grpcInfo.ConnectionKey(), err, pendingCorrelationID != "")
+	}
+	return true
+}
+
+func (cs *commandService) handleBroadcastTimeout(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	correlationID string,
+	elapsed time.Duration,
+	broadcaster broadcast.Broadcaster,
+	subscriptionID string,
+) error {
+	timeoutErr := fmt.Errorf("timed out waiting for agent configuration acknowledgment after %s", cs.configAckTimeout)
+	err := cs.handleConfigAckTimeout(
+		grpcInfo, deployment, conn, correlationID, elapsed, configPushPhaseBroadcast, timeoutErr,
+	)
+	// Record the failure before canceling so Send cannot complete with a clean
+	// status. Do not count the timed-out pod as acknowledged.
+	broadcaster.CancelSubscription(subscriptionID)
+	return err
+}
+
+func (cs *commandService) handleInitialConfigTimeout(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	correlationID string,
+	elapsed time.Duration,
+) error {
+	timeoutErr := fmt.Errorf(
+		"timed out waiting for initial agent configuration acknowledgment after %s", cs.configAckTimeout,
+	)
+	return cs.handleConfigAckTimeout(
+		grpcInfo, deployment, conn, correlationID, elapsed, configPushPhaseInitial, timeoutErr,
+	)
+}
+
+func (cs *commandService) handleConfigAckTimeout(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	correlationID string,
+	elapsed time.Duration,
+	phase string,
+	timeoutErr error,
+) error {
+	cs.logger.Error(
+		timeoutErr,
+		"Timed out waiting for nginx agent configuration acknowledgment",
+		"phase", phase,
+		"connectionParentType", conn.ParentType,
+		"connectionParentName", conn.ParentName,
+		"uuid", grpcInfo.UUID,
+		"correlationId", correlationID,
+		"elapsed", elapsed.String(),
+	)
+	cs.metrics.IncConfigPushTimeout(phase)
+	cs.recordConfigPushTimeout(grpcInfo, deployment, conn, timeoutErr)
+	return grpcStatus.Error(codes.DeadlineExceeded, timeoutErr.Error())
+}
+
+func (cs *commandService) recordConfigPushTimeout(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	timeoutErr error,
+) {
+	deployment.recordConfigPushTimeout(grpcInfo.ConnectionKey(), timeoutErr, func(configErr error) {
+		cs.enqueueConfigStatus(deployment, conn, configErr)
+		if cs.configRetry != nil {
+			cs.configRetry.Reconcile(conn.ParentName, configErr)
+		}
+	})
+}
+
+func (cs *commandService) enqueueConfigStatus(deployment *Deployment, conn *agentgrpc.Connection, configErr error) {
+	if cs.statusQueue != nil {
+		cs.statusQueue.Enqueue(&status.QueueObject{
+			Deployment: status.Deployment{
+				NamespacedName: conn.ParentName,
+				GatewayName:    deployment.gatewayName,
+			},
+			Error:             configErr,
+			UpdateType:        status.UpdateAll,
+			NginxConfigPushed: true,
+		})
 	}
 }
 
-func signalBroadcastResponse(ctx context.Context, responseCh chan<- struct{}) {
+func (cs *commandService) observeConfigAck(
+	phase string,
+	conn *agentgrpc.Connection,
+	grpcInfo *grpcContext.GrpcInfo,
+	correlationID string,
+	elapsed time.Duration,
+) {
+	cs.metrics.ObserveConfigAckDuration(phase, elapsed)
+	if elapsed >= defaultSlowAckThreshold {
+		cs.logger.Info(
+			"Slow nginx agent configuration acknowledgment",
+			"phase", phase,
+			"connectionParentType", conn.ParentType,
+			"connectionParentName", conn.ParentName,
+			"uuid", grpcInfo.UUID,
+			"correlationId", correlationID,
+			"elapsed", elapsed.String(),
+			"threshold", defaultSlowAckThreshold.String(),
+		)
+	}
+}
+
+func signalBroadcastResponse(ctx context.Context, responseCh chan<- struct{}, done <-chan struct{}) bool {
 	select {
 	case responseCh <- struct{}{}:
+		return true
+	case <-done:
+		return false
 	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -430,18 +718,16 @@ func (cs *commandService) setInitialConfig(
 	deployment *Deployment,
 	conn *agentgrpc.Connection,
 	msgr messenger.Messenger,
+	nginxImage string,
 ) error {
-	podName := types.NamespacedName{Namespace: conn.ParentName.Namespace, Name: conn.PodName}
-	if err := cs.validatePodImageVersion(
-		ctx,
-		podName,
-		conn.ParentName,
-		conn.ParentType,
-		deployment.imageVersion,
-	); err != nil {
+	if err := cs.validatePodImageVersion(conn.ParentName, nginxImage, deployment.imageVersion); err != nil {
 		cs.logAndSendErrorStatus(grpcInfo, deployment, conn, err)
 		return grpcStatus.Errorf(codes.FailedPrecondition, "nginx image version validation failed: %s", err.Error())
 	}
+
+	// Never cut short an already sent request, since reconnecting would have
+	// to replay the same prefix again.
+	phaseDeadline := time.Now().Add(cs.initialConfigTimeout)
 
 	fileOverviews, configVersion := deployment.GetFileOverviews()
 
@@ -454,85 +740,180 @@ func (cs *commandService) setInitialConfig(
 	)
 
 	initialConfigReq := buildRequest(fileOverviews, conn.InstanceID, configVersion)
-	if err := msgr.Send(ctx, initialConfigReq); err != nil {
-		cs.logAndSendErrorStatus(grpcInfo, deployment, conn, err)
-
-		return grpcStatus.Error(codes.Internal, err.Error())
+	applyErr, connErr := cs.sendAndWaitInitialConfig(ctx, grpcInfo, deployment, conn, msgr, initialConfigReq)
+	if connErr != nil {
+		return connErr
 	}
 
-	applyErr, connErr := cs.waitForInitialConfigApply(ctx, msgr, initialConfigReq.GetMessageMeta().GetCorrelationId())
+	upstreamErrs, upstreamConnErr := cs.applyInitialNGINXPlusActions(ctx, grpcInfo, deployment, conn, msgr, phaseDeadline)
+	if upstreamConnErr != nil && !errors.Is(upstreamConnErr, errInitialConfigDeadline) {
+		return upstreamConnErr
+	}
+
+	var deferredReplayErr error
+	if errors.Is(upstreamConnErr, errInitialConfigDeadline) {
+		// There is no in-flight acknowledgment. Stay subscribed and let the
+		// ordinary config retry replay the remaining desired upstream actions.
+		deferredReplayErr = errors.Join(append(upstreamErrs, upstreamConnErr)...)
+	}
+	cs.finishInitialConfig(grpcInfo, deployment, conn, applyErr, errors.Join(upstreamErrs...), deferredReplayErr)
+	return nil
+}
+
+func (cs *commandService) finishInitialConfig(
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	applyErr, upstreamErr, deferredReplayErr error,
+) {
+	if deferredReplayErr != nil {
+		cs.logger.Error(
+			deferredReplayErr, "Initial upstream replay budget exhausted; scheduling retry", "uuid", grpcInfo.UUID,
+		)
+	} else {
+		cs.logInitialConfigResult(grpcInfo, conn, errors.Join(applyErr, upstreamErr))
+	}
+
+	deployment.finishInitialConfig(grpcInfo.ConnectionKey(), applyErr, upstreamErr, deferredReplayErr,
+		func(configErr error) {
+			cs.enqueueConfigStatus(deployment, conn, configErr)
+		},
+		func(retryErr error) {
+			if cs.configRetry != nil {
+				cs.configRetry.Reconcile(conn.ParentName, retryErr)
+			}
+		},
+	)
+}
+
+var errInitialConfigDeadline = errors.New("initial configuration phase deadline exceeded")
+
+// initialAckTimedOut distinguishes a control-plane deadline from remote cancellation.
+func initialAckTimedOut(ctx, ackCtx context.Context) bool {
+	return ctx.Err() == nil && errors.Is(ackCtx.Err(), context.DeadlineExceeded)
+}
+
+func (cs *commandService) sendAndWaitInitialConfig(
+	ctx context.Context,
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	req *pb.ManagementPlaneRequest,
+) (applyErr error, connErr error) {
+	correlationID := req.GetMessageMeta().GetCorrelationId()
+	initialCtx, cancel := context.WithTimeout(ctx, cs.configAckTimeout)
+	defer cancel()
+	start := time.Now()
+
+	if err := msgr.Send(initialCtx, req); err != nil {
+		if initialAckTimedOut(ctx, initialCtx) {
+			return nil, cs.handleInitialConfigTimeout(grpcInfo, deployment, conn, correlationID, time.Since(start))
+		}
+		cs.logAndSendErrorStatus(grpcInfo, deployment, conn, err)
+
+		return nil, grpcStatus.Error(codes.Internal, err.Error())
+	}
+
+	applyErr, connErr = cs.waitForInitialConfigApply(initialCtx, msgr, correlationID)
 	if connErr != nil {
+		if initialAckTimedOut(ctx, initialCtx) {
+			return nil, cs.handleInitialConfigTimeout(grpcInfo, deployment, conn, correlationID, time.Since(start))
+		}
 		cs.logger.Error(
 			connErr, "Error setting initial configuration",
 			"uuid", grpcInfo.UUID,
 		)
 
-		return connErr
+		return nil, connErr
 	}
 
-	errs := []error{applyErr}
+	cs.observeConfigAck(configPushPhaseInitial, conn, grpcInfo, correlationID, time.Since(start))
+	return applyErr, nil
+}
+
+func (cs *commandService) applyInitialNGINXPlusActions(
+	ctx context.Context,
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	phaseDeadline time.Time,
+) ([]error, error) {
+	var errs []error
 	for _, action := range deployment.GetNGINXPlusActions() {
-		// retry the API update request because sometimes nginx isn't quite ready after the config apply reload
-		timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		var overallUpstreamApplyErr error
+		if ctx.Err() != nil {
+			return errs, grpcStatus.FromContextError(ctx.Err()).Err()
+		}
+		if !time.Now().Before(phaseDeadline) {
+			return errs, errInitialConfigDeadline
+		}
+		applyErr, connErr := cs.applyInitialNGINXPlusAction(ctx, grpcInfo, deployment, conn, msgr, action, phaseDeadline)
+		if applyErr != nil {
+			errs = append(errs, applyErr)
+		}
+		if connErr != nil {
+			return errs, connErr
+		}
+	}
+	return errs, nil
+}
 
-		if err := wait.PollUntilContextCancel(
-			timeoutCtx,
-			500*time.Millisecond,
-			true, // poll immediately
-			func(ctx context.Context) (bool, error) {
-				plusReq := buildPlusAPIRequest(action, conn.InstanceID)
-				if err := msgr.Send(ctx, plusReq); err != nil {
-					cs.logAndSendErrorStatus(grpcInfo, deployment, conn, err)
+func (cs *commandService) applyInitialNGINXPlusAction(
+	ctx context.Context,
+	grpcInfo *grpcContext.GrpcInfo,
+	deployment *Deployment,
+	conn *agentgrpc.Connection,
+	msgr messenger.Messenger,
+	action *pb.NGINXPlusAction,
+	phaseDeadline time.Time,
+) (error, error) {
+	// NGINX may not be ready immediately after a reload. Bound the period
+	// for starting retries but give each sent request its full ack timeout.
+	// Neither the poll budget nor the overall phase cuts off an in-flight ack.
+	deadline := time.Now().Add(cs.configAckTimeout)
+	if phaseDeadline.Before(deadline) {
+		deadline = phaseDeadline
+	}
+	pollCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 
-					return false, grpcStatus.Error(codes.Internal, err.Error())
-				}
-
-				upstreamApplyErr, connErr := cs.waitForInitialConfigApply(
-					ctx, msgr, plusReq.GetMessageMeta().GetCorrelationId(),
-				)
-				if connErr != nil {
-					cs.logger.Error(
-						connErr, "Error setting initial configuration",
-						"uuid", grpcInfo.UUID,
-					)
-
-					return false, connErr
-				}
-
-				if upstreamApplyErr != nil {
-					overallUpstreamApplyErr = errors.Join(overallUpstreamApplyErr, upstreamApplyErr)
-					return false, nil
-				}
-				return true, nil
-			},
-		); err != nil {
-			if overallUpstreamApplyErr != nil {
-				errs = append(errs, overallUpstreamApplyErr)
-			} else {
-				cancel()
-				return err
+	var overallUpstreamApplyErr error
+	err := wait.PollUntilContextCancel(
+		pollCtx,
+		cs.initialUpstreamPollInterval,
+		true,
+		func(pollCtx context.Context) (bool, error) {
+			if err := pollCtx.Err(); err != nil {
+				return false, err
 			}
-		}
-		cancel()
+			if !time.Now().Before(deadline) {
+				return false, context.DeadlineExceeded
+			}
+			plusReq := buildPlusAPIRequest(action, conn.InstanceID)
+			applyErr, connErr := cs.sendAndWaitInitialConfig(ctx, grpcInfo, deployment, conn, msgr, plusReq)
+			if connErr != nil {
+				return false, connErr
+			}
+			if applyErr != nil {
+				overallUpstreamApplyErr = errors.Join(overallUpstreamApplyErr, applyErr)
+				return false, nil
+			}
+			return true, nil
+		},
+	)
+	if err == nil {
+		return nil, nil //nolint:nilnil // both nil indicates the action succeeded
 	}
-	// send the status (error or nil) to the status queue
-	cs.logAndSendErrorStatus(grpcInfo, deployment, conn, errors.Join(errs...))
-
-	configErr := deployment.GetConfigurationStatus()
-	deployment.SetLatestConfigError(configErr)
-
-	if applyErr != nil {
-		deployment.InvalidateAppliedConfigVersion()
-
-		if cs.configRetry != nil {
-			cs.configRetry.Reconcile(conn.ParentName, applyErr)
+	if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+		// Polling ended between requests. An agent that acknowledged earlier
+		// requests did not stall; defer remaining replay if the phase is over.
+		if !time.Now().Before(phaseDeadline) || overallUpstreamApplyErr == nil {
+			return overallUpstreamApplyErr, errInitialConfigDeadline
 		}
-	} else if configErr == nil && cs.configRetry != nil {
-		cs.configRetry.Reconcile(conn.ParentName, nil)
+		return overallUpstreamApplyErr, nil
 	}
-
-	return nil
+	return nil, err
 }
 
 // waitForInitialConfigApply waits for the nginx agent to respond after a Subscriber attempts
@@ -551,6 +932,9 @@ func (cs *commandService) waitForInitialConfigApply(
 	for {
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, grpcStatus.Error(codes.DeadlineExceeded, context.Cause(ctx).Error())
+			}
 			return nil, grpcStatus.Error(codes.Canceled, context.Cause(ctx).Error())
 		case err := <-msgr.Errors():
 			if errors.Is(err, io.EOF) {
@@ -558,6 +942,11 @@ func (cs *commandService) waitForInitialConfigApply(
 			}
 			return nil, grpcStatus.Error(codes.Internal, err.Error())
 		case msg := <-msgr.Messages():
+			// The deadline and a late reply may both be ready. Never accept
+			// a response after the request's acknowledgment context expires.
+			if ctx.Err() != nil {
+				return nil, grpcStatus.FromContextError(ctx.Err()).Err()
+			}
 			correlationID := msg.GetMessageMeta().GetCorrelationId()
 			if correlationID != "" && correlationID != expectedCorrelationID {
 				cs.logger.V(1).Info(
@@ -591,6 +980,17 @@ func (cs *commandService) logAndSendErrorStatus(
 	conn *agentgrpc.Connection,
 	err error,
 ) {
+	cs.logInitialConfigResult(grpcInfo, conn, err)
+	deployment.recordPodErrorStatus(grpcInfo.ConnectionKey(), err, func(configErr error) {
+		cs.enqueueConfigStatus(deployment, conn, configErr)
+	})
+}
+
+func (cs *commandService) logInitialConfigResult(
+	grpcInfo *grpcContext.GrpcInfo,
+	conn *agentgrpc.Connection,
+	err error,
+) {
 	if err != nil {
 		cs.logger.Error(
 			err, "Error sending request to agent",
@@ -604,18 +1004,6 @@ func (cs *commandService) logAndSendErrorStatus(
 			"uuid", grpcInfo.UUID,
 		)
 	}
-	deployment.SetPodErrorStatus(grpcInfo.ConnectionKey(), err)
-
-	queueObj := &status.QueueObject{
-		Deployment: status.Deployment{
-			NamespacedName: conn.ParentName,
-			GatewayName:    deployment.gatewayName,
-		},
-		Error:             deployment.GetConfigurationStatus(),
-		UpdateType:        status.UpdateAll,
-		NginxConfigPushed: true,
-	}
-	cs.statusQueue.Enqueue(queueObj)
 }
 
 func buildRequest(fileOverviews []*pb.File, instanceID, version string) *pb.ManagementPlaneRequest {
@@ -683,16 +1071,15 @@ func buildPlusAPIRequest(action *pb.NGINXPlusAction, instanceID string) *pb.Mana
 	}
 }
 
-// validatePodImageVersion checks that the connecting pod's nginx image matches the expected version.
+// getPodImageVersion resolves the connecting pod's nginx image.
 // Uses the Pod's image when the pod name is known, preferring the image recorded in the Pod's
 // NginxImageAnnotation, and falls back to the DaemonSet/Deployment spec when it is not.
-func (cs *commandService) validatePodImageVersion(
+func (cs *commandService) getPodImageVersion(
 	ctx context.Context,
 	podName types.NamespacedName,
 	parent types.NamespacedName,
 	parentType string,
-	expectedImage string,
-) error {
+) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -712,31 +1099,37 @@ func (cs *commandService) validatePodImageVersion(
 				}
 			}
 			if !found {
-				return fmt.Errorf("nginx container not found in Pod %q", podName.Name)
+				return "", fmt.Errorf("nginx container not found in Pod %q", podName.Name)
 			}
 			if templateImage := pod.Annotations[nginxTypes.NginxImageAnnotation]; templateImage != "" {
 				nginxImage = templateImage
 			}
 		case client.IgnoreNotFound(err) != nil:
-			return fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
+			return "", fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
 		default:
 			hostNetwork, specImage, specErr := cs.getParentHostNetworkAndImage(ctx, parent, parentType)
 			if specErr != nil {
-				return specErr
+				return "", specErr
 			}
 			if !hostNetwork {
-				return fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
+				return "", fmt.Errorf("failed to get Pod %s: %w", podName.String(), err)
 			}
 			nginxImage = specImage
 		}
 	} else {
 		_, specImage, err := cs.getParentHostNetworkAndImage(ctx, parent, parentType)
 		if err != nil {
-			return err
+			return "", err
 		}
 		nginxImage = specImage
 	}
 
+	return nginxImage, nil
+}
+
+// validatePodImageVersion compares the retrieved image against the current
+// expected image. The caller must hold FileLock when reading the expected image.
+func (cs *commandService) validatePodImageVersion(parent types.NamespacedName, nginxImage, expectedImage string) error {
 	if nginxImage != expectedImage {
 		return fmt.Errorf("nginx image version mismatch: has %q but expected %q", nginxImage, expectedImage)
 	}
