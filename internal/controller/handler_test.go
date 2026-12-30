@@ -1786,7 +1786,7 @@ var _ = Describe("getGatewayAddressesForStatus", func() {
 		Expect(addrs).To(BeEmpty())
 	})
 
-	It("includes both the explicit IP and the ClusterIP when a ClusterIP Service has no spec IPAddress", func() {
+	It("includes both the explicit IP and the ClusterIP when the Gateway also has an empty IPAddress", func() {
 		specAddresses := []gatewayv1.GatewaySpecAddress{
 			{
 				Type:  helpers.GetPointer(gatewayv1.IPAddressType),
