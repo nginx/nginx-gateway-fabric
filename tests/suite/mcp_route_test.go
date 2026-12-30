@@ -2,14 +2,11 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,13 +26,8 @@ import (
 // The MCP servers are tests/mcp-mock: each answers with X-Mcp-Server: <name> and records requests, read via the
 // API server Service proxy so the record never goes through NGINX.
 var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
-	const (
-		mcpProtocolVersion = "2026-07-28"
-		// mcpReadTimeout is the proxy_read_timeout of MCPRoute members, so that idle streams stay open.
-		mcpReadTimeout = "1h"
-		// mcpTestToken is the credential in credentials.yaml. It is unique so that it can be searched for.
-		mcpTestToken = "mcp-test-token-9f3a7c1d" //nolint:gosec // fake test-only credential
-	)
+	// mcpTestToken is the credential in credentials.yaml. It is unique so that it can be searched for.
+	const mcpTestToken = "mcp-test-token-9f3a7c1d" //nolint:gosec // fake test-only credential
 
 	var (
 		baseFiles = []string{
@@ -86,77 +78,26 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 		Expect(resourceManager.DeleteNamespaces([]string{namespace, otherNamespace})).To(Succeed())
 	})
 
-	// send sends one MCP request and returns the response; body is the JSON-RPC request.
+	mcp := func() mcpClient { return mcpClient{port: port} }
 	send := func(host, path, mcpMethod string, body []byte, extraHeaders map[string]string) mcpResponse {
 		GinkgoHelper()
-		return sendMCPRequest(http.MethodPost, host, path, port, body, map[string]string{
-			"Mcp-Method":           mcpMethod,
-			"MCP-Protocol-Version": mcpProtocolVersion,
-		}, extraHeaders)
+		return mcp().send(host, path, mcpMethod, body, extraHeaders)
 	}
-
-	// expectServedBy polls until an MCP request to host+path gets 200 from the named server.
 	expectServedBy := func(host, path, server string, extraHeaders map[string]string) {
 		GinkgoHelper()
-		Eventually(func(g Gomega) {
-			resp := send(host, path, "tools/list", newJSONRPCBody("tools/list"), extraHeaders)
-			g.Expect(resp.err).ToNot(HaveOccurred())
-			g.Expect(resp.status).To(Equal(http.StatusOK), "body: %s", resp.body)
-			g.Expect(resp.headers.Get("X-Mcp-Server")).To(Equal(server))
-		}).
-			WithTimeout(timeoutConfig.RequestTimeout).
-			WithPolling(500*time.Millisecond).
-			Should(Succeed(), "%s%s should be answered by %s", host, path, server)
+		mcp().expectServedBy(host, path, server, extraHeaders)
 	}
-
-	// sendUntilOK sends an MCP request until it gets 200 and returns the body that was sent with the response.
 	sendUntilOK := func(host, path string, extraHeaders map[string]string) ([]byte, mcpResponse) {
 		GinkgoHelper()
-		var (
-			sent []byte
-			resp mcpResponse
-		)
-		Eventually(func(g Gomega) {
-			sent = newJSONRPCBody("tools/list")
-			resp = send(host, path, "tools/list", sent, extraHeaders)
-			g.Expect(resp.err).ToNot(HaveOccurred())
-			g.Expect(resp.status).To(Equal(http.StatusOK), "body: %s", resp.body)
-		}).
-			WithTimeout(timeoutConfig.RequestTimeout).
-			WithPolling(500 * time.Millisecond).
-			Should(Succeed())
-
-		return sent, resp
+		return mcp().sendUntilOK(host, path, extraHeaders)
 	}
-
-	// openStream opens an MCP stream and returns the 200 response. A response that is not 200 is closed
-	// before the next attempt, so no connection is left open.
 	openStream := func(ctx context.Context, host, path, mcpMethod string) *http.Response {
 		GinkgoHelper()
-		var resp *http.Response
-		Eventually(func(g Gomega) {
-			var err error
-			resp, err = openMCPStream(ctx, host, path, port, mcpMethod)
-			g.Expect(err).ToNot(HaveOccurred())
-			if resp.StatusCode != http.StatusOK {
-				resp.Body.Close()
-			}
-			g.Expect(resp.StatusCode).To(Equal(http.StatusOK))
-		}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
-
-		return resp
+		return mcp().openStream(ctx, host, path, mcpMethod)
 	}
-
 	expectStatus := func(host, path string, status int) {
 		GinkgoHelper()
-		Eventually(func(g Gomega) {
-			resp := send(host, path, "tools/list", newJSONRPCBody("tools/list"), nil)
-			g.Expect(resp.err).ToNot(HaveOccurred())
-			g.Expect(resp.status).To(Equal(status), "body: %s", resp.body)
-		}).
-			WithTimeout(timeoutConfig.RequestTimeout).
-			WithPolling(500*time.Millisecond).
-			Should(Succeed(), "%s%s should return %d", host, path, status)
+		mcp().expectStatus(host, path, status)
 	}
 
 	routeNsName := func(name string) types.NamespacedName {
@@ -352,13 +293,8 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			By("Then the MCP location has the long proxy_read_timeout, " +
 				"because the idle check below is shorter than the NGINX default of 60s")
 			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
-			Expect(framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
-				Directive: "proxy_read_timeout",
-				Value:     mcpReadTimeout,
-				File:      "http.conf",
-				Server:    host,
-				Location:  "/mcp",
-			})).To(Succeed())
+			Expect(directiveValues(mcpLocationDirectives(conf, host), "proxy_read_timeout")).
+				To(Equal([]string{mcpReadTimeout}))
 
 			By("Then the first event is delivered")
 			reader := bufio.NewReader(resp.Body)
@@ -914,6 +850,59 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 		})
 	})
 
+	Context("Given a member Service that serves TLS and a BackendTLSPolicy targeting it", func() {
+		const host = "backend-tls.example.com"
+		files := []string{"mcp-route/backend-tls.yaml"}
+
+		BeforeAll(func() {
+			ca, err := framework.GenerateSelfSignedCACert("MCP Test CA")
+			Expect(err).ToNot(HaveOccurred())
+			serverCert, err := framework.GenerateSignedServerCert(ca, "mcp-tls.example.com",
+				[]string{"mcp-tls.example.com"})
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(resourceManager.Apply([]client.Object{
+				&core.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: "mcp-tls-cert", Namespace: namespace},
+					Type:       core.SecretTypeTLS,
+					Data: map[string][]byte{
+						core.TLSCertKey:       serverCert.CertPEM,
+						core.TLSPrivateKeyKey: serverCert.KeyPEM,
+					},
+				},
+				&core.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Name: "mcp-tls-ca", Namespace: namespace},
+					Data:       map[string]string{"ca.crt": string(ca.CertPEM)},
+				},
+			})).To(Succeed())
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+			Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+			Expect(resourceManager.DeleteResources([]client.Object{
+				&core.Secret{ObjectMeta: metav1.ObjectMeta{Name: "mcp-tls-cert", Namespace: namespace}},
+				&core.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "mcp-tls-ca", Namespace: namespace}},
+			})).To(Succeed())
+		})
+
+		It("When a client sends an MCP request, then NGINX verifies the member's certificate "+
+			"and mcp-tls answers", func() {
+			By("Then the MCP location proxies over HTTPS with certificate verification for the policy hostname")
+			Eventually(func(g Gomega) {
+				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+				directives := mcpLocationDirectives(conf, host)
+				g.Expect(directiveValues(directives, "proxy_ssl_verify")).To(Equal([]string{"on"}))
+				g.Expect(directiveValues(directives, "proxy_ssl_name")).To(Equal([]string{"mcp-tls.example.com"}))
+				g.Expect(directiveValues(directives, "proxy_pass")).To(ConsistOf(HavePrefix("https://")))
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
+
+			By("Then the request is answered by mcp-tls")
+			expectServedBy(host, "/mcp", "mcp-tls", nil)
+		})
+	})
+
 	// Kept last: the NGINX container logs depend on the log level of the NGINX agent, and this Describe is Ordered,
 	// so a failure skips every spec after it. Only being last keeps it from hiding the results of the other specs.
 	Context("Given a member with a credential Secret", func() {
@@ -941,185 +930,3 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			})
 	})
 })
-
-type mcpResponse struct {
-	err     error
-	headers http.Header
-	body    []byte
-	status  int
-}
-
-// mcpServerRecord mirrors one request record of tests/mcp-mock.
-type mcpServerRecord struct {
-	Method              string   `json:"method"`
-	MCPMethod           string   `json:"mcpMethod"`
-	ProtocolVersion     string   `json:"protocolVersion"`
-	Path                string   `json:"path"`
-	ResponseContentType string   `json:"responseContentType"`
-	Authorization       []string `json:"authorization"`
-	Body                []byte   `json:"body"`
-	ResponseBody        []byte   `json:"responseBody"`
-}
-
-type mcpServerLog struct {
-	Requests []mcpServerRecord `json:"requests"`
-	Count    int               `json:"count"`
-}
-
-// newJSONRPCBody returns a single JSON-RPC request with a unique id, so the server-side record of
-// this exact request can be found.
-func newJSONRPCBody(method string) []byte {
-	return fmt.Appendf(nil, `{"jsonrpc":"2.0","id":"req-%d","method":%q,"params":{}}`,
-		time.Now().UnixNano(), method)
-}
-
-// sendMCPRequest POSTs body to http://<host><path> via the NGINX address and port.
-func sendMCPRequest(
-	method, host, path string,
-	port int,
-	body []byte,
-	headers ...map[string]string,
-) mcpResponse {
-	req, err := newMCPRequest(context.Background(), method, host, path, port, body, headers...)
-	if err != nil {
-		return mcpResponse{err: err}
-	}
-
-	resp, err := (&http.Client{Timeout: timeoutConfig.RequestTimeout}).Do(req)
-	if err != nil {
-		GinkgoWriter.Printf("MCP request to %s%s failed: %v\n", host, path, err)
-		return mcpResponse{err: err}
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	GinkgoWriter.Printf("MCP request to %s%s: %d, server %q\n", host, path, resp.StatusCode,
-		resp.Header.Get("X-Mcp-Server"))
-
-	return mcpResponse{status: resp.StatusCode, headers: resp.Header, body: respBody, err: err}
-}
-
-func newMCPRequest(
-	ctx context.Context,
-	method, host, path string,
-	port int,
-	body []byte,
-	headers ...map[string]string,
-) (*http.Request, error) {
-	url := "http://" + net.JoinHostPort(address, strconv.Itoa(port)) + path
-
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, url, reader)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Host = host
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	for _, h := range headers {
-		for k, v := range h {
-			req.Header.Set(k, v)
-		}
-	}
-
-	return req, nil
-}
-
-// openMCPStream sends an MCP request and returns the response without reading the body, so a test can
-// observe when each event of a streamed response arrives. The stream ends when ctx is done.
-func openMCPStream(
-	ctx context.Context,
-	host, path string,
-	port int,
-	mcpMethod string,
-) (*http.Response, error) {
-	req, err := newMCPRequest(ctx, http.MethodPost, host, path, port, newJSONRPCBody(mcpMethod), map[string]string{
-		"Mcp-Method":           mcpMethod,
-		"MCP-Protocol-Version": "2026-07-28",
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	// No client timeout: it would also bound the time spent reading the body.
-	return (&http.Client{}).Do(req)
-}
-
-// getMCPServerLog reads the mock's request log from its admin port through the API server Service
-// proxy, bypassing NGINX.
-func getMCPServerLog(namespace, service string) mcpServerLog {
-	GinkgoHelper()
-	var log mcpServerLog
-	Eventually(func(g Gomega) {
-		ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.GetTimeout)
-		defer cancel()
-
-		raw, err := resourceManager.ClientGoClient.CoreV1().Services(namespace).
-			ProxyGet("http", service, "admin", "/requests", nil).DoRaw(ctx)
-		g.Expect(err).ToNot(HaveOccurred())
-		g.Expect(json.Unmarshal(raw, &log)).To(Succeed())
-	}).
-		WithTimeout(timeoutConfig.RequestTimeout).
-		WithPolling(500 * time.Millisecond).
-		Should(Succeed())
-
-	return log
-}
-
-// findMCPRecord returns the record of the request whose body is sent.
-func findMCPRecord(namespace, service string, sent []byte) mcpServerRecord {
-	GinkgoHelper()
-	for _, r := range getMCPServerLog(namespace, service).Requests {
-		if bytes.Equal(r.Body, sent) {
-			return r
-		}
-	}
-	Fail(fmt.Sprintf("%s/%s did not receive the request body %s byte-identical", namespace, service, sent))
-	return mcpServerRecord{}
-}
-
-// expectMCPRouteCondition polls until the MCPRoute's parent status for the Gateway "gateway"
-// (and sectionName, when set) has the condition with the given status, and with the reason when set.
-func expectMCPRouteCondition(
-	nsName types.NamespacedName,
-	sectionName string,
-	condType gatewayv1.RouteConditionType,
-	status metav1.ConditionStatus,
-	reason string,
-) {
-	GinkgoHelper()
-	Eventually(func(g Gomega) {
-		var route ngfAPI.MCPRoute
-		g.Expect(resourceManager.Get(context.Background(), nsName, &route)).To(Succeed())
-
-		var parent *gatewayv1.RouteParentStatus
-		for i := range route.Status.Parents {
-			p := &route.Status.Parents[i]
-			if p.ControllerName != gatewayv1.GatewayController(framework.NgfControllerName) ||
-				p.ParentRef.Name != "gateway" {
-				continue
-			}
-			if sectionName != "" && (p.ParentRef.SectionName == nil || string(*p.ParentRef.SectionName) != sectionName) {
-				continue
-			}
-			parent = p
-			break
-		}
-		g.Expect(parent).ToNot(BeNil(), "no parent status for Gateway %q section %q", "gateway", sectionName)
-
-		cond := meta.FindStatusCondition(parent.Conditions, string(condType))
-		g.Expect(cond).ToNot(BeNil(), "condition %q not yet present", condType)
-		g.Expect(cond.Status).To(Equal(status), "condition %q status", condType)
-		if reason != "" {
-			g.Expect(cond.Reason).To(Equal(reason), "condition %q reason", condType)
-		}
-	}).
-		WithTimeout(timeoutConfig.GetStatusTimeout).
-		WithPolling(500*time.Millisecond).
-		Should(Succeed(), "MCPRoute %s did not reach %s=%s/%s", nsName, condType, status, reason)
-}

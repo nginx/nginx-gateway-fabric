@@ -56,7 +56,10 @@ func applyGatewayCeiling(
 	routes map[RouteKey]*L7Route,
 	gws map[types.NamespacedName]*Gateway,
 ) {
-	routeKey := routeKeyForKind(targetRef.Kind, targetRef.Nsname)
+	routeKey, ok := RouteKeyForKind(targetRef.Kind, targetRef.Nsname)
+	if !ok {
+		return
+	}
 	route, exists := routes[routeKey]
 	if !exists || route == nil {
 		return

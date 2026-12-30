@@ -1,0 +1,16 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: RateLimitPolicy
+metadata:
+  name: mcp-rate-limit
+spec:
+  targetRefs:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp
+  rateLimit:
+    local:
+      rules:
+      - zoneSize: 10m
+        key: "$binary_remote_addr"
+        rate: 1r/m
+    rejectCode: 429

@@ -31,7 +31,7 @@ func TestCompositePolicyGenerator(t *testing.T) {
 			{Name: "gen1Location", Content: []byte("gen1Location-content")},
 		}
 	}
-	fakeGen1.GenerateForInternalLocationFunc = func([]policies.Policy) policies.GenerateResultFiles {
+	fakeGen1.GenerateForInternalLocationFunc = func([]policies.Policy, http.Location) policies.GenerateResultFiles {
 		return policies.GenerateResultFiles{
 			{Name: "gen1IntLocation", Content: []byte("gen1IntLocation-content")},
 		}
@@ -52,7 +52,7 @@ func TestCompositePolicyGenerator(t *testing.T) {
 			{Name: "gen2Location", Content: []byte("gen2Location-content")},
 		}
 	}
-	fakeGen2.GenerateForInternalLocationFunc = func([]policies.Policy) policies.GenerateResultFiles {
+	fakeGen2.GenerateForInternalLocationFunc = func([]policies.Policy, http.Location) policies.GenerateResultFiles {
 		return policies.GenerateResultFiles{
 			{Name: "gen2IntLocation", Content: []byte("gen2IntLocation-content")},
 		}
@@ -90,8 +90,10 @@ func TestCompositePolicyGenerator(t *testing.T) {
 			},
 		},
 		{
-			name:     "returns proper internal location content",
-			generate: func() policies.GenerateResultFiles { return generator.GenerateForInternalLocation(nil) },
+			name: "returns proper internal location content",
+			generate: func() policies.GenerateResultFiles {
+				return generator.GenerateForInternalLocation(nil, http.Location{})
+			},
 			expFiles: policies.GenerateResultFiles{
 				{Name: "gen1IntLocation", Content: []byte("gen1IntLocation-content")},
 				{Name: "gen2IntLocation", Content: []byte("gen2IntLocation-content")},
@@ -130,8 +132,10 @@ func TestUnimplementedPolicyGenerator(t *testing.T) {
 			generate: func() policies.GenerateResultFiles { return generator.GenerateForStreamServer(nil) },
 		},
 		{
-			name:     "GenerateForInternalLocation",
-			generate: func() policies.GenerateResultFiles { return generator.GenerateForInternalLocation(nil) },
+			name: "GenerateForInternalLocation",
+			generate: func() policies.GenerateResultFiles {
+				return generator.GenerateForInternalLocation(nil, http.Location{})
+			},
 		},
 	}
 

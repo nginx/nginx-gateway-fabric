@@ -78,7 +78,7 @@ func (g *Generator) GenerateForLocation(pols []policies.Policy, _ http.Location)
 }
 
 // GenerateForInternalLocation generates policy configuration for an internal location block.
-func (g *Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
+func (g *Generator) GenerateForInternalLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
 	return g.generate(pols, v1alpha1.NginxContextHTTPServerLocation)
 }
 

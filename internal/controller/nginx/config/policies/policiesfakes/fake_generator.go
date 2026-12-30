@@ -18,7 +18,7 @@ import (
 //			GenerateForHTTPFunc: func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles {
 //				panic("mock out the GenerateForHTTP method")
 //			},
-//			GenerateForInternalLocationFunc: func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles {
+//			GenerateForInternalLocationFunc: func(policiesMoqParam []policies.Policy, location http.Location) policies.GenerateResultFiles {
 //				panic("mock out the GenerateForInternalLocation method")
 //			},
 //			GenerateForLocationFunc: func(policiesMoqParam []policies.Policy, location http.Location) policies.GenerateResultFiles {
@@ -47,7 +47,7 @@ type GeneratorMock struct {
 	GenerateForHTTPFunc func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles
 
 	// GenerateForInternalLocationFunc mocks the GenerateForInternalLocation method.
-	GenerateForInternalLocationFunc func(policiesMoqParam []policies.Policy) policies.GenerateResultFiles
+	GenerateForInternalLocationFunc func(policiesMoqParam []policies.Policy, location http.Location) policies.GenerateResultFiles
 
 	// GenerateForLocationFunc mocks the GenerateForLocation method.
 	GenerateForLocationFunc func(policiesMoqParam []policies.Policy, location http.Location) policies.GenerateResultFiles
@@ -75,6 +75,8 @@ type GeneratorMock struct {
 		GenerateForInternalLocation []struct {
 			// PoliciesMoqParam is the policiesMoqParam argument value.
 			PoliciesMoqParam []policies.Policy
+			// Location is the location argument value.
+			Location http.Location
 		}
 		// GenerateForLocation holds details about calls to the GenerateForLocation method.
 		GenerateForLocation []struct {
@@ -148,19 +150,21 @@ func (mock *GeneratorMock) GenerateForHTTPCalls() []struct {
 }
 
 // GenerateForInternalLocation calls GenerateForInternalLocationFunc.
-func (mock *GeneratorMock) GenerateForInternalLocation(policiesMoqParam []policies.Policy) policies.GenerateResultFiles {
+func (mock *GeneratorMock) GenerateForInternalLocation(policiesMoqParam []policies.Policy, location http.Location) policies.GenerateResultFiles {
 	if mock.GenerateForInternalLocationFunc == nil {
 		panic("GeneratorMock.GenerateForInternalLocationFunc: method is nil but Generator.GenerateForInternalLocation was just called")
 	}
 	callInfo := struct {
 		PoliciesMoqParam []policies.Policy
+		Location         http.Location
 	}{
 		PoliciesMoqParam: policiesMoqParam,
+		Location:         location,
 	}
 	mock.lockGenerateForInternalLocation.Lock()
 	mock.calls.GenerateForInternalLocation = append(mock.calls.GenerateForInternalLocation, callInfo)
 	mock.lockGenerateForInternalLocation.Unlock()
-	return mock.GenerateForInternalLocationFunc(policiesMoqParam)
+	return mock.GenerateForInternalLocationFunc(policiesMoqParam, location)
 }
 
 // GenerateForInternalLocationCalls gets all the calls that were made to GenerateForInternalLocation.
@@ -169,9 +173,11 @@ func (mock *GeneratorMock) GenerateForInternalLocation(policiesMoqParam []polici
 //	len(mockedGenerator.GenerateForInternalLocationCalls())
 func (mock *GeneratorMock) GenerateForInternalLocationCalls() []struct {
 	PoliciesMoqParam []policies.Policy
+	Location         http.Location
 } {
 	var calls []struct {
 		PoliciesMoqParam []policies.Policy
+		Location         http.Location
 	}
 	mock.lockGenerateForInternalLocation.RLock()
 	calls = mock.calls.GenerateForInternalLocation

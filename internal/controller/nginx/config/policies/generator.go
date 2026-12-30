@@ -22,7 +22,7 @@ type Generator interface {
 	// GenerateForLocation generates policy configuration for a normal location block.
 	GenerateForLocation(policies []Policy, location http.Location) GenerateResultFiles
 	// GenerateForInternalLocation generates policy configuration for an internal location block.
-	GenerateForInternalLocation(policies []Policy) GenerateResultFiles
+	GenerateForInternalLocation(policies []Policy, location http.Location) GenerateResultFiles
 }
 
 // GenerateResultFiles is a list of files generated for inclusion by policy generators.
@@ -111,11 +111,14 @@ func (g *CompositeGenerator) GenerateForLocation(policies []Policy, location htt
 }
 
 // GenerateForInternalLocation calls all policy generators for an internal location block.
-func (g *CompositeGenerator) GenerateForInternalLocation(policies []Policy) GenerateResultFiles {
+func (g *CompositeGenerator) GenerateForInternalLocation(
+	policies []Policy,
+	location http.Location,
+) GenerateResultFiles {
 	var compositeResult GenerateResultFiles
 
 	for _, generator := range g.generators {
-		compositeResult = append(compositeResult, generator.GenerateForInternalLocation(policies)...)
+		compositeResult = append(compositeResult, generator.GenerateForInternalLocation(policies, location)...)
 	}
 
 	return compositeResult
@@ -149,6 +152,6 @@ func (u UnimplementedGenerator) GenerateForLocation(_ []Policy, _ http.Location)
 	return nil
 }
 
-func (u UnimplementedGenerator) GenerateForInternalLocation(_ []Policy) GenerateResultFiles {
+func (u UnimplementedGenerator) GenerateForInternalLocation(_ []Policy, _ http.Location) GenerateResultFiles {
 	return nil
 }

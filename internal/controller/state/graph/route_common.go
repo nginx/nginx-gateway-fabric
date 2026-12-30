@@ -1441,6 +1441,15 @@ func isRouteTypeAllowedByListener(listener *Listener, kind v1.Kind) bool {
 	return false
 }
 
+// routeGroup returns the API group of the route type.
+func routeGroup(routeType RouteType) v1.Group {
+	if routeType == RouteTypeMCP {
+		return ngfAPI.GroupName
+	}
+
+	return v1.GroupName
+}
+
 func convertRouteType(routeType RouteType) v1.Kind {
 	switch routeType {
 	case RouteTypeHTTP:
@@ -1534,7 +1543,15 @@ func validateHeaderMatchNameAndValue(
 	return allErrs
 }
 
-func routeKeyForKind(kind v1.Kind, nsname types.NamespacedName) RouteKey {
+// IsRouteKind reports whether the kind is an L7 route kind that policies can target.
+func IsRouteKind(kind v1.Kind) bool {
+	_, ok := RouteKeyForKind(kind, types.NamespacedName{})
+	return ok
+}
+
+// RouteKeyForKind returns the RouteKey of the L7 route of the given kind. It returns false if the kind is not an
+// L7 route kind.
+func RouteKeyForKind(kind v1.Kind, nsname types.NamespacedName) (RouteKey, bool) {
 	key := RouteKey{NamespacedName: nsname}
 	switch kind {
 	case kinds.HTTPRoute:
@@ -1544,10 +1561,10 @@ func routeKeyForKind(kind v1.Kind, nsname types.NamespacedName) RouteKey {
 	case kinds.MCPRoute:
 		key.RouteType = RouteTypeMCP
 	default:
-		panic(fmt.Sprintf("unsupported route kind: %s", kind))
+		return RouteKey{}, false
 	}
 
-	return key
+	return key, true
 }
 
 func getSessionPersistenceKey(ruleIdx int, routeNsName types.NamespacedName) string {

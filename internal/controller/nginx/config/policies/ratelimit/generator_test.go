@@ -294,7 +294,7 @@ func TestGenerate(t *testing.T) {
 			resFiles = generator.GenerateForLocation([]policies.Policy{test.policy}, http.Location{})
 			checkLimitReqResults(t, resFiles, test.expStrings)
 
-			resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy})
+			resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy}, http.Location{})
 			g.Expect(resFiles).To(BeEmpty())
 		})
 	}
@@ -318,10 +318,13 @@ func TestGenerateNoPolicies(t *testing.T) {
 	resFiles = generator.GenerateForLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{})
+	resFiles = generator.GenerateForInternalLocation([]policies.Policy{}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}})
+	resFiles = generator.GenerateForInternalLocation(
+		[]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}},
+		http.Location{},
+	)
 	g.Expect(resFiles).To(BeEmpty())
 }
 

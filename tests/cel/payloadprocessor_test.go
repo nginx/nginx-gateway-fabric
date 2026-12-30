@@ -66,6 +66,11 @@ func TestPayloadProcessorTargetRefKind(t *testing.T) {
 			wantErrors: []string{expectedTargetRefKindGatewayOrHTTPRouteError},
 		},
 		{
+			name:       "Validate TargetRef of kind MCPRoute is not allowed",
+			targetKind: mcpRouteKind,
+			wantErrors: []string{expectedTargetRefKindGatewayOrHTTPRouteError},
+		},
+		{
 			name:       "Validate TargetRef of kind TCPRoute is not allowed",
 			targetKind: tcpRouteKind,
 			wantErrors: []string{expectedTargetRefKindGatewayOrHTTPRouteError},

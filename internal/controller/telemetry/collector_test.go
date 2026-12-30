@@ -587,7 +587,13 @@ var _ = Describe("Collector", Ordered, func() {
 						{
 							NsName: types.NamespacedName{Namespace: "test", Name: "AccessPolicy-1"},
 							GVK:    schema.GroupVersionKind{Kind: kinds.AccessPolicy},
-						}: {TargetRefs: []graph.PolicyTargetRef{{Kind: kinds.HTTPRoute}, {Kind: kinds.GRPCRoute}}},
+						}: {
+							TargetRefs: []graph.PolicyTargetRef{
+								{Kind: kinds.HTTPRoute},
+								{Kind: kinds.GRPCRoute},
+								{Kind: kinds.MCPRoute},
+							},
+						},
 						{
 							NsName: types.NamespacedName{Namespace: "test", Name: "AccessPolicy-2"},
 							GVK:    schema.GroupVersionKind{Kind: kinds.AccessPolicy},
@@ -749,7 +755,7 @@ var _ = Describe("Collector", Ordered, func() {
 					ListenerSetCount:                           3,
 					ExternalLoadBalancerCount:                  2,
 					GatewayAttachedAccessPolicyCount:           1,
-					RouteAttachedAccessPolicyCount:             2,
+					RouteAttachedAccessPolicyCount:             3,
 				}
 				expData.ClusterVersion = "1.29.2"
 				expData.ClusterPlatform = "kind"

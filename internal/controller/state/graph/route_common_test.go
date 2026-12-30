@@ -2046,17 +2046,21 @@ func TestRouteKeyForKind(t *testing.T) {
 
 	g := NewWithT(t)
 
-	key := routeKeyForKind(kinds.HTTPRoute, nsname)
+	key, ok := RouteKeyForKind(kinds.HTTPRoute, nsname)
+	g.Expect(ok).To(BeTrue())
 	g.Expect(key).To(Equal(RouteKey{RouteType: RouteTypeHTTP, NamespacedName: nsname}))
 
-	key = routeKeyForKind(kinds.GRPCRoute, nsname)
+	key, ok = RouteKeyForKind(kinds.GRPCRoute, nsname)
+	g.Expect(ok).To(BeTrue())
 	g.Expect(key).To(Equal(RouteKey{RouteType: RouteTypeGRPC, NamespacedName: nsname}))
 
-	rk := func() {
-		_ = routeKeyForKind(kinds.Gateway, nsname)
-	}
+	key, ok = RouteKeyForKind(kinds.MCPRoute, nsname)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(key).To(Equal(RouteKey{RouteType: RouteTypeMCP, NamespacedName: nsname}))
 
-	g.Expect(rk).To(Panic())
+	key, ok = RouteKeyForKind(kinds.Gateway, nsname)
+	g.Expect(ok).To(BeFalse())
+	g.Expect(key).To(Equal(RouteKey{}))
 }
 
 func TestAllowedRouteType(t *testing.T) {

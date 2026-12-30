@@ -556,10 +556,7 @@ func gatewayHasPendingWAFBundle(gr *graph.Graph, gw *graph.Gateway) bool {
 					return true
 				}
 			case kinds.HTTPRoute, kinds.GRPCRoute:
-				routeKey := graph.RouteKey{
-					NamespacedName: ref.Nsname,
-					RouteType:      routeTypeForKind(ref.Kind),
-				}
+				routeKey, _ := graph.RouteKeyForKind(ref.Kind, ref.Nsname)
 				route, exists := gr.Routes[routeKey]
 				if !exists || !route.Valid {
 					continue
@@ -576,7 +573,7 @@ func gatewayHasPendingWAFBundle(gr *graph.Graph, gw *graph.Gateway) bool {
 }
 
 // collectPolicyTargetDeployments returns the unique set of deployment names that a policy targets.
-// It handles policies targeting Gateways directly, as well as policies targeting HTTPRoutes/GRPCRoutes
+// It handles policies targeting Gateways directly, as well as policies targeting HTTPRoutes/GRPCRoutes/MCPRoutes
 // (which are attached to Gateways via ParentRefs).
 // Gateways present in invalidForGateways are excluded, since the policy will never be applied there.
 func collectPolicyTargetDeployments(
@@ -603,37 +600,25 @@ func collectPolicyTargetDeployments(
 	}
 
 	for _, targetRef := range targetRefs {
-		switch targetRef.Kind {
-		case kinds.Gateway:
+		if targetRef.Kind == kinds.Gateway {
 			addGateway(targetRef.Nsname)
-		case kinds.HTTPRoute, kinds.GRPCRoute:
-			routeKey := graph.RouteKey{
-				NamespacedName: targetRef.Nsname,
-				RouteType:      routeTypeForKind(targetRef.Kind),
-			}
-			route, exists := gr.Routes[routeKey]
-			if !exists || !route.Valid {
-				continue
-			}
-			for _, parentRef := range route.ParentRefs {
-				addGateway(parentRef.GatewayNsName)
-			}
+			continue
+		}
+
+		routeKey, ok := graph.RouteKeyForKind(targetRef.Kind, targetRef.Nsname)
+		if !ok {
+			continue
+		}
+		route, exists := gr.Routes[routeKey]
+		if !exists || !route.Valid {
+			continue
+		}
+		for _, parentRef := range route.ParentRefs {
+			addGateway(parentRef.GatewayNsName)
 		}
 	}
 
 	return deployments
-}
-
-// routeTypeForKind returns the RouteType for a given kind string.
-func routeTypeForKind(kind gatewayv1.Kind) graph.RouteType {
-	switch kind {
-	case kinds.HTTPRoute:
-		return graph.RouteTypeHTTP
-	case kinds.GRPCRoute:
-		return graph.RouteTypeGRPC
-	default:
-		return ""
-	}
 }
 
 func (h *eventHandlerImpl) waitForStatusUpdates(ctx context.Context) {

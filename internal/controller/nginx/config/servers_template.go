@@ -398,8 +398,11 @@ server {
                 {{- else if $l.MCP.ClearAuthorization }}
         proxy_set_header Authorization "";
                 {{- end }}
+        proxy_cache off;
+                {{- if $l.MCP.ReadTimeout }}
         proxy_buffering off;
         proxy_read_timeout {{ $l.MCP.ReadTimeout }};
+                {{- end }}
                 {{- if $l.MCP.ConnectTimeout }}
         proxy_connect_timeout {{ $l.MCP.ConnectTimeout }};
         proxy_send_timeout {{ $l.MCP.ConnectTimeout }};

@@ -3534,6 +3534,81 @@ func TestBuildNGFPolicyStatusesProgrammedCondition(t *testing.T) {
 	}
 }
 
+func TestSettingsPolicyProgrammedCondition_MCPRouteCaching(t *testing.T) {
+	t.Parallel()
+
+	psp := func(caching *ngfAPI.ProxyCache) *ngfAPI.ProxySettingsPolicy {
+		return &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: caching}}
+	}
+	ancestor := func(group v1.Group, kind v1.Kind) graph.PolicyAncestor {
+		return graph.PolicyAncestor{Ancestor: v1.ParentReference{Group: &group, Kind: &kind, Name: "route"}}
+	}
+	mcpAncestor := ancestor(ngfAPI.GroupName, kinds.MCPRoute)
+	cachingOn := &ngfAPI.ProxyCache{Enable: helpers.GetPointer(true)}
+	partiallyProgrammed := conditions.NewSettingsPolicyPartiallyProgrammed(
+		conditions.PolicyMessageMCPRouteCachingIgnored,
+	)
+
+	tests := []struct {
+		policy   *graph.Policy
+		name     string
+		expected conditions.Condition
+		ancestor graph.PolicyAncestor
+	}{
+		{
+			name:     "caching enabled on an MCPRoute is partially programmed",
+			policy:   &graph.Policy{Source: psp(cachingOn), Valid: true},
+			ancestor: mcpAncestor,
+			expected: partiallyProgrammed,
+		},
+		{
+			name: "caching disabled on an MCPRoute is programmed",
+			policy: &graph.Policy{
+				Source: psp(&ngfAPI.ProxyCache{Enable: helpers.GetPointer(false)}),
+				Valid:  true,
+			},
+			ancestor: mcpAncestor,
+			expected: conditions.NewSettingsPolicyProgrammed(),
+		},
+		{
+			name:     "no caching on an MCPRoute is programmed",
+			policy:   &graph.Policy{Source: psp(nil), Valid: true},
+			ancestor: mcpAncestor,
+			expected: conditions.NewSettingsPolicyProgrammed(),
+		},
+		{
+			name:     "caching enabled on an HTTPRoute is programmed",
+			policy:   &graph.Policy{Source: psp(cachingOn), Valid: true},
+			ancestor: ancestor(v1.GroupName, kinds.HTTPRoute),
+			expected: conditions.NewSettingsPolicyProgrammed(),
+		},
+		{
+			name:     "invalid policy with caching on an MCPRoute is not programmed",
+			policy:   &graph.Policy{Source: psp(cachingOn), Valid: false},
+			ancestor: mcpAncestor,
+			expected: conditions.NewSettingsPolicyNotProgrammed(),
+		},
+		{
+			name:   "policy with caching not accepted for an MCPRoute is not programmed",
+			policy: &graph.Policy{Source: psp(cachingOn), Valid: true},
+			ancestor: graph.PolicyAncestor{
+				Ancestor:   mcpAncestor.Ancestor,
+				Conditions: []conditions.Condition{conditions.NewPolicyNotAcceptedNginxProxyNotSet("not set")},
+			},
+			expected: conditions.NewSettingsPolicyNotProgrammed(),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(settingsPolicyProgrammedCondition(test.policy, test.ancestor)).To(Equal(test.expected))
+		})
+	}
+}
+
 func TestBuildWAFPolicyStatuses(t *testing.T) {
 	t.Parallel()
 	const gatewayCtlrName = "controller"

@@ -741,6 +741,42 @@ var _ = Describe("AccessPolicy", Ordered, Label("functional", "access-policy"), 
 			eventuallyExpect(coffeeURL, http.StatusOK, "127.0.0.1")
 		})
 	})
+
+	Context("MCPRoute: an AccessPolicy denying a client IP targets an MCPRoute", Label("mcp-route"), func() {
+		files := []string{
+			"access-policy/mcp-route.yaml",
+			"access-policy/mcp-deny-policy.yaml",
+		}
+		var mcp mcpClient
+
+		BeforeAll(func() {
+			Expect(resourceManager.ApplyFromFiles(files[:1], namespace)).To(Succeed())
+			Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+			mcp = mcpClient{port: helpers.BuildPortFwdPort(80, portFwdPort)}
+			mcp.expectServedBy("mcp.example.com", "/mcp", "mcp-server", nil)
+
+			Expect(resourceManager.ApplyFromFiles(files[1:], namespace)).To(Succeed())
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+		})
+
+		nsName := func(name string) types.NamespacedName {
+			return types.NamespacedName{Name: name, Namespace: namespace}
+		}
+
+		It("is Accepted with the MCPRoute as ancestor, and the MCPRoute reports AccessPolicyAffected", func() {
+			expectMCPPolicyAffected(&ngfAPI.AccessPolicy{}, nsName("mcp-deny"), nsName("mcp"), "AccessPolicyAffected")
+		})
+
+		It("returns 403 to MCP requests from the denied IP and serves other IPs", func() {
+			const host = "mcp.example.com"
+			mcp.expectStatusWithHeaders(host, "/mcp", http.StatusForbidden,
+				map[string]string{"X-Forwarded-For": "203.0.113.10"})
+			mcp.expectServedBy(host, "/mcp", "mcp-server", map[string]string{"X-Forwarded-For": "203.0.113.20"})
+		})
+	})
 })
 
 // eventuallyExpect asserts that url returns the expected HTTP status code when the client IP is forged

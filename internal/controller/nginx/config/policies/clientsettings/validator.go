@@ -28,10 +28,14 @@ func (v *Validator) Validate(policy policies.Policy) []conditions.Condition {
 	csp := helpers.MustCastObject[*ngfAPI.ClientSettingsPolicy](policy)
 
 	targetRefPath := field.NewPath("spec").Child("targetRef")
-	supportedKinds := []gatewayv1.Kind{kinds.Gateway, kinds.HTTPRoute, kinds.GRPCRoute}
-	supportedGroups := []gatewayv1.Group{gatewayv1.GroupName}
+	supportedKinds := []policies.TargetKind{
+		{Kind: kinds.Gateway, Group: gatewayv1.GroupName},
+		{Kind: kinds.HTTPRoute, Group: gatewayv1.GroupName},
+		{Kind: kinds.GRPCRoute, Group: gatewayv1.GroupName},
+		{Kind: kinds.MCPRoute, Group: ngfAPI.GroupName},
+	}
 
-	if err := policies.ValidateTargetRef(csp.Spec.TargetRef, targetRefPath, supportedGroups, supportedKinds); err != nil {
+	if err := policies.ValidateTargetRefKinds(csp.Spec.TargetRef, targetRefPath, supportedKinds); err != nil {
 		return []conditions.Condition{conditions.NewPolicyInvalid(err.Error())}
 	}
 

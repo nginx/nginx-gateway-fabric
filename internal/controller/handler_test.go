@@ -2924,6 +2924,22 @@ func TestCollectPolicyTargetDeployments(t *testing.T) {
 			expected: []types.NamespacedName{depName},
 		},
 		{
+			name: "MCPRoute target follows parentRef to gateway",
+			targetRefs: []graph.PolicyTargetRef{
+				{Kind: kinds.MCPRoute, Group: ngfAPI.GroupName, Nsname: routeNsName},
+			},
+			gateways: map[types.NamespacedName]*graph.Gateway{gwNsName: validGateway},
+			routes: map[graph.RouteKey]*graph.L7Route{
+				{NamespacedName: routeNsName, RouteType: graph.RouteTypeMCP}: {
+					Valid: true,
+					ParentRefs: []graph.ParentRef{
+						{Kind: kinds.Gateway, NamespacedName: gwNsName, GatewayNsName: gwNsName},
+					},
+				},
+			},
+			expected: []types.NamespacedName{depName},
+		},
+		{
 			name: "deduplicates deployments",
 			targetRefs: []graph.PolicyTargetRef{
 				{Kind: kinds.Gateway, Nsname: gwNsName},

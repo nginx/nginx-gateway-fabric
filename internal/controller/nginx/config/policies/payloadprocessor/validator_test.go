@@ -66,6 +66,19 @@ func TestValidator_Validate(t *testing.T) {
 			},
 		},
 		{
+			name: "invalid target ref; MCPRoute is not supported",
+			policy: func() *ngfAPI.PayloadProcessor {
+				p := createValidPolicy()
+				p.Spec.TargetRef.Kind = kinds.MCPRoute
+				p.Spec.TargetRef.Group = ngfAPI.GroupName
+				return p
+			}(),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid("spec.targetRef.group: Unsupported value: \"gateway.nginx.org\": " +
+					"supported values: \"gateway.networking.k8s.io\""),
+			},
+		},
+		{
 			name: "missing type",
 			policy: func() *ngfAPI.PayloadProcessor {
 				p := createValidPolicy()

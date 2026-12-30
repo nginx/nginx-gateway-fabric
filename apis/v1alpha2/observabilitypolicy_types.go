@@ -47,15 +47,15 @@ type ObservabilityPolicySpec struct {
 
 	// TargetRefs identifies the API object(s) to apply the policy to.
 	// Objects must be in the same namespace as the policy.
-	// Support: HTTPRoute, GRPCRoute.
+	// Support: HTTPRoute, GRPCRoute, MCPRoute.
 	//
 	// TargetRefs must be _distinct_. This means that the multi-part key defined by `kind` and `name` must
 	// be unique across all targetRef entries in the ObservabilityPolicy.
 	//
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=16
-	// +kubebuilder:validation:XValidation:message="TargetRef Kind must be: HTTPRoute or GRPCRoute",rule="(self.exists(t, t.kind=='HTTPRoute') || self.exists(t, t.kind=='GRPCRoute'))"
-	// +kubebuilder:validation:XValidation:message="TargetRef Group must be gateway.networking.k8s.io",rule="self.all(t, t.group=='gateway.networking.k8s.io')"
+	// +kubebuilder:validation:XValidation:message="TargetRef Kind must be: HTTPRoute, GRPCRoute, or MCPRoute",rule="(self.exists(t, t.kind=='HTTPRoute') || self.exists(t, t.kind=='GRPCRoute') || self.exists(t, t.kind=='MCPRoute'))"
+	// +kubebuilder:validation:XValidation:message="TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org for MCPRoute",rule="self.all(t, t.kind == 'MCPRoute' ? t.group == 'gateway.nginx.org' : t.group == 'gateway.networking.k8s.io')"
 	// +kubebuilder:validation:XValidation:message="TargetRef Kind and Name combination must be unique",rule="self.all(p1, self.exists_one(p2, (p1.name == p2.name) && (p1.kind == p2.kind)))"
 	//nolint:lll
 	TargetRefs []gatewayv1.LocalPolicyTargetReference `json:"targetRefs"`

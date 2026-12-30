@@ -20,6 +20,7 @@ const (
 	gatewayKind   = "Gateway"
 	httpRouteKind = "HTTPRoute"
 	grpcRouteKind = "GRPCRoute"
+	mcpRouteKind  = "MCPRoute"
 	tcpRouteKind  = "TCPRoute"
 	invalidKind   = "InvalidKind"
 	serviceKind   = "Service"
@@ -27,6 +28,7 @@ const (
 
 const (
 	gatewayGroup   = "gateway.networking.k8s.io"
+	ngfGroup       = "gateway.nginx.org"
 	invalidGroup   = "invalid.networking.k8s.io"
 	discoveryGroup = "discovery.k8s.io/v1"
 	coreGroup      = "core"
@@ -59,11 +61,15 @@ const (
 
 	expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError = "TargetRef Kind must be one of: " +
 		"Gateway, HTTPRoute, or GRPCRoute"
-	expectedTargetRefKindMustBeHTTPRouteOrGrpcRouteError = "TargetRef Kind must be: HTTPRoute or GRPCRoute"
-	expectedTargetRefKindServiceError                    = "TargetRefs Kind must be: Service"
-	expectedTargetRefKindGatewayError                    = "TargetRef Kind must be: Gateway"
-	expectedTargetRefAllSameKindError                    = "All TargetRefs must be the same Kind"
-	expectedTargetRefKindGatewayOrHTTPRouteError         = "TargetRef Kind must be Gateway or HTTPRoute"
+	expectedTargetRefKindMustBeGatewayOrL7RouteError = "TargetRef Kind must be one of: " +
+		"Gateway, HTTPRoute, GRPCRoute, or MCPRoute"
+	expectedTargetRefKindMustBeL7RouteError      = "TargetRef Kind must be: HTTPRoute, GRPCRoute, or MCPRoute"
+	expectedTargetRefKindServiceError            = "TargetRefs Kind must be: Service"
+	expectedTargetRefKindGatewayError            = "TargetRef Kind must be: Gateway"
+	expectedTargetRefAllSameKindError            = "All TargetRefs must be the same Kind"
+	expectedTargetRefKindGatewayOrHTTPRouteError = "TargetRef Kind must be Gateway or HTTPRoute"
+	expectedTargetRefMixedKindsError             = "Cannot mix Gateway kind with HTTPRoute, GRPCRoute, " +
+		"or MCPRoute kinds in targetRefs"
 
 	// Group validation errors.
 	expectedTargetRefGroupError     = "TargetRef Group must be gateway.networking.k8s.io"

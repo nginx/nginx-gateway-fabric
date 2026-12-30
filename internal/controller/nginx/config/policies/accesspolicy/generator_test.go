@@ -434,7 +434,7 @@ func TestGenerateForInternalLocation(t *testing.T) {
 	result := gen.GenerateForInternalLocation([]policies.Policy{
 		allowPolicy("route-allow", "10.1.0.0/16"),
 		gatewayAnnotated(denyPolicy("gw-deny", "198.51.100.0/24")),
-	})
+	}, http.Location{})
 
 	g.Expect(fileNames(result)).To(Equal([]string{
 		"AccessPolicy_default_gw-deny_internal_location.conf",

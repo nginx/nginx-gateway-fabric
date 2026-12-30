@@ -720,8 +720,9 @@ func createInternalLocationsForRule(
 
 		if !r.Inference {
 			intLocation, match = initializeInternalMatchLocation(pathRuleIdx, matchRuleIdx, r.Match, r.GRPC)
+			intLocation.IsMCP = r.MCP != nil
 			intLocation.Includes = createIncludesFromPolicyGenerateResult(
-				generator.GenerateForInternalLocation(rule.Policies),
+				generator.GenerateForInternalLocation(rule.Policies, intLocation),
 			)
 			intLocation = updateLocation(
 				r,
@@ -773,7 +774,7 @@ func createInternalLocationsForRule(
 				if multipleBackends {
 					intSplitClientsLocation := initializeInternalInferenceSplitClientsLocation(bgName)
 					intSplitClientsLocation.Includes = createIncludesFromPolicyGenerateResult(
-						generator.GenerateForInternalLocation(rule.Policies),
+						generator.GenerateForInternalLocation(rule.Policies, intSplitClientsLocation),
 					)
 					intSplitClientsLocation.Rewrites = append(
 						intSplitClientsLocation.Rewrites,
@@ -895,10 +896,10 @@ func appendInferenceBackendLocations(
 		intLoc := http.Location{
 			Path: createInternalInferenceBackendPath(bgName, backendIdx),
 			Type: http.InternalLocationType,
-			Includes: createIncludesFromPolicyGenerateResult(
-				generator.GenerateForInternalLocation(rule.Policies),
-			),
 		}
+		intLoc.Includes = createIncludesFromPolicyGenerateResult(
+			generator.GenerateForInternalLocation(rule.Policies, intLoc),
+		)
 
 		singleBackendRule := r
 		singleBackendRule.BackendGroup.Backends = []dataplane.Backend{b}
@@ -1055,6 +1056,13 @@ func ruleHasGRPC(rule dataplane.PathRule) bool {
 	})
 }
 
+// ruleHasMCP reports whether any match rule proxies to a member of an MCPRoute.
+func ruleHasMCP(rule dataplane.PathRule) bool {
+	return slices.ContainsFunc(rule.MatchRules, func(mr dataplane.MatchRule) bool {
+		return mr.MCP != nil
+	})
+}
+
 // ruleHasInference reports whether any match rule routes to an inference backend.
 func ruleHasInference(rule dataplane.PathRule) bool {
 	return slices.ContainsFunc(rule.MatchRules, func(mr dataplane.MatchRule) bool {
@@ -1154,6 +1162,10 @@ func initializeExternalLocations(
 	extLocations := make([]http.Location, 0, 2)
 	locType := getLocationTypeForPathRule(rule)
 	externalLocPath := createPath(rule)
+	// The external location is marked as MCP if any match on the path is an MCPRoute, even when it only redirects
+	// to an internal location per match. Caching is not configured for MCPRoutes, so the cache zone may not exist,
+	// and the external location must not get the caching settings of a ProxySettingsPolicy on the MCPRoute.
+	isMCP := ruleHasMCP(rule)
 
 	// If the path type is Prefix and doesn't contain a trailing slash, then we need a second location
 	// that handles the Exact prefix case (if it doesn't already exist), and the first location is updated
@@ -1174,22 +1186,25 @@ func initializeExternalLocations(
 
 		if !trailingSlashPrefixPathExists {
 			externalLocTrailing := http.Location{
-				Path: externalLocPath + "/",
-				Type: locType,
+				Path:  externalLocPath + "/",
+				Type:  locType,
+				IsMCP: isMCP,
 			}
 			extLocations = append(extLocations, externalLocTrailing)
 		}
 		if !exactPathExists {
 			externalLocExact := http.Location{
-				Path: exactPath(rule.Path),
-				Type: locType,
+				Path:  exactPath(rule.Path),
+				Type:  locType,
+				IsMCP: isMCP,
 			}
 			extLocations = append(extLocations, externalLocExact)
 		}
 	} else {
 		externalLoc := http.Location{
-			Path: externalLocPath,
-			Type: locType,
+			Path:  externalLocPath,
+			Type:  locType,
+			IsMCP: isMCP,
 		}
 		extLocations = []http.Location{externalLoc}
 	}
@@ -1387,6 +1402,8 @@ func updateLocationGuardrails(
 }
 
 // updateLocationMCP applies the settings for the MCP traffic of an MCPRoute rule, if present.
+// The proxy buffering and read timeout defaults of a location that proxies to a member are set by the
+// ProxySettingsPolicy generator, because a ProxySettingsPolicy on the MCPRoute can replace them.
 func updateLocationMCP(location http.Location, matchRule dataplane.MatchRule) http.Location {
 	mcp := matchRule.MCP
 	if mcp == nil {
@@ -1405,7 +1422,7 @@ func updateLocationMCP(location http.Location, matchRule dataplane.MatchRule) ht
 		member = mcp.Members[0]
 	}
 
-	location.MCP = createMCPMemberConfig(member, mcpReadTimeout, !claimSetsAuthorization(location))
+	location.MCP = createMCPMemberConfig(member, "", !claimSetsAuthorization(location))
 	if location.MCP.CredentialVar != "" {
 		// The credential is the only Authorization header the member receives.
 		for _, authZ := range authZConfigs(location) {
@@ -1417,7 +1434,8 @@ func updateLocationMCP(location http.Location, matchRule dataplane.MatchRule) ht
 }
 
 // createMCPMemberConfig returns the settings for proxying to a member. A member without a credential gets no
-// Authorization header if clearAuthorization is set.
+// Authorization header if clearAuthorization is set. When readTimeout is empty, the location gets the proxy buffering
+// and read timeout from its policy includes instead.
 func createMCPMemberConfig(member dataplane.MCPMember, readTimeout string, clearAuthorization bool) *http.MCPConfig {
 	cfg := &http.MCPConfig{ReadTimeout: readTimeout}
 	if member.CredentialFileID == "" {

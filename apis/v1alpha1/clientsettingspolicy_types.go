@@ -49,10 +49,10 @@ type ClientSettingsPolicySpec struct {
 
 	// TargetRef identifies an API object to apply the policy to.
 	// Object must be in the same namespace as the policy.
-	// Support: Gateway, HTTPRoute, GRPCRoute.
+	// Support: Gateway, HTTPRoute, GRPCRoute, MCPRoute.
 	//
-	// +kubebuilder:validation:XValidation:message="TargetRef Kind must be one of: Gateway, HTTPRoute, or GRPCRoute",rule="(self.kind=='Gateway' || self.kind=='HTTPRoute' || self.kind=='GRPCRoute')"
-	// +kubebuilder:validation:XValidation:message="TargetRef Group must be gateway.networking.k8s.io.",rule="(self.group=='gateway.networking.k8s.io')"
+	// +kubebuilder:validation:XValidation:message="TargetRef Kind must be one of: Gateway, HTTPRoute, GRPCRoute, or MCPRoute",rule="(self.kind=='Gateway' || self.kind=='HTTPRoute' || self.kind=='GRPCRoute' || self.kind=='MCPRoute')"
+	// +kubebuilder:validation:XValidation:message="TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org for MCPRoute",rule="self.kind == 'MCPRoute' ? self.group == 'gateway.nginx.org' : self.group == 'gateway.networking.k8s.io'"
 	//nolint:lll
 	TargetRef gatewayv1.LocalPolicyTargetReference `json:"targetRef"`
 }

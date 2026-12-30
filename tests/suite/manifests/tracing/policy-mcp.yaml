@@ -1,0 +1,14 @@
+apiVersion: gateway.nginx.org/v1alpha2
+kind: ObservabilityPolicy
+metadata:
+  name: test-observability-policy
+spec:
+  targetRefs:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp
+  tracing:
+    strategy: ratio
+    spanAttributes:
+    - key: testkey2
+      value: testval2

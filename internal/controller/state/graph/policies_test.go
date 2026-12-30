@@ -87,6 +87,7 @@ func TestAttachPolicies(t *testing.T) {
 						},
 					},
 				},
+				RouteType:  routeType,
 				Valid:      true,
 				Attachable: true,
 			}
@@ -327,6 +328,37 @@ func TestAttachPolicyToRoute(t *testing.T) {
 		return createRoute(RouteTypeHTTP, valid, attachable, parentRefs)
 	}
 
+	createMCPRoute := func(valid, attachable, parentRefs bool) *L7Route {
+		route := createRoute(RouteTypeMCP, valid, attachable, parentRefs)
+		route.Source = &ngfAPIv1alpha1.MCPRoute{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      routeNsName.Name,
+				Namespace: routeNsName.Namespace,
+			},
+		}
+		return route
+	}
+
+	expMCPAncestor := v1.ParentReference{
+		Group:     helpers.GetPointer[v1.Group](ngfAPIv1alpha1.GroupName),
+		Kind:      helpers.GetPointer[v1.Kind](kinds.MCPRoute),
+		Namespace: (*v1.Namespace)(&routeNsName.Namespace),
+		Name:      v1.ObjectName(routeNsName.Name),
+	}
+
+	createProxySettingsPolicy := func(caching bool) *ngfAPIv1alpha1.ProxySettingsPolicy {
+		psp := &ngfAPIv1alpha1.ProxySettingsPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: "psp", Namespace: testNs},
+			Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+				Timeout: &ngfAPIv1alpha1.ProxyTimeout{Read: helpers.GetPointer[ngfAPIv1alpha1.Duration]("10s")},
+			},
+		}
+		if caching {
+			psp.Spec.Caching = &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)}
+		}
+		return psp
+	}
+
 	createExpAncestor := func(kind v1.Kind) v1.ParentReference {
 		return v1.ParentReference{
 			Group:     helpers.GetPointer[v1.Group](v1.GroupName),
@@ -374,6 +406,95 @@ func TestAttachPolicyToRoute(t *testing.T) {
 				{Ancestor: createExpAncestor(kinds.GRPCRoute)},
 			},
 			expAttached: true,
+		},
+		{
+			name:      "policy attaches to mcp route",
+			route:     createMCPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: createPolicyMock()},
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expMCPAncestor},
+			},
+			expAttached: true,
+		},
+		{
+			name:      "proxy settings policy without caching attaches to mcp route",
+			route:     createMCPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: createProxySettingsPolicy(false)},
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expMCPAncestor},
+			},
+			expAttached: true,
+		},
+		{
+			// The status layer reports that caching is ignored on the MCPRoute.
+			name:      "proxy settings policy with caching attaches to mcp route",
+			route:     createMCPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: createProxySettingsPolicy(true), Valid: true},
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expMCPAncestor},
+			},
+			expAttached: true,
+		},
+		{
+			name:      "invalid proxy settings policy with caching attaches to mcp route",
+			route:     createMCPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: createProxySettingsPolicy(true), Valid: false},
+			expAncestors: []PolicyAncestor{
+				{Ancestor: expMCPAncestor},
+			},
+			expAttached: true,
+		},
+		{
+			name: "proxy settings policy with caching not accepted for the gateway of an mcp route",
+			route: func() *L7Route {
+				route := createMCPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/)
+				route.ParentRefs[0].EffectiveNginxProxy = &EffectiveNginxProxy{}
+				return route
+			}(),
+			validator: &policiesfakes.FakeValidator{
+				ValidateGlobalSettingsStub: func(_ policies.Policy, _ *policies.GlobalSettings) []conditions.Condition {
+					return []conditions.Condition{conditions.NewPolicyNotAcceptedNginxProxyNotSet("not set")}
+				},
+			},
+			policy: &Policy{
+				Source:             createProxySettingsPolicy(true),
+				Valid:              true,
+				InvalidForGateways: map[types.NamespacedName]struct{}{},
+			},
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor:   expMCPAncestor,
+					Conditions: []conditions.Condition{conditions.NewPolicyNotAcceptedNginxProxyNotSet("not set")},
+				},
+			},
+			expAttached: false,
+		},
+		{
+			name:      "proxy settings policy with caching attaches to http route",
+			route:     createHTTPRoute(true /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: createProxySettingsPolicy(true)},
+			expAncestors: []PolicyAncestor{
+				{Ancestor: createExpAncestor(kinds.HTTPRoute)},
+			},
+			expAttached: true,
+		},
+		{
+			name:      "no attachment; invalid mcp route",
+			route:     createMCPRoute(false /*valid*/, true /*attachable*/, true /*parentRefs*/),
+			validator: &policiesfakes.FakeValidator{},
+			policy:    &Policy{Source: createPolicyMock()},
+			expAncestors: []PolicyAncestor{
+				{
+					Ancestor:   expMCPAncestor,
+					Conditions: []conditions.Condition{conditions.NewPolicyTargetNotFound("The TargetRef is invalid")},
+				},
+			},
+			expAttached: false,
 		},
 		{
 			name:      "attachment with existing ancestor",
@@ -1056,6 +1177,7 @@ func TestProcessPolicies(t *testing.T) {
 	gatewayRef := createTestRef(kinds.Gateway, v1.GroupName, "gw")
 	gatewayRef2 := createTestRef(kinds.Gateway, v1.GroupName, "gw2")
 	svcRef := createTestRef(kinds.Service, "core", "svc")
+	mcpRef := createTestRef(kinds.MCPRoute, ngfAPIv1alpha1.GroupName, "mcp")
 
 	// These refs reference objects that do not belong to NGF.
 	// Policies that contain these refs should NOT be processed.
@@ -1064,6 +1186,7 @@ func TestProcessPolicies(t *testing.T) {
 	gatewayWrongGroupRef := createTestRef(kinds.Gateway, "WrongGroup", "gw")
 	nonNGFGatewayRef := createTestRef(kinds.Gateway, v1.GroupName, "not-ours")
 	svcDoesNotExistRef := createTestRef(kinds.Service, "core", "dne")
+	mcpWrongGroupRef := createTestRef(kinds.MCPRoute, v1.GroupName, "mcp")
 
 	pol1, pol1Key := createTestPolicyAndKey(policyGVK, "pol1", hrRef)
 	pol2, pol2Key := createTestPolicyAndKey(policyGVK, "pol2", grpcRef)
@@ -1075,6 +1198,8 @@ func TestProcessPolicies(t *testing.T) {
 	pol8, pol8Key := createTestPolicyAndKey(policyGVK, "pol8", nonNGFGatewayRef)
 	pol9, pol9Key := createTestPolicyAndKey(policyGVK, "pol9", svcDoesNotExistRef)
 	pol10, pol10Key := createTestPolicyAndKey(policyGVK, "pol10", svcRef)
+	pol11, pol11Key := createTestPolicyAndKey(policyGVK, "pol11", mcpRef)
+	pol12, pol12Key := createTestPolicyAndKey(policyGVK, "pol12", mcpWrongGroupRef)
 
 	pol1Conflict, pol1ConflictKey := createTestPolicyAndKey(policyGVK, "pol1-conflict", hrRef)
 
@@ -1104,6 +1229,8 @@ func TestProcessPolicies(t *testing.T) {
 				pol8Key:  pol8,
 				pol9Key:  pol9,
 				pol10Key: pol10,
+				pol11Key: pol11,
+				pol12Key: pol12,
 			},
 			expProcessedPolicies: map[PolicyKey]*Policy{
 				pol1Key: {
@@ -1165,6 +1292,19 @@ func TestProcessPolicies(t *testing.T) {
 							Nsname: types.NamespacedName{Namespace: testNs, Name: "svc"},
 							Kind:   kinds.Service,
 							Group:  "core",
+						},
+					},
+					Ancestors:          []PolicyAncestor{},
+					InvalidForGateways: map[types.NamespacedName]struct{}{},
+					Valid:              true,
+				},
+				pol11Key: {
+					Source: pol11,
+					TargetRefs: []PolicyTargetRef{
+						{
+							Nsname: types.NamespacedName{Namespace: testNs, Name: "mcp"},
+							Kind:   kinds.MCPRoute,
+							Group:  ngfAPIv1alpha1.GroupName,
 						},
 					},
 					Ancestors:          []PolicyAncestor{},
@@ -1303,6 +1443,15 @@ func TestProcessPolicies(t *testing.T) {
 				},
 			},
 		},
+		{RouteType: RouteTypeMCP, NamespacedName: types.NamespacedName{Namespace: testNs, Name: "mcp"}}: {
+			Source: &ngfAPIv1alpha1.MCPRoute{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "mcp",
+					Namespace: testNs,
+				},
+			},
+			RouteType: RouteTypeMCP,
+		},
 	}
 
 	services := map[types.NamespacedName]*ReferencedService{
@@ -1339,6 +1488,74 @@ func TestProcessPolicies_RouteOverlap(t *testing.T) {
 	pol1, pol1Key := createTestPolicyAndKey(policyGVK, "pol1", hrRefCoffee)
 	pol2, pol2Key := createTestPolicyAndKey(policyGVK, "pol2", hrRefCoffee, hrRefCoffeeTea)
 	pol3, pol3Key := createTestPolicyAndKey(policyGVK, "pol3", hrRefCoffeeTea)
+	mcpPol, mcpPolKey := createTestPolicyAndKey(
+		policyGVK,
+		"mcp-pol",
+		createTestRef(kinds.MCPRoute, ngfAPIv1alpha1.GroupName, "mcp-coffee"),
+	)
+
+	pspGVK := schema.GroupVersionKind{
+		Group:   ngfAPIv1alpha1.GroupName,
+		Version: "v1alpha1",
+		Kind:    kinds.ProxySettingsPolicy,
+	}
+	createPSP := func(name string, caching *ngfAPIv1alpha1.ProxyCache) (policies.Policy, PolicyKey) {
+		return &ngfAPIv1alpha1.ProxySettingsPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNs},
+			Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+				TargetRefs: []v1.LocalPolicyTargetReference{
+					createTestRef(kinds.MCPRoute, ngfAPIv1alpha1.GroupName, "mcp-coffee"),
+					createTestRef(kinds.HTTPRoute, v1.GroupName, "hr-coffee"),
+				},
+				Caching: caching,
+			},
+		}, createTestPolicyKey(pspGVK, name)
+	}
+	pspCaching, pspCachingKey := createPSP("psp-caching", &ngfAPIv1alpha1.ProxyCache{})
+	pspNoCaching, pspNoCachingKey := createPSP("psp-no-caching", nil)
+
+	mcpAndHTTPRoutes := func(httpPath string) map[RouteKey]*L7Route {
+		return map[RouteKey]*L7Route{
+			{
+				RouteType:      RouteTypeMCP,
+				NamespacedName: types.NamespacedName{Namespace: testNs, Name: "mcp-coffee"},
+			}: asMCPRoute(createTestRouteWithPaths("mcp-coffee", "/coffee")),
+			{
+				RouteType:      RouteTypeHTTP,
+				NamespacedName: types.NamespacedName{Namespace: testNs, Name: "hr-coffee"},
+			}: createTestRouteWithPaths("hr-coffee", httpPath),
+		}
+	}
+
+	sameNameHRPol, sameNameHRPolKey := createTestPolicyAndKey(
+		policyGVK,
+		"same-name-hr-pol",
+		createTestRef(kinds.HTTPRoute, v1.GroupName, "coffee"),
+	)
+	sameNameMCPPol, sameNameMCPPolKey := createTestPolicyAndKey(
+		policyGVK,
+		"same-name-mcp-pol",
+		createTestRef(kinds.MCPRoute, ngfAPIv1alpha1.GroupName, "coffee"),
+	)
+	sameNameRoutes := map[RouteKey]*L7Route{
+		{
+			RouteType:      RouteTypeHTTP,
+			NamespacedName: types.NamespacedName{Namespace: testNs, Name: "coffee"},
+		}: createTestRouteWithPaths("coffee", "/coffee"),
+		{
+			RouteType:      RouteTypeMCP,
+			NamespacedName: types.NamespacedName{Namespace: testNs, Name: "coffee"},
+		}: asMCPRoute(createTestRouteWithPaths("coffee", "/coffee")),
+	}
+	sameNameConflict := func(target string) conditions.Condition {
+		return conditions.NewPolicyNotAcceptedTargetConflict(
+			fmt.Sprintf(
+				"Policy cannot be applied to target %q since another Route %q shares a "+
+					"namespace/gateway-name:hostname:port/path combination with this target",
+				target, target,
+			),
+		)
+	}
 
 	tests := []struct {
 		validator     validation.PolicyValidator
@@ -1621,6 +1838,124 @@ func TestProcessPolicies_RouteOverlap(t *testing.T) {
 				}: createNamespacedTestRouteWithPaths("other", "hr-coffee", "/coffee"),
 			},
 			valid: true,
+		},
+		{
+			// The MCP location on a shared path would get the other route's policies.
+			name:      "policy on an MCPRoute that shares a path with a route in another namespace",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				mcpPolKey: mcpPol,
+			},
+			routes: map[RouteKey]*L7Route{
+				{
+					RouteType:      RouteTypeMCP,
+					NamespacedName: types.NamespacedName{Namespace: testNs, Name: "mcp-coffee"},
+				}: asMCPRoute(createTestRouteWithPaths("mcp-coffee", "/coffee")),
+				{
+					RouteType:      RouteTypeHTTP,
+					NamespacedName: types.NamespacedName{Namespace: "other", Name: "hr-coffee"},
+				}: createNamespacedTestRouteWithPaths("other", "hr-coffee", "/coffee"),
+			},
+			valid: false,
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyNotAcceptedTargetConflict(
+					"Policy cannot be applied to target \"test/mcp-coffee\" since HTTPRoute \"other/hr-coffee\" in a " +
+						"different namespace shares a gateway-name:hostname:port/path combination with this target, " +
+						"and policies on a path shared with an MCPRoute apply to every route on that path",
+				),
+			},
+		},
+		{
+			name:      "policy on a route that shares a path with an MCPRoute in another namespace",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				pol1Key: pol1,
+			},
+			routes: map[RouteKey]*L7Route{
+				{
+					RouteType:      RouteTypeHTTP,
+					NamespacedName: types.NamespacedName{Namespace: testNs, Name: "hr-coffee"},
+				}: createTestRouteWithPaths("hr-coffee", "/coffee"),
+				{
+					RouteType:      RouteTypeMCP,
+					NamespacedName: types.NamespacedName{Namespace: "other", Name: "mcp-coffee"},
+				}: asMCPRoute(createNamespacedTestRouteWithPaths("other", "mcp-coffee", "/coffee")),
+			},
+			valid: false,
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyNotAcceptedTargetConflict(
+					"Policy cannot be applied to target \"test/hr-coffee\" since MCPRoute \"other/mcp-coffee\" in a " +
+						"different namespace shares a gateway-name:hostname:port/path combination with this target, " +
+						"and policies on a path shared with an MCPRoute apply to every route on that path",
+				),
+			},
+		},
+		{
+			name:      "policy on an MCPRoute that shares no path with a route in another namespace",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				mcpPolKey: mcpPol,
+			},
+			routes: map[RouteKey]*L7Route{
+				{
+					RouteType:      RouteTypeMCP,
+					NamespacedName: types.NamespacedName{Namespace: testNs, Name: "mcp-coffee"},
+				}: asMCPRoute(createTestRouteWithPaths("mcp-coffee", "/coffee")),
+				{
+					RouteType:      RouteTypeHTTP,
+					NamespacedName: types.NamespacedName{Namespace: "other", Name: "hr-tea"},
+				}: createNamespacedTestRouteWithPaths("other", "hr-tea", "/tea"),
+			},
+			valid: true,
+		},
+		{
+			// The MCPRoute and the HTTPRoute get separate locations, so caching applies only to the HTTPRoute.
+			name:      "proxy settings policy with caching on an MCPRoute and a route that share a path",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				pspCachingKey: pspCaching,
+			},
+			routes: mcpAndHTTPRoutes("/coffee"),
+			valid:  true,
+		},
+		{
+			name:      "proxy settings policy with caching on an MCPRoute and a route that share no path",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				pspCachingKey: pspCaching,
+			},
+			routes: mcpAndHTTPRoutes("/tea"),
+			valid:  true,
+		},
+		{
+			// Routes of different kinds can have the same name, so they must not be treated as the same target.
+			name:      "policy on a route that shares a path with an MCPRoute of the same name",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				sameNameHRPolKey: sameNameHRPol,
+			},
+			routes:        sameNameRoutes,
+			valid:         false,
+			expConditions: []conditions.Condition{sameNameConflict("test/coffee")},
+		},
+		{
+			name:      "policy on an MCPRoute that shares a path with a route of the same name",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				sameNameMCPPolKey: sameNameMCPPol,
+			},
+			routes:        sameNameRoutes,
+			valid:         false,
+			expConditions: []conditions.Condition{sameNameConflict("test/coffee")},
+		},
+		{
+			name:      "proxy settings policy without caching on an MCPRoute and a route that share a path",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				pspNoCachingKey: pspNoCaching,
+			},
+			routes: mcpAndHTTPRoutes("/coffee"),
+			valid:  true,
 		},
 	}
 
@@ -1971,6 +2306,16 @@ func createTestRouteWithPaths(name string, paths ...string) *L7Route {
 	return createNamespacedTestRouteWithPaths(testNs, name, paths...)
 }
 
+// asMCPRoute turns a test route into an MCPRoute with the same name, rules and parents.
+func asMCPRoute(route *L7Route) *L7Route {
+	route.Source = &ngfAPIv1alpha1.MCPRoute{
+		ObjectMeta: metav1.ObjectMeta{Name: route.Source.GetName(), Namespace: route.Source.GetNamespace()},
+	}
+	route.RouteType = RouteTypeMCP
+
+	return route
+}
+
 func createNamespacedTestRouteWithPaths(namespace, name string, paths ...string) *L7Route {
 	routeMatches := make([]v1.HTTPRouteMatch, 0, len(paths))
 
@@ -1991,6 +2336,7 @@ func createNamespacedTestRouteWithPaths(namespace, name string, paths ...string)
 				Namespace: namespace,
 			},
 		},
+		RouteType: RouteTypeHTTP,
 		Spec: L7RouteSpec{
 			Rules: []RouteRule{
 				{Matches: routeMatches},
@@ -2203,6 +2549,14 @@ func TestAddPolicyAffectedStatusOnTargetRefs(t *testing.T) {
 		types.NamespacedName{Namespace: testNs, Name: "gr2"},
 	)
 
+	pspGVK := schema.GroupVersionKind{Group: "Group", Version: "Version", Kind: kinds.ProxySettingsPolicy}
+	mcp1Ref := createTestRef(kinds.MCPRoute, ngfAPIv1alpha1.GroupName, "mcp1")
+	mcp1TargetRef := PolicyTargetRef{
+		Kind:   kinds.MCPRoute,
+		Group:  ngfAPIv1alpha1.GroupName,
+		Nsname: types.NamespacedName{Namespace: testNs, Name: "mcp1"},
+	}
+
 	invalidRef := createTestRef(kinds.HTTPRoute, v1.GroupName, "invalid")
 	invalidTargetRef := createTestPolicyTargetRef(
 		"invalidKind",
@@ -2318,6 +2672,38 @@ func TestAddPolicyAffectedStatusOnTargetRefs(t *testing.T) {
 				},
 				{Namespace: testNs, Name: "gr1"}: {
 					conditions.NewClientSettingsPolicyAffected(),
+				},
+			},
+		},
+		{
+			name: "policies with mcp route target ref",
+			policies: map[PolicyKey]*Policy{
+				createTestPolicyKey(cspGVK, "csp1"): {
+					Source:     createTestPolicy(cspGVK, "csp1", mcp1Ref),
+					TargetRefs: []PolicyTargetRef{mcp1TargetRef},
+					Valid:      true,
+				},
+				createTestPolicyKey(pspGVK, "psp1"): {
+					Source:     createTestPolicy(pspGVK, "psp1", mcp1Ref),
+					TargetRefs: []PolicyTargetRef{mcp1TargetRef},
+					Valid:      true,
+				},
+			},
+			routes: map[RouteKey]*L7Route{
+				{RouteType: RouteTypeMCP, NamespacedName: types.NamespacedName{Namespace: testNs, Name: "mcp1"}}: {
+					Source: &ngfAPIv1alpha1.MCPRoute{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:      "mcp1",
+							Namespace: testNs,
+						},
+					},
+					RouteType: RouteTypeMCP,
+				},
+			},
+			expectedConditions: map[types.NamespacedName][]conditions.Condition{
+				{Namespace: testNs, Name: "mcp1"}: {
+					conditions.NewClientSettingsPolicyAffected(),
+					conditions.NewProxySettingsPolicyAffected(),
 				},
 			},
 		},
@@ -2532,11 +2918,11 @@ func TestAddPolicyAffectedStatusOnTargetRefs(t *testing.T) {
 							g.Expect(test.expectedConditions[types.NamespacedName{Namespace: testNs, Name: "gw1"}]).To(BeEmpty())
 						}
 
-					case kinds.HTTPRoute, kinds.GRPCRoute:
-						routeKey := routeKeyForKind(targetRefs.Kind, targetRefs.Nsname)
+					case kinds.HTTPRoute, kinds.GRPCRoute, kinds.MCPRoute:
+						routeKey, _ := RouteKeyForKind(targetRefs.Kind, targetRefs.Nsname)
 						if !test.missingKeys {
 							g.Expect(test.routes).To(HaveKey(routeKey))
-							route := test.routes[routeKeyForKind(targetRefs.Kind, targetRefs.Nsname)]
+							route := test.routes[routeKey]
 							g.Expect(route.Conditions).To(ContainElements(test.expectedConditions[targetRefs.Nsname]))
 						} else {
 							g.Expect(test.expectedConditions[types.NamespacedName{Namespace: testNs, Name: "hr1"}]).To(BeEmpty())

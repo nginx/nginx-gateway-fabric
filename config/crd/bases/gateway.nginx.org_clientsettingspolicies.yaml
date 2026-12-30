@@ -132,7 +132,7 @@ spec:
                 description: |-
                   TargetRef identifies an API object to apply the policy to.
                   Object must be in the same namespace as the policy.
-                  Support: Gateway, HTTPRoute, GRPCRoute.
+                  Support: Gateway, HTTPRoute, GRPCRoute, MCPRoute.
                 properties:
                   group:
                     description: Group is the group of the target resource.
@@ -156,11 +156,14 @@ spec:
                 - name
                 type: object
                 x-kubernetes-validations:
-                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, or
-                    GRPCRoute'
-                  rule: (self.kind=='Gateway' || self.kind=='HTTPRoute' || self.kind=='GRPCRoute')
-                - message: TargetRef Group must be gateway.networking.k8s.io.
-                  rule: (self.group=='gateway.networking.k8s.io')
+                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, GRPCRoute,
+                    or MCPRoute'
+                  rule: (self.kind=='Gateway' || self.kind=='HTTPRoute' || self.kind=='GRPCRoute'
+                    || self.kind=='MCPRoute')
+                - message: TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org
+                    for MCPRoute
+                  rule: 'self.kind == ''MCPRoute'' ? self.group == ''gateway.nginx.org''
+                    : self.group == ''gateway.networking.k8s.io'''
             required:
             - targetRef
             type: object

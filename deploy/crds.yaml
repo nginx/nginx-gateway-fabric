@@ -124,7 +124,7 @@ spec:
                   Objects must be in the same namespace as the policy.
                   A single policy may not target both Gateway and Route kinds simultaneously.
 
-                  Support: Gateway, HTTPRoute, GRPCRoute
+                  Support: Gateway, HTTPRoute, GRPCRoute, MCPRoute
                 items:
                   description: |-
                     LocalPolicyTargetReference identifies an API object to apply a direct or
@@ -158,19 +158,22 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-validations:
-                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, or
-                    GRPCRoute'
+                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, GRPCRoute,
+                    or MCPRoute'
                   rule: self.all(t, t.kind == 'Gateway' || t.kind == 'HTTPRoute' ||
-                    t.kind == 'GRPCRoute')
-                - message: TargetRef Group must be gateway.networking.k8s.io
-                  rule: self.all(t, t.group == 'gateway.networking.k8s.io')
+                    t.kind == 'GRPCRoute' || t.kind == 'MCPRoute')
+                - message: TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org
+                    for MCPRoute
+                  rule: 'self.all(t, t.kind == ''MCPRoute'' ? t.group == ''gateway.nginx.org''
+                    : t.group == ''gateway.networking.k8s.io'')'
                 - message: TargetRef Kind and Name combination must be unique
                   rule: self.all(t1, self.exists_one(t2, t1.group == t2.group && t1.kind
                     == t2.kind && t1.name == t2.name))
-                - message: Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds
-                    in targetRefs
+                - message: Cannot mix Gateway kind with HTTPRoute, GRPCRoute, or MCPRoute
+                    kinds in targetRefs
                   rule: '!(self.exists(t, t.kind == ''Gateway'') && self.exists(t,
-                    t.kind == ''HTTPRoute'' || t.kind == ''GRPCRoute''))'
+                    t.kind == ''HTTPRoute'' || t.kind == ''GRPCRoute'' || t.kind ==
+                    ''MCPRoute''))'
             required:
             - action
             - rules
@@ -1329,7 +1332,7 @@ spec:
                 description: |-
                   TargetRef identifies an API object to apply the policy to.
                   Object must be in the same namespace as the policy.
-                  Support: Gateway, HTTPRoute, GRPCRoute.
+                  Support: Gateway, HTTPRoute, GRPCRoute, MCPRoute.
                 properties:
                   group:
                     description: Group is the group of the target resource.
@@ -1353,11 +1356,14 @@ spec:
                 - name
                 type: object
                 x-kubernetes-validations:
-                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, or
-                    GRPCRoute'
-                  rule: (self.kind=='Gateway' || self.kind=='HTTPRoute' || self.kind=='GRPCRoute')
-                - message: TargetRef Group must be gateway.networking.k8s.io.
-                  rule: (self.group=='gateway.networking.k8s.io')
+                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, GRPCRoute,
+                    or MCPRoute'
+                  rule: (self.kind=='Gateway' || self.kind=='HTTPRoute' || self.kind=='GRPCRoute'
+                    || self.kind=='MCPRoute')
+                - message: TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org
+                    for MCPRoute
+                  rule: 'self.kind == ''MCPRoute'' ? self.group == ''gateway.nginx.org''
+                    : self.group == ''gateway.networking.k8s.io'''
             required:
             - targetRef
             type: object
@@ -13066,7 +13072,7 @@ spec:
                 description: |-
                   TargetRefs identifies the API object(s) to apply the policy to.
                   Objects must be in the same namespace as the policy.
-                  Support: HTTPRoute, GRPCRoute.
+                  Support: HTTPRoute, GRPCRoute, MCPRoute.
 
                   TargetRefs must be _distinct_. This means that the multi-part key defined by `kind` and `name` must
                   be unique across all targetRef entries in the ObservabilityPolicy.
@@ -13103,10 +13109,13 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-validations:
-                - message: 'TargetRef Kind must be: HTTPRoute or GRPCRoute'
-                  rule: (self.exists(t, t.kind=='HTTPRoute') || self.exists(t, t.kind=='GRPCRoute'))
-                - message: TargetRef Group must be gateway.networking.k8s.io
-                  rule: self.all(t, t.group=='gateway.networking.k8s.io')
+                - message: 'TargetRef Kind must be: HTTPRoute, GRPCRoute, or MCPRoute'
+                  rule: (self.exists(t, t.kind=='HTTPRoute') || self.exists(t, t.kind=='GRPCRoute')
+                    || self.exists(t, t.kind=='MCPRoute'))
+                - message: TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org
+                    for MCPRoute
+                  rule: 'self.all(t, t.kind == ''MCPRoute'' ? t.group == ''gateway.nginx.org''
+                    : t.group == ''gateway.networking.k8s.io'')'
                 - message: TargetRef Kind and Name combination must be unique
                   rule: self.all(p1, self.exists_one(p2, (p1.name == p2.name) && (p1.kind
                     == p2.kind)))
@@ -14301,7 +14310,7 @@ spec:
                 description: |-
                   TargetRefs identifies the API object(s) to apply the policy to.
                   Objects must be in the same namespace as the policy.
-                  Support: Gateway, HTTPRoute, GRPCRoute
+                  Support: Gateway, HTTPRoute, GRPCRoute, MCPRoute
                 items:
                   description: |-
                     LocalPolicyTargetReference identifies an API object to apply a direct or
@@ -14335,19 +14344,22 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-validations:
-                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, or
-                    GRPCRoute'
+                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, GRPCRoute,
+                    or MCPRoute'
                   rule: self.all(t, t.kind == 'Gateway' || t.kind == 'HTTPRoute' ||
-                    t.kind == 'GRPCRoute')
-                - message: TargetRef Group must be gateway.networking.k8s.io
-                  rule: self.all(t, t.group == 'gateway.networking.k8s.io')
+                    t.kind == 'GRPCRoute' || t.kind == 'MCPRoute')
+                - message: TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org
+                    for MCPRoute
+                  rule: 'self.all(t, t.kind == ''MCPRoute'' ? t.group == ''gateway.nginx.org''
+                    : t.group == ''gateway.networking.k8s.io'')'
                 - message: TargetRef Kind and Name combination must be unique
                   rule: self.all(t1, self.exists_one(t2, t1.group == t2.group && t1.kind
                     == t2.kind && t1.name == t2.name))
-                - message: Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds
-                    in targetRefs
+                - message: Cannot mix Gateway kind with HTTPRoute, GRPCRoute, or MCPRoute
+                    kinds in targetRefs
                   rule: '!(self.exists(t, t.kind == ''Gateway'') && self.exists(t,
-                    t.kind == ''HTTPRoute'' || t.kind == ''GRPCRoute''))'
+                    t.kind == ''HTTPRoute'' || t.kind == ''GRPCRoute'' || t.kind ==
+                    ''MCPRoute''))'
               timeout:
                 description: Timeout configures timeouts for the connection to the
                   proxied server.
@@ -14833,7 +14845,7 @@ spec:
                   TargetRefs identifies API object(s) to apply the policy to.
                   Objects must be in the same namespace as the policy.
 
-                  Support: Gateway, HTTPRoute, GRPCRoute
+                  Support: Gateway, HTTPRoute, GRPCRoute, MCPRoute
                 items:
                   description: |-
                     LocalPolicyTargetReference identifies an API object to apply a direct or
@@ -14867,19 +14879,22 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-validations:
-                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, or
-                    GRPCRoute'
+                - message: 'TargetRef Kind must be one of: Gateway, HTTPRoute, GRPCRoute,
+                    or MCPRoute'
                   rule: self.all(t, t.kind == 'Gateway' || t.kind == 'HTTPRoute' ||
-                    t.kind == 'GRPCRoute')
-                - message: TargetRef Group must be gateway.networking.k8s.io
-                  rule: self.all(t, t.group=='gateway.networking.k8s.io')
+                    t.kind == 'GRPCRoute' || t.kind == 'MCPRoute')
+                - message: TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org
+                    for MCPRoute
+                  rule: 'self.all(t, t.kind == ''MCPRoute'' ? t.group == ''gateway.nginx.org''
+                    : t.group == ''gateway.networking.k8s.io'')'
                 - message: TargetRef Kind and Name combination must be unique
                   rule: self.all(p1, self.exists_one(p2, (p1.name == p2.name) && (p1.kind
                     == p2.kind)))
-                - message: Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds
-                    in targetRefs
+                - message: Cannot mix Gateway kind with HTTPRoute, GRPCRoute, or MCPRoute
+                    kinds in targetRefs
                   rule: '!(self.exists(t, t.kind == ''Gateway'') && self.exists(t,
-                    t.kind == ''HTTPRoute'' || t.kind == ''GRPCRoute''))'
+                    t.kind == ''HTTPRoute'' || t.kind == ''GRPCRoute'' || t.kind ==
+                    ''MCPRoute''))'
             required:
             - targetRefs
             type: object

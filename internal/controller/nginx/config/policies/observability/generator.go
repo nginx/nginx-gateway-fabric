@@ -115,7 +115,7 @@ func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Loc
 // GenerateForInternalLocation generates policy configuration for an internal location block.
 // otel_span_attr and otel_span_name are set in the internal location, with otel_trace and otel_trace_context
 // being specified in the external location that redirects to the internal location.
-func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
+func (g Generator) GenerateForInternalLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
 	for _, pol := range pols {
 		obs, ok := pol.(*ngfAPIv1alpha2.ObservabilityPolicy)
 		if !ok {

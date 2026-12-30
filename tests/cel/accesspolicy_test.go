@@ -62,7 +62,7 @@ func TestAccessPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "invalid kind is not allowed",
-			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError},
+			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrL7RouteError},
 			spec: ngfAPIv1alpha1.AccessPolicySpec{
 				Action: ngfAPIv1alpha1.AccessPolicyActionAllow,
 				Rules:  minimalRules(),
@@ -73,7 +73,7 @@ func TestAccessPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "TCPRoute kind is not allowed",
-			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError},
+			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrL7RouteError},
 			spec: ngfAPIv1alpha1.AccessPolicySpec{
 				Action: ngfAPIv1alpha1.AccessPolicyActionDeny,
 				Rules:  minimalRules(),
@@ -84,7 +84,7 @@ func TestAccessPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "mix of valid and invalid kinds is not allowed",
-			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError},
+			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrL7RouteError},
 			spec: ngfAPIv1alpha1.AccessPolicySpec{
 				Action: ngfAPIv1alpha1.AccessPolicyActionAllow,
 				Rules:  minimalRules(),
@@ -283,7 +283,7 @@ func TestAccessPolicyTargetRefsMixedKinds(t *testing.T) {
 		},
 		{
 			name:       "Gateway and HTTPRoute cannot be mixed",
-			wantErrors: []string{"Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds in targetRefs"},
+			wantErrors: []string{expectedTargetRefMixedKindsError},
 			spec: ngfAPIv1alpha1.AccessPolicySpec{
 				Action: ngfAPIv1alpha1.AccessPolicyActionAllow,
 				Rules:  minimalRules(),
@@ -295,7 +295,7 @@ func TestAccessPolicyTargetRefsMixedKinds(t *testing.T) {
 		},
 		{
 			name:       "Gateway and GRPCRoute cannot be mixed",
-			wantErrors: []string{"Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds in targetRefs"},
+			wantErrors: []string{expectedTargetRefMixedKindsError},
 			spec: ngfAPIv1alpha1.AccessPolicySpec{
 				Action: ngfAPIv1alpha1.AccessPolicyActionDeny,
 				Rules:  minimalRules(),
@@ -307,7 +307,7 @@ func TestAccessPolicyTargetRefsMixedKinds(t *testing.T) {
 		},
 		{
 			name:       "Gateway, HTTPRoute, and GRPCRoute cannot be mixed",
-			wantErrors: []string{"Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds in targetRefs"},
+			wantErrors: []string{expectedTargetRefMixedKindsError},
 			spec: ngfAPIv1alpha1.AccessPolicySpec{
 				Action: ngfAPIv1alpha1.AccessPolicyActionAllow,
 				Rules:  minimalRules(),

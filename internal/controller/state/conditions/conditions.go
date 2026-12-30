@@ -150,6 +150,11 @@ const (
 	PolicyMessagePayloadProcessorResolverMissing = "PayloadProcessor ExternalName backend requires " +
 		"DNS resolver configuration in Gateway's NginxProxy"
 
+	// PolicyMessageMCPRouteCachingIgnored is used when a ProxySettingsPolicy that targets an MCPRoute
+	// enables caching, which is not supported for MCP traffic.
+	PolicyMessageMCPRouteCachingIgnored = "Policy is programmed, but caching is not supported for MCPRoute " +
+		"and is ignored"
+
 	// PolicyReasonTargetConflict is used with the "PolicyAccepted" condition when a Route that it targets
 	// has an overlapping hostname:port/path combination with another Route.
 	PolicyReasonTargetConflict v1.PolicyConditionReason = "TargetConflict"
@@ -195,8 +200,7 @@ const (
 	// PolicyReasonPartiallyProgrammed is reserved for the "Programmed" condition (status True) when only part of
 	// the policy's spec is programmed because other parts were superseded during conflict resolution (GEP-713).
 	// NGF resolves policy conflicts all-or-nothing: a policy that loses conflict resolution is rejected in full
-	// and reported as Overridden, so no partial-override path sets this reason yet. It is kept defined ahead of
-	// field-level partial-override support.
+	// and reported as Overridden.
 	PolicyReasonPartiallyProgrammed v1.PolicyConditionReason = "PartiallyProgrammed"
 
 	// PolicyReasonReconciling is used with the "Programmed" condition (status False) when the policy is not yet
@@ -1356,6 +1360,17 @@ func NewSettingsPolicyProgrammed() Condition {
 		Status:  metav1.ConditionTrue,
 		Reason:  string(PolicyReasonProgrammed),
 		Message: "Policy is programmed in the data plane",
+	}
+}
+
+// NewSettingsPolicyPartiallyProgrammed returns the GEP-713 "Programmed" Condition (status True) indicating that
+// only part of the Policy is programmed in the data plane. The message describes which part was ignored.
+func NewSettingsPolicyPartiallyProgrammed(msg string) Condition {
+	return Condition{
+		Type:    string(PolicyConditionProgrammed),
+		Status:  metav1.ConditionTrue,
+		Reason:  string(PolicyReasonPartiallyProgrammed),
+		Message: msg,
 	}
 }
 

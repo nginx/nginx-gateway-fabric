@@ -1,0 +1,68 @@
+# MCP server (tests/mcp-mock) and the MCPRoute targeted by the MCPRoute policy test.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-server
+  template:
+    metadata:
+      labels:
+        app: mcp-server
+    spec:
+      containers:
+      - name: mcp
+        image: mcp-mock:latest
+        imagePullPolicy: Never
+        env:
+        - name: SERVER_NAME
+          value: mcp-server
+        ports:
+        - name: mcp
+          containerPort: 8080
+        - name: admin
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 9090
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server
+spec:
+  selector:
+    app: mcp-server
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+  - name: admin
+    port: 9090
+    targetPort: 9090
+    protocol: TCP
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: mcp
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - mcp.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-server
+      port: 80

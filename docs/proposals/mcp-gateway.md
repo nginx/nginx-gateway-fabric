@@ -498,6 +498,24 @@ attachment: `addPolicyAffectedStatusToTargetRefs` in `internal/controller/state/
 and enforced while its target showed no `*PolicyAffected` condition. One case in that shared switch covers
 every route-targeting NGF policy, `AccessPolicy` included.
 
+The route-targeting policies that accept `MCPRoute` are `AccessPolicy`, `ClientSettingsPolicy`,
+`ProxySettingsPolicy`, `RateLimitPolicy` and `ObservabilityPolicy`. Their `targetRefs` use
+group `gateway.nginx.org` for `MCPRoute` and keep `gateway.networking.k8s.io` for the other kinds. A policy
+applies to the whole route, every rule included; none takes a `sectionName`. `ProxySettingsPolicy` caching is
+not applied to an `MCPRoute`, since MCP responses are per-request and often streamed: the rest of the policy is
+programmed, and its ancestor status reports `Programmed=True` with reason `PartiallyProgrammed` when caching is
+enabled. The NGINX config generator decides this per location: MCP locations get their own include file of the
+policy, without caching, so a policy that targets both an `MCPRoute` and another route keeps caching for the other
+route, even when the two share a host and path. MCP locations set `proxy_cache off`, so caching from a
+Gateway-level `ProxySettingsPolicy` is not inherited either. NGF puts the policies of all routes on a shared host and
+path in one location, so a policy on a route that shares a host and path with an `MCPRoute`, or a policy on that
+`MCPRoute`, is rejected with `Accepted=False` and reason `TargetConflict`, even when the routes are in different
+namespaces. Routes of other kinds keep the existing rule, which only reports this conflict within one namespace.
+`PayloadProcessor` does not target `MCPRoute`, and a Gateway-level one does not
+apply to MCP locations: the guardrails module doesn't parse MCP bodies and holds SSE responses until the stream
+ends. `WAFPolicy` does not target `MCPRoute` yet. Policies on a member `Service` (`UpstreamSettingsPolicy`, `BackendTLSPolicy`) apply as
+they do for any other route.
+
 ### Request handling
 
 #### Transport gates and single-member forwarding
@@ -521,10 +539,11 @@ external name, the selected pod set for an `EndpointSelector` `Backend`, resolve
 `Service` is honored the same way as for HTTPRoute: the gateway terminates TLS to that upstream using the
 policy's CA certificates and hostname verification.
 
-A `ProxySettingsPolicy` that applies to the route wins over these defaults: when it sets `buffering` or a read
+A `ProxySettingsPolicy` that targets the `MCPRoute` wins over these defaults: when it sets `buffering` or a read
 timeout, its value is rendered instead, and each directive appears once per location, because a repeated one
-fails the Gateway's configuration apply. With buffering on, SSE still streams when the server sends
-`X-Accel-Buffering: no`.
+fails the Gateway's configuration apply. A Gateway-level `ProxySettingsPolicy` does not replace them: its values
+are inherited from the `server` block, and the location's own directives take precedence. With buffering on, SSE
+still streams when the server sends `X-Accel-Buffering: no`.
 
 Non-conforming traffic is rejected from the headers alone before it reaches any member: a POST without
 `Mcp-Method`, or with an `MCP-Protocol-Version` other than 2026-07-28, gets a 400, and any method other than

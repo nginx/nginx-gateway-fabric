@@ -396,14 +396,13 @@ func (g *Gateway) GetReferencedRateLimitPolicies(
 func (g *Gateway) buildAttachedRoutes(
 	routes map[RouteKey]*L7Route,
 	gatewayNsName client.ObjectKey,
-) map[types.NamespacedName]struct{} {
-	attachedRoutes := make(map[types.NamespacedName]struct{})
-	for _, route := range routes {
+) map[RouteKey]struct{} {
+	attachedRoutes := make(map[RouteKey]struct{})
+	for key, route := range routes {
 		if !route.Valid || !g.isRouteAttachedToGateway(route, gatewayNsName) {
 			continue
 		}
-		routeNsName := client.ObjectKeyFromObject(route.Source)
-		attachedRoutes[routeNsName] = struct{}{}
+		attachedRoutes[key] = struct{}{}
 	}
 
 	return attachedRoutes
@@ -412,7 +411,7 @@ func (g *Gateway) buildAttachedRoutes(
 func checkPolicyTargetRefs(
 	policy *Policy,
 	gatewayNsName types.NamespacedName,
-	attachedRoutes map[types.NamespacedName]struct{},
+	attachedRoutes map[RouteKey]struct{},
 ) (bool, bool) {
 	var targetsGateway, targetsAttachedRoute bool
 
@@ -424,8 +423,8 @@ func checkPolicyTargetRefs(
 		}
 
 		// Check if targeting a route attached to this gateway
-		if targetRef.Kind == kinds.HTTPRoute || targetRef.Kind == kinds.GRPCRoute {
-			if _, exists := attachedRoutes[targetRef.Nsname]; exists {
+		if routeKey, ok := RouteKeyForKind(targetRef.Kind, targetRef.Nsname); ok {
+			if _, exists := attachedRoutes[routeKey]; exists {
 				targetsAttachedRoute = true
 				// Don't break here, we still need to check if any other targetRef targets the gateway
 			}

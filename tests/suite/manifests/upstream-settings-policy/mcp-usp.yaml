@@ -1,0 +1,12 @@
+# Targets the member Service of the MCPRoute in mcp-route.yaml.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: UpstreamSettingsPolicy
+metadata:
+  name: mcp-usp
+spec:
+  targetRefs:
+  - group: core
+    kind: Service
+    name: mcp-server
+  keepAlive:
+    connections: 7

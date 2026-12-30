@@ -584,6 +584,57 @@ var _ = Describe("RateLimitPolicy", Ordered, Label("functional", "rate-limit-pol
 				Should(Succeed())
 		})
 	})
+
+	Context("MCPRoute: a RateLimitPolicy allowing 1 request per minute targets an MCPRoute", Label("mcp-route"), func() {
+		files := []string{
+			"rate-limit-policy/mcp-route.yaml",
+			"rate-limit-policy/mcp-rlp.yaml",
+		}
+		var mcp mcpClient
+
+		BeforeAll(func() {
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+			Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+			mcp = mcpClient{port: helpers.BuildPortFwdPort(80, portFwdPort)}
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+		})
+
+		nsName := func(name string) types.NamespacedName {
+			return types.NamespacedName{Name: name, Namespace: namespace}
+		}
+
+		It("is Accepted with the MCPRoute as ancestor, and the MCPRoute reports RateLimitPolicyAffected", func() {
+			expectMCPPolicyAffected(&ngfAPI.RateLimitPolicy{}, nsName("mcp-rate-limit"), nsName("mcp"),
+				"RateLimitPolicyAffected")
+		})
+
+		It("returns 429 once the limit is reached, while requests that break the MCP transport "+
+			"still get 400 and 405", func() {
+			const host = "mcp.example.com"
+
+			By("sending MCP requests until one is rejected with 429")
+			Eventually(func(g Gomega) {
+				resp := mcp.send(host, "/mcp", "tools/list", newJSONRPCBody("tools/list"), nil)
+				g.Expect(resp.err).ToNot(HaveOccurred())
+				g.Expect(resp.status).To(Equal(http.StatusTooManyRequests), "body: %s", resp.body)
+			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
+
+			By("sending a POST without Mcp-Method, which gets 400, not 429")
+			resp := sendMCPRequest(http.MethodPost, host, "/mcp", mcp.port, newJSONRPCBody("tools/list"),
+				map[string]string{"MCP-Protocol-Version": mcpProtocolVersion})
+			Expect(resp.err).ToNot(HaveOccurred())
+			Expect(resp.status).To(Equal(http.StatusBadRequest), "body: %s", resp.body)
+
+			By("sending a GET, which gets 405, not 429")
+			resp = sendMCPRequest(http.MethodGet, host, "/mcp", mcp.port, nil,
+				map[string]string{"MCP-Protocol-Version": mcpProtocolVersion})
+			Expect(resp.err).ToNot(HaveOccurred())
+			Expect(resp.status).To(Equal(http.StatusMethodNotAllowed), "body: %s", resp.body)
+		})
+	})
 })
 
 // waitForRateLimitPolicyToBeAccepted waits until the RateLimitPolicy has one

@@ -77,8 +77,28 @@ func TestValidator_Validate(t *testing.T) {
 			}),
 			expConditions: []conditions.Condition{
 				conditions.NewPolicyInvalid("spec.targetRef.kind: Unsupported value: \"Unsupported\": " +
-					"supported values: \"Gateway\", \"HTTPRoute\", \"GRPCRoute\""),
+					"supported values: \"Gateway\", \"HTTPRoute\", \"GRPCRoute\", \"MCPRoute\""),
 			},
+		},
+		{
+			name: "invalid target ref; MCPRoute with gateway API group",
+			policy: createModifiedPolicy(func(p *ngfAPI.ClientSettingsPolicy) *ngfAPI.ClientSettingsPolicy {
+				p.Spec.TargetRef.Kind = kinds.MCPRoute
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid("spec.targetRef.group: Unsupported value: \"gateway.networking.k8s.io\": " +
+					"supported values: \"gateway.nginx.org\""),
+			},
+		},
+		{
+			name: "valid; MCPRoute target",
+			policy: createModifiedPolicy(func(p *ngfAPI.ClientSettingsPolicy) *ngfAPI.ClientSettingsPolicy {
+				p.Spec.TargetRef.Kind = kinds.MCPRoute
+				p.Spec.TargetRef.Group = ngfAPI.GroupName
+				return p
+			}),
+			expConditions: nil,
 		},
 		{
 			name: "invalid client max body size",

@@ -388,6 +388,14 @@ func (g *Graph) IsNGFPolicyRelevant(
 			if g.gatewayAPIResourceExist(ref, policy.GetNamespace()) {
 				return true
 			}
+		case ngfAPIv1alpha1.GroupName:
+			if ref.Kind == kinds.MCPRoute {
+				refNsName := types.NamespacedName{Namespace: policy.GetNamespace(), Name: string(ref.Name)}
+				routeKey, _ := RouteKeyForKind(ref.Kind, refNsName)
+				if _, exists := g.Routes[routeKey]; exists {
+					return true
+				}
+			}
 		case "", "core":
 			if ref.Kind == kinds.Service {
 				svcNsName := types.NamespacedName{Namespace: policy.GetNamespace(), Name: string(ref.Name)}
@@ -412,7 +420,8 @@ func (g *Graph) gatewayAPIResourceExist(ref gatewayv1.LocalPolicyTargetReference
 
 		return gatewayExists(refNsName, g.Gateways)
 	case kinds.HTTPRoute, kinds.GRPCRoute:
-		_, exists := g.Routes[routeKeyForKind(kind, refNsName)]
+		routeKey, _ := RouteKeyForKind(kind, refNsName)
+		_, exists := g.Routes[routeKey]
 		return exists
 
 	default:

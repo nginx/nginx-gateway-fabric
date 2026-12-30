@@ -2872,6 +2872,41 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 		},
 	}
 
+	mcpRouteAttachedToGateway := &L7Route{
+		Source: &ngfAPIv1alpha1.MCPRoute{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "app9",
+				Name:      "attached-mcp-route",
+			},
+		},
+		Valid:     true,
+		RouteType: RouteTypeMCP,
+		ParentRefs: []ParentRef{
+			{
+				Kind:           kinds.Gateway,
+				NamespacedName: types.NamespacedName{Namespace: "gateway-ns", Name: "test-gateway"},
+				Attachment:     &ParentRefAttachmentStatus{Attached: true},
+			},
+		},
+	}
+
+	rlpMCP := &Policy{
+		Source: &ngfAPIv1alpha1.RateLimitPolicy{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "app9",
+				Name:      "mcp-rate-limit",
+			},
+		},
+		Valid: true,
+		TargetRefs: []PolicyTargetRef{
+			{
+				Kind:   kinds.MCPRoute,
+				Group:  ngfAPIv1alpha1.GroupName,
+				Nsname: types.NamespacedName{Namespace: "app9", Name: "attached-mcp-route"},
+			},
+		},
+	}
+
 	routeNotAttachedToGateway := &L7Route{
 		Source: &v1.HTTPRoute{
 			ObjectMeta: metav1.ObjectMeta{
@@ -2916,6 +2951,10 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 			NamespacedName: types.NamespacedName{Namespace: "app1", Name: "attached-grpc-route"},
 			RouteType:      RouteTypeGRPC,
 		}: grpcRouteAttachedToGateway,
+		{
+			NamespacedName: types.NamespacedName{Namespace: "app9", Name: "attached-mcp-route"},
+			RouteType:      RouteTypeMCP,
+		}: mcpRouteAttachedToGateway,
 		{
 			NamespacedName: types.NamespacedName{Namespace: "app2", Name: "not-attached-route"},
 			RouteType:      RouteTypeHTTP,
@@ -2972,6 +3011,10 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 			NsName: types.NamespacedName{Namespace: "app8", Name: "listenerset-route-rate-limit"},
 			GVK:    schema.GroupVersionKind{Kind: kinds.RateLimitPolicy},
 		}: rlpListenerSetRoute,
+		{
+			NsName: types.NamespacedName{Namespace: "app9", Name: "mcp-rate-limit"},
+			GVK:    schema.GroupVersionKind{Kind: kinds.RateLimitPolicy},
+		}: rlpMCP,
 	}
 
 	g := NewWithT(t)
@@ -2980,8 +3023,13 @@ func TestGetReferencedRateLimitPolicies(t *testing.T) {
 
 	// Should include rlp1 (valid RateLimitPolicy targeting attached route, not gateway),
 	// rlpGRPC (valid RateLimitPolicy targeting attached GRPC route), and
-	// rlpListenerSetRoute (valid RateLimitPolicy targeting route attached via ListenerSet).
+	// rlpListenerSetRoute (valid RateLimitPolicy targeting route attached via ListenerSet), and
+	// rlpMCP (valid RateLimitPolicy targeting attached MCP route).
 	expectedResult := map[PolicyKey]*Policy{
+		{
+			NsName: types.NamespacedName{Namespace: "app9", Name: "mcp-rate-limit"},
+			GVK:    schema.GroupVersionKind{Kind: kinds.RateLimitPolicy},
+		}: rlpMCP,
 		{
 			NsName: types.NamespacedName{Namespace: "app1", Name: "app1-rate-limit"},
 			GVK:    schema.GroupVersionKind{Kind: kinds.RateLimitPolicy},

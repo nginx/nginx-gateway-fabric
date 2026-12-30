@@ -4,6 +4,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
@@ -28,11 +29,14 @@ func (v *Validator) Validate(policy policies.Policy) []conditions.Condition {
 	obs := helpers.MustCastObject[*ngfAPIv1alpha2.ObservabilityPolicy](policy)
 
 	targetRefPath := field.NewPath("spec").Child("targetRefs")
-	supportedKinds := []gatewayv1.Kind{kinds.HTTPRoute, kinds.GRPCRoute}
-	supportedGroups := []gatewayv1.Group{gatewayv1.GroupName}
+	supportedKinds := []policies.TargetKind{
+		{Kind: kinds.HTTPRoute, Group: gatewayv1.GroupName},
+		{Kind: kinds.GRPCRoute, Group: gatewayv1.GroupName},
+		{Kind: kinds.MCPRoute, Group: ngfAPIv1alpha1.GroupName},
+	}
 
 	for _, ref := range obs.Spec.TargetRefs {
-		if err := policies.ValidateTargetRef(ref, targetRefPath, supportedGroups, supportedKinds); err != nil {
+		if err := policies.ValidateTargetRefKinds(ref, targetRefPath, supportedKinds); err != nil {
 			return []conditions.Condition{conditions.NewPolicyInvalid(err.Error())}
 		}
 	}

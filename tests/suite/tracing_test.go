@@ -39,6 +39,8 @@ var _ = Describe("Tracing", FlakeAttempts(2), Ordered, Label("functional", "trac
 		}
 		policySingleFile   = "tracing/policy-single.yaml"
 		policyMultipleFile = "tracing/policy-multiple.yaml"
+		mcpRouteFile       = "tracing/mcp-route.yaml"
+		policyMCPFile      = "tracing/policy-mcp.yaml"
 
 		namespace string
 
@@ -118,7 +120,7 @@ var _ = Describe("Tracing", FlakeAttempts(2), Ordered, Label("functional", "trac
 
 		Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
 		Expect(resourceManager.DeleteFromFiles(
-			[]string{policySingleFile, policyMultipleFile}, namespace)).To(Succeed())
+			[]string{policySingleFile, policyMultipleFile, policyMCPFile, mcpRouteFile}, namespace)).To(Succeed())
 		Expect(resourceManager.DeleteNamespace(namespace)).To(Succeed())
 	})
 
@@ -225,6 +227,53 @@ var _ = Describe("Tracing", FlakeAttempts(2), Ordered, Label("functional", "trac
 
 		// verify traces don't exist for helloworld apps
 		Expect(logs).ToNot(ContainSubstring("http.target: Str(/helloworld)"))
+	})
+
+	It("sends tracing spans for a policy attached to an MCPRoute", Label("mcp-route"), func() {
+		Expect(resourceManager.ApplyFromFiles([]string{mcpRouteFile}, namespace)).To(Succeed())
+		Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+
+		mcp := mcpClient{port: helpers.BuildPortFwdPort(80, portFwdPort)}
+		mcp.expectServedBy("foo.example.com", "/mcp", "mcp-server", nil)
+
+		Expect(resourceManager.ApplyFromFiles([]string{policyMCPFile}, namespace)).To(Succeed())
+
+		Eventually(
+			verifyGatewayClassResolvedRefs).
+			WithTimeout(timeoutConfig.GetStatusTimeout).
+			WithPolling(500 * time.Millisecond).
+			Should(Succeed())
+
+		Expect(resourceManager.WaitForPolicyStatus(
+			types.NamespacedName{Name: "test-observability-policy", Namespace: namespace},
+			&ngfAPIv1alpha2.ObservabilityPolicy{},
+			framework.PolicyAccepted,
+			framework.AncestorsMatchTargetRefs,
+		)).To(Succeed())
+
+		// Send MCP traffic and traffic to the untraced hello route, until the MCP spans show up.
+		findMCPTraces := func() bool {
+			for range 25 {
+				mcp.expectServedBy("foo.example.com", "/mcp", "mcp-server", nil)
+			}
+			sendRequests(helloURL, 5)
+
+			logs, err := resourceManager.GetPodLogs(framework.CollectorNamespace, collectorPodName, &core.PodLogOptions{})
+			Expect(err).ToNot(HaveOccurred())
+			return strings.Contains(logs, fmt.Sprintf("service.name: Str(ngf:%s:gateway:my-test-svc)", namespace)) &&
+				strings.Contains(logs, "http.target: Str(/mcp)")
+		}
+		Eventually(findMCPTraces, "5m", "5s").Should(BeTrue())
+
+		logs, err := resourceManager.GetPodLogs(framework.CollectorNamespace, collectorPodName, &core.PodLogOptions{})
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(logs).To(ContainSubstring("http.method: Str(POST)"))
+		Expect(logs).To(ContainSubstring("testkey1: Str(testval1)"))
+		Expect(logs).To(ContainSubstring("testkey2: Str(testval2)"))
+
+		// verify traces don't exist for the hello route, which has no policy
+		Expect(logs).ToNot(ContainSubstring("http.target: Str(/hello)"))
 	})
 })
 

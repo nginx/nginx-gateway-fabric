@@ -134,6 +134,10 @@ type Location struct {
 	ClientMaxBodySize int32
 	// GRPC indicates if this location proxies gRPC traffic.
 	GRPC bool
+	// IsMCP indicates if this location serves an MCPRoute: it proxies to a member of an MCPRoute, or redirects
+	// to the internal locations of a path that an MCPRoute shares. Policy generators use it, because they run
+	// before the MCP configuration of the location is set.
+	IsMCP bool
 	// DisableProxyCache renders proxy_cache off in internal locations, preventing them from inheriting
 	// caching configured at a higher context.
 	DisableProxyCache bool
@@ -402,7 +406,8 @@ type MCPConfig struct {
 	// CredentialVar is the name, without $, of the variable that holds the Authorization header value of the
 	// proxied request. When empty, the member has no credential.
 	CredentialVar string
-	// ReadTimeout renders proxy_read_timeout, which must be long enough for streamed (SSE) responses.
+	// ReadTimeout, when set, renders proxy_buffering off and proxy_read_timeout, which must be long enough for
+	// streamed (SSE) responses. When empty, the location gets them from its ProxySettingsPolicy includes.
 	ReadTimeout string
 	// ConnectTimeout, when set, renders proxy_connect_timeout and proxy_send_timeout.
 	ConnectTimeout string
