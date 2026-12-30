@@ -447,6 +447,35 @@ var _ = Describe("ClientSettingsPolicy", Ordered, Label("functional", "cspolicy"
 				g.Expect(resp.status).To(Equal(http.StatusRequestEntityTooLarge), "body: %s", resp.body)
 			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
 		})
+
+		It("keeps the aggregator's body buffer size on a rule with multiple members, and applies the policy's "+
+			"to the member call locations", func() {
+			const host = "mcp-members.example.com"
+
+			expectMCPPolicyAffected(&ngfAPI.ClientSettingsPolicy{}, nsName("mcp-members-csp"), nsName("mcp-members"),
+				"ClientSettingsPolicyAffected")
+
+			By("checking tools/list merges the tools of both members")
+			Eventually(func(g Gomega) {
+				resp := mcp.send(host, "/mcp", "tools/list", newJSONRPCBody("tools/list"), nil)
+				g.Expect(resp.err).ToNot(HaveOccurred())
+				g.Expect(resp.status).To(Equal(http.StatusOK))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"a__mcp-server_echo"`))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"b__mcp-server-b_echo"`))
+			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(time.Second).Should(Succeed())
+
+			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+
+			By("checking the aggregator location sets client_body_buffer_size once, to its own value")
+			Expect(directiveValues(mcpLocationDirectives(conf, host), "client_body_buffer_size")).
+				To(Equal([]string{"1m"}))
+
+			By("checking each member call location has the policy's client_body_buffer_size")
+			for _, member := range []string{"-member0-call", "-member1-call"} {
+				directives := mcpMemberLocationDirectives(conf, host, member)
+				Expect(directiveValues(directives, "client_body_buffer_size")).To(Equal([]string{"8k"}), member)
+			}
+		})
 	})
 })
 

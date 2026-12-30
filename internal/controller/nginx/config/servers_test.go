@@ -16,6 +16,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/http"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/clientsettings"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/policiesfakes"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/policies/proxysettings"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/nginx/config/shared"
@@ -11322,6 +11323,72 @@ func TestExecuteServers_MCPMemberLocationPolicies(t *testing.T) {
 			g.Expect(loc).To(ContainSubstring(snippetInclude))
 			g.Expect(strings.Index(loc, policyInclude)).To(BeNumerically("<", strings.Index(loc, snippetInclude)))
 		}
+	}
+}
+
+func TestExecuteServers_MCPAggregatorClientSettingsPolicy(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	csp := &ngfAPIv1alpha1.ClientSettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "csp"},
+		Spec: ngfAPIv1alpha1.ClientSettingsPolicySpec{
+			Body: &ngfAPIv1alpha1.ClientBody{
+				MaxSize:    helpers.GetPointer[ngfAPIv1alpha1.Size]("10m"),
+				BufferSize: helpers.GetPointer[ngfAPIv1alpha1.Size]("8k"),
+			},
+		},
+	}
+	group := dataplane.BackendGroup{
+		Source:    types.NamespacedName{Namespace: "test", Name: "mcp"},
+		RouteType: graph.RouteTypeMCP,
+		Backends: []dataplane.Backend{
+			{UpstreamName: "a_80", Valid: true, Weight: 1},
+			{UpstreamName: "b_80", Valid: true, Weight: 1},
+		},
+	}
+	conf := dataplane.Configuration{
+		HTTPServers: []dataplane.VirtualServer{{
+			Hostname: "mcp.example.com",
+			Port:     8080,
+			PathRules: []dataplane.PathRule{{
+				Path:     "/mcp",
+				PathType: dataplane.PathTypeExact,
+				Policies: []policies.Policy{csp},
+				MatchRules: []dataplane.MatchRule{{
+					MCP: &dataplane.MCPSettings{Generation: "gen", Members: []dataplane.MCPMember{
+						{Prefix: "a", Path: "/a"}, {Prefix: "b", Path: "/b"},
+					}},
+					BackendGroup: group,
+				}},
+			}},
+		}},
+	}
+
+	gen := GeneratorImpl{version: "1.2.3"}
+	var rendered string
+	includes := make(map[string]string)
+	for _, res := range gen.executeServers(conf, clientsettings.NewGenerator(), alwaysFalseKeepAliveChecker, nil) {
+		switch {
+		case res.dest == httpConfigFile:
+			rendered = string(res.data)
+		case strings.HasPrefix(res.dest, includesFolder):
+			includes[res.dest] = string(res.data)
+		}
+	}
+	for name, content := range includes {
+		rendered = strings.ReplaceAll(rendered, "include "+name+";", content)
+	}
+
+	aggregator := locationBlock(rendered, "= /mcp")
+	g.Expect(aggregator).To(ContainSubstring("mcp_aggregator_generation gen;"))
+	g.Expect(aggregator).To(directiveOnce("client_body_buffer_size"))
+	g.Expect(aggregator).To(ContainSubstring("client_body_buffer_size 1m;"))
+	g.Expect(aggregator).To(directiveOnce("client_max_body_size 10m;"))
+
+	for i := range 2 {
+		call := locationBlock(rendered, createInternalMCPMemberPath(group.Name(), i, mcpCallSuffix))
+		g.Expect(call).To(directiveOnce("client_body_buffer_size 8k;"))
 	}
 }
 

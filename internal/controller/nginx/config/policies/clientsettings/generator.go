@@ -56,20 +56,31 @@ func NewGenerator() *Generator {
 
 // GenerateForServer generates policy configuration for the server block.
 func (g Generator) GenerateForServer(pols []policies.Policy, _ http.Server) policies.GenerateResultFiles {
-	return generate(pols)
+	return generate(pols, false)
 }
 
 // GenerateForLocation generates policy configuration for a normal location block.
-func (g Generator) GenerateForLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
-	return generate(pols)
+func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Location) policies.GenerateResultFiles {
+	return generate(pols, skipBodyBufferSize(location))
 }
 
 // GenerateForInternalLocation generates policy configuration for an internal location block.
-func (g Generator) GenerateForInternalLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
-	return generate(pols)
+func (g Generator) GenerateForInternalLocation(
+	pols []policies.Policy,
+	location http.Location,
+) policies.GenerateResultFiles {
+	return generate(pols, skipBodyBufferSize(location))
 }
 
-func generate(pols []policies.Policy) policies.GenerateResultFiles {
+// skipBodyBufferSize reports whether the body buffer size is left out of the location. An MCP aggregator location
+// sets its own client_body_buffer_size, because the aggregator reads request bodies from memory.
+func skipBodyBufferSize(location http.Location) bool {
+	return location.MCPLocation == http.MCPLocationAggregator
+}
+
+// generate generates the include files of the ClientSettingsPolicies. When skipBufferSize is set, a policy
+// that sets the body buffer size gets its own include file without it, since other locations include the full one.
+func generate(pols []policies.Policy, skipBufferSize bool) policies.GenerateResultFiles {
 	files := make(policies.GenerateResultFiles, 0, len(pols))
 
 	for _, pol := range pols {
@@ -78,9 +89,18 @@ func generate(pols []policies.Policy) policies.GenerateResultFiles {
 			continue
 		}
 
+		spec := csp.Spec
+		name := fmt.Sprintf("ClientSettingsPolicy_%s_%s.conf", csp.Namespace, csp.Name)
+		if skipBufferSize && spec.Body != nil && spec.Body.BufferSize != nil {
+			body := *spec.Body
+			body.BufferSize = nil
+			spec.Body = &body
+			name = fmt.Sprintf("ClientSettingsPolicy_%s_%s_mcp_aggregator.conf", csp.Namespace, csp.Name)
+		}
+
 		files = append(files, policies.File{
-			Name:    fmt.Sprintf("ClientSettingsPolicy_%s_%s.conf", csp.Namespace, csp.Name),
-			Content: helpers.MustExecuteTemplate(tmpl, csp.Spec),
+			Name:    name,
+			Content: helpers.MustExecuteTemplate(tmpl, spec),
 		})
 	}
 

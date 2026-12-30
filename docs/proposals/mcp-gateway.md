@@ -547,7 +547,8 @@ still streams when the server sends `X-Accel-Buffering: no`. On a rule with seve
 `MCPRoute` also apply to each member's internal list and call locations, the way they apply to other internal
 locations. `ProxySettingsPolicy` applies only to the call locations: the `tools/list` fan-out keeps fixed timeouts
 tied to the aggregator's list deadline, and buffering stays off there because the aggregator reads list responses
-from memory.
+from memory. The aggregator location keeps its own `client_body_buffer_size`, since the aggregator reads request
+bodies from memory: a `ClientSettingsPolicy` `body.bufferSize` applies to the member call locations but not there.
 
 Non-conforming traffic is rejected from the headers alone before it reaches any member: a POST without
 `Mcp-Method`, or with an `MCP-Protocol-Version` other than 2026-07-28, gets a 400, and any method other than
