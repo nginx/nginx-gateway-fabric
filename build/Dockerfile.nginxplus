@@ -136,7 +136,10 @@ COPY ${RUST_MODULES_DIR}/${TARGETARCH}/libai_guardrails.so ${RUST_MODULES_DIR}/$
 RUN --mount=type=bind,source=build/scripts/stage-rootfs.sh,target=/tmp/stage-rootfs.sh \
     --mount=type=bind,from=agent-builder,src=/agent,target=/tmp/agent \
     packages="nginx-plus nginx-plus-module-njs nginx-plus-module-otel" \
-    && if [ "${INCLUDE_NAP_WAF}" = "true" ]; then packages="${packages} app-protect-module-plus"; fi \
+    # app-protect-module-plus is a metapackage; the module itself is in nginx-plus-module-appprotect.
+    && if [ "${INCLUDE_NAP_WAF}" = "true" ]; then \
+           packages="${packages} app-protect-module-plus nginx-plus-module-appprotect app-protect-plugin"; \
+       fi \
     && if [ -n "${NGINX_AGENT_BRANCH}" ]; then \
            install -D -m 0755 /tmp/agent/nginx-agent /rootfs/usr/bin/nginx-agent \
            && install -D -m 0644 /tmp/agent/nginx-agent.conf /rootfs/etc/nginx-agent/nginx-agent.conf; \
