@@ -2338,7 +2338,7 @@ func TestBuildGatewayStatuses(t *testing.T) {
 			},
 		},
 		{
-			name: "valid gateway; valid listeners; gateway addresses value unspecified — auto-assigned",
+			name: "valid gateway; valid listeners; gateway addresses value unspecified - auto-assigned",
 			gateway: &graph.Gateway{
 				Source: createGatewayWithAddresses([]v1.GatewaySpecAddress{
 					{
