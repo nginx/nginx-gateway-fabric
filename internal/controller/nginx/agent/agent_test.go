@@ -26,6 +26,18 @@ func newFakeBroadcaster() *broadcastfakes.BroadcasterMock {
 	}
 }
 
+// upstreamNameFromAction returns the upstream name embedded in an NGINXPlusAction.
+func upstreamNameFromAction(action *pb.NGINXPlusAction) string {
+	switch a := action.Action.(type) {
+	case *pb.NGINXPlusAction_UpdateHttpUpstreamServers:
+		return a.UpdateHttpUpstreamServers.GetHttpUpstreamName()
+	case *pb.NGINXPlusAction_UpdateStreamServers:
+		return a.UpdateStreamServers.GetUpstreamStreamName()
+	default:
+		return ""
+	}
+}
+
 func TestUpdateConfig(t *testing.T) {
 	t.Parallel()
 

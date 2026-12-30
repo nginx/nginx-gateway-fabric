@@ -478,21 +478,26 @@ func (cs *commandService) setInitialConfig(
 
 	errs := []error{applyErr}
 	actions := deployment.GetNGINXPlusActions()
-	start := time.Now()
-	cs.logger.Info(
-		"Applying initial upstream actions",
-		"count", len(actions),
-		"workers", min(upstreamWorkerCount, len(actions)),
-		"uuid", grpcInfo.UUID,
-	)
+	var start time.Time
+	if len(actions) > 0 {
+		start = time.Now()
+		cs.logger.Info(
+			"Applying initial upstream actions",
+			"count", len(actions),
+			"workers", min(upstreamWorkerCount, len(actions)),
+			"uuid", grpcInfo.UUID,
+		)
+	}
 	upstreamErrs, connErr := cs.applyUpstreamActionsParallel(ctx, conn, msgr, actions)
-	cs.logger.Info(
-		"Finished applying initial upstream actions",
-		"count", len(actions),
-		"duration", time.Since(start).String(),
-		"errors", len(upstreamErrs),
-		"uuid", grpcInfo.UUID,
-	)
+	if len(actions) > 0 {
+		cs.logger.Info(
+			"Finished applying initial upstream actions",
+			"count", len(actions),
+			"duration", time.Since(start).String(),
+			"errors", len(upstreamErrs),
+			"uuid", grpcInfo.UUID,
+		)
+	}
 	if connErr != nil {
 		cs.logger.Error(connErr, "Error setting initial configuration", "uuid", grpcInfo.UUID)
 		return connErr
@@ -656,7 +661,7 @@ func (cs *commandService) applyOneUpstreamAction(
 			"error", ae,
 			"podName", conn.PodName,
 		)
-		lastApplyErr = errors.Join(lastApplyErr, ae)
+		lastApplyErr = ae
 
 		retryTimer := time.NewTimer(cs.upstreamRetryInterval)
 		select {
@@ -685,6 +690,9 @@ func (cs *commandService) sendAndAwaitAck(
 		router.unregister(corrID)
 		if se := router.streamErr(); se != nil {
 			return nil, se
+		}
+		if ctx.Err() == context.DeadlineExceeded {
+			return grpcStatus.Error(codes.DeadlineExceeded, err.Error()), nil
 		}
 		return nil, grpcStatus.Error(codes.Internal, err.Error())
 	}
