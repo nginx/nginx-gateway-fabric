@@ -1629,6 +1629,19 @@
           "title": "tolerations",
           "type": "array"
         },
+        "topologyAwareRouting": {
+          "properties": {
+            "enable": {
+              "default": false,
+              "description": "Enable topology aware routing using EndpointSlice hints. When enabled NGF prefers ready backend Pods\non the same node or zone as each NGINX data-plane Pod when the hints allow.",
+              "title": "enable",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "title": "topologyAwareRouting",
+          "type": "object"
+        },
         "topologySpreadConstraints": {
           "description": "The topology spread constraints for the NGINX Gateway Fabric control plane pod.",
           "items": {

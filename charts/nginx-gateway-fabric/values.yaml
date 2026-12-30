@@ -218,6 +218,11 @@ nginxGateway:
     # -- Enable the collection of product telemetry.
     enable: true
 
+  topologyAwareRouting:
+    # -- Enable topology aware routing using EndpointSlice hints. When enabled NGF prefers ready backend Pods
+    # on the same node or zone as each NGINX data-plane Pod when the hints allow.
+    enable: false
+
   # @schema
   # type: object
   # description: The lifecycle hooks for the nginx-gateway container. See https://kubernetes.io/docs/tasks/configure-pod-container/define-lifecycle-hook/

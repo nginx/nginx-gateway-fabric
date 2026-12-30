@@ -120,6 +120,8 @@ func BuildConfiguration(
 	serviceResolver resolver.ServiceResolver,
 	plus bool,
 	clusterIPFamily ngfAPIv1alpha2.IPFamilyType,
+	topologyAwareRoutingEnabled bool,
+	locality resolver.Locality,
 ) Configuration {
 	if g.GatewayClass == nil || !g.GatewayClass.Valid || gateway == nil {
 		config := GetDefaultConfiguration(logger, g, gateway)
@@ -179,6 +181,8 @@ func BuildConfiguration(
 		gateway,
 		serviceResolver,
 		g.ReferencedServices,
+		topologyAwareRoutingEnabled,
+		locality,
 	)
 
 	var nginxPlus NginxPlus
@@ -230,6 +234,8 @@ func BuildConfiguration(
 			gateway,
 			serviceResolver,
 			g.ReferencedServices,
+			topologyAwareRoutingEnabled,
+			locality,
 		),
 		BackendGroups:        backendGroups,
 		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway),
@@ -539,6 +545,8 @@ func buildStreamUpstreams(
 	gateway *graph.Gateway,
 	serviceResolver resolver.ServiceResolver,
 	referencedServices map[types.NamespacedName]*graph.ReferencedService,
+	topologyAwareRoutingEnabled bool,
+	locality resolver.Locality,
 ) []Upstream {
 	// There can be duplicate upstreams if multiple routes reference the same upstream.
 	// We use a map to deduplicate them.
@@ -594,6 +602,8 @@ func buildStreamUpstreams(
 					serviceResolver,
 					referencedServices,
 					false, // L4 stream upstreams do not support UseClusterIP
+					topologyAwareRoutingEnabled,
+					locality,
 				)
 				if err != nil {
 					errMsg = err.Error()
@@ -2106,6 +2116,8 @@ func buildUpstreams(
 	gateway *graph.Gateway,
 	svcResolver resolver.ServiceResolver,
 	referencedServices map[types.NamespacedName]*graph.ReferencedService,
+	topologyAwareRoutingEnabled bool,
+	locality resolver.Locality,
 ) []Upstream {
 	// There can be duplicate upstreams if multiple routes reference the same upstream.
 	// We use a map to deduplicate them.
@@ -2137,6 +2149,8 @@ func buildUpstreams(
 						referencedServices,
 						uniqueUpstreams,
 						br.SessionPersistence,
+						topologyAwareRoutingEnabled,
+						locality,
 					); upstream != nil {
 						uniqueUpstreams[upstream.Name] = *upstream
 					}
@@ -2172,6 +2186,8 @@ func buildUpstream(
 	referencedServices map[types.NamespacedName]*graph.ReferencedService,
 	uniqueUpstreams map[string]Upstream,
 	sessionPersistence *graph.SessionPersistenceConfig,
+	topologyAwareRoutingEnabled bool,
+	locality resolver.Locality,
 ) *Upstream {
 	if !br.Valid {
 		return nil
@@ -2220,6 +2236,8 @@ func buildUpstream(
 		svcResolver,
 		referencedServices,
 		useClusterIP,
+		topologyAwareRoutingEnabled,
+		locality,
 	)
 	if err != nil {
 		errMsg = err.Error()
@@ -3589,6 +3607,8 @@ func resolveUpstreamEndpoints(
 	svcResolver resolver.ServiceResolver,
 	referencedServices map[types.NamespacedName]*graph.ReferencedService,
 	useClusterIP bool,
+	topologyAwareRoutingEnabled bool,
+	locality resolver.Locality,
 ) ([]resolver.Endpoint, error) {
 	// Check if this is an ExternalName service
 	if externalName := getExternalHostname(br.SvcNsName, referencedServices); externalName != "" {
@@ -3624,6 +3644,10 @@ func resolveUpstreamEndpoints(
 		}
 	}
 
+	if !topologyAwareRoutingEnabled {
+		locality = resolver.Locality{}
+	}
+
 	// Resolve endpoints for both IPv4 and IPv6. NginxProxy ipFamily controls only the
 	// NGINX listen directives, not which upstream endpoints are selected.
 	return svcResolver.Resolve(
@@ -3632,6 +3656,7 @@ func resolveUpstreamEndpoints(
 		br.SvcNsName,
 		br.ServicePort,
 		[]discoveryV1.AddressType{discoveryV1.AddressTypeIPv4, discoveryV1.AddressTypeIPv6},
+		locality,
 	)
 }
 

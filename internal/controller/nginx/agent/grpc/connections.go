@@ -24,6 +24,8 @@ type Connection struct {
 	ParentType string
 	ParentName types.NamespacedName
 	PodName    string
+	NodeName   string
+	Zone       string
 }
 
 // Ready returns if the connection is ready to be used. In other words, agent

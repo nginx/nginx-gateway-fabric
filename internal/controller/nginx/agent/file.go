@@ -29,9 +29,10 @@ type File struct {
 // fileService handles file management between the control plane and the agent.
 type fileService struct {
 	pb.FileServiceServer
-	nginxDeployments *DeploymentStore
-	connTracker      agentgrpc.ConnectionsTracker
-	logger           logr.Logger
+	nginxDeployments     *DeploymentStore
+	connTracker          agentgrpc.ConnectionsTracker
+	logger               logr.Logger
+	topologyAwareRouting bool
 }
 
 func newFileService(
@@ -151,7 +152,22 @@ func (fs *fileService) getFileContents(req *pb.GetFileRequest, grpcInfo grpcCont
 	}
 
 	filename := req.GetFileMeta().GetName()
-	contents, fileFoundHash, found := deployment.GetFile(filename, req.GetFileMeta().GetHash())
+	var contents []byte
+	var fileFoundHash string
+	var found bool
+
+	if fs.topologyAwareRouting {
+		conn := fs.connTracker.GetConnection(grpcInfo.ConnectionKey())
+		contents, fileFoundHash, found = deployment.GetVariantFile(
+			conn.NodeName,
+			conn.Zone,
+			filename,
+			req.GetFileMeta().GetHash(),
+		)
+	} else {
+		contents, fileFoundHash, found = deployment.GetFile(filename, req.GetFileMeta().GetHash())
+	}
+
 	if !found {
 		fs.logger.V(1).Info(
 			"Error getting file for agent",

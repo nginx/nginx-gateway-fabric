@@ -263,6 +263,7 @@ func StartManager(cfg config.Config) error {
 			},
 		),
 		k8sClient:    mgr.GetClient(),
+		apiReader:    mgr.GetAPIReader(),
 		secretFilter: secretFilter,
 		runtimeLogger: config.RuntimeLogger{
 			Logger: cfg.RuntimeLogger.Logger.WithName("eventHandler"),
@@ -285,6 +286,7 @@ func StartManager(cfg config.Config) error {
 		configRetry:             configRetry,
 		inferenceExtension:      cfg.InferenceExtension,
 		plmEnabled:              cfg.PLMStorageConfig != nil,
+		topologyAwareRouting:    cfg.TopologyAwareRouting,
 	})
 
 	objects, objectLists := prepareFirstEventBatchPreparerArgs(cfg, discoveredCRDs)
@@ -353,6 +355,7 @@ func createAgentServices(
 		configRetry,
 		resetConnChan,
 		cfg.Plus,
+		cfg.TopologyAwareRouting,
 	)
 
 	tokenAudience := fmt.Sprintf(

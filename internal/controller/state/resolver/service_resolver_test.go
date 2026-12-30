@@ -256,6 +256,7 @@ var _ = Describe("ServiceResolver", func() {
 				svcNsName,
 				svcPort,
 				dualAddressType,
+				resolver.Locality{},
 			)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(endpoints).To(ConsistOf(expectedEndpoints))
@@ -283,6 +284,7 @@ var _ = Describe("ServiceResolver", func() {
 				svcNsName,
 				svcPort,
 				dualAddressType,
+				resolver.Locality{},
 			)
 			Expect(err).To(HaveOccurred())
 			Expect(endpoints).To(BeNil())
@@ -309,6 +311,7 @@ var _ = Describe("ServiceResolver", func() {
 				svcNsName,
 				svcPort,
 				dualAddressType,
+				resolver.Locality{},
 			)
 			Expect(err).To(HaveOccurred())
 			Expect(endpoints).To(BeNil())
@@ -324,6 +327,7 @@ var _ = Describe("ServiceResolver", func() {
 					types.NamespacedName{},
 					svcPort,
 					dualAddressType,
+					resolver.Locality{},
 				)
 			}
 			Expect(resolve).Should(Panic())
@@ -336,6 +340,7 @@ var _ = Describe("ServiceResolver", func() {
 					types.NamespacedName{},
 					v1.ServicePort{},
 					dualAddressType,
+					resolver.Locality{},
 				)
 			}
 			Expect(resolve).Should(Panic())

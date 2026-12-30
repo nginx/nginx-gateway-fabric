@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-logr/logr"
 	v1 "k8s.io/api/core/v1"
+	discoveryV1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +37,7 @@ import (
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/status"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/controller"
+	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/controller/index"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/events"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/helpers"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
@@ -69,6 +71,8 @@ type eventHandlerConfig struct {
 	generator ngxConfig.Generator
 	// k8sClient is a Kubernetes API client.
 	k8sClient client.Client
+	// apiReader is a direct Kubernetes API client reader.
+	apiReader client.Reader
 	// secretFilter gates Secrets in the NGF namespace when a secret label selector is set. Nil means no filtering.
 	secretFilter *secretLabelFilter
 	// logLevelSetter is used to update the logging level.
@@ -104,6 +108,8 @@ type eventHandlerConfig struct {
 	inferenceExtension bool
 	// plmEnabled indicates whether PLM storage is configured.
 	plmEnabled bool
+	// topologyAwareRouting indicates if Topology Aware Routing is enabled.
+	topologyAwareRouting bool
 }
 
 const (
@@ -267,6 +273,16 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 		return
 	}
 
+	var nodeList *v1.NodeList
+	if h.cfg.topologyAwareRouting {
+		var list v1.NodeList
+		if err := h.cfg.apiReader.List(ctx, &list); err != nil {
+			logger.Error(err, "Failed to list Nodes for topology-aware routing variants")
+		} else {
+			nodeList = &list
+		}
+	}
+
 	// Reconcile WAF bundle pollers on every graph update, regardless of Gateway state.
 	// This ensures pollers for deleted or orphaned policies are stopped even on early returns.
 	defer h.reconcileWAFPollers(ctx, gr)
@@ -332,7 +348,16 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 
 			deployment.SetImageVersion(h.cfg.nginxProvisioner.NginxImage(gw, gw.DeploymentName.Name))
 
-			cfg := dataplane.BuildConfiguration(ctx, logger, gr, gw, h.cfg.serviceResolver, h.cfg.plus, h.cfg.clusterIPFamily)
+			cfg := dataplane.BuildConfiguration(
+				ctx,
+				logger,
+				gr,
+				gw,
+				h.cfg.serviceResolver,
+				h.cfg.plus,
+				h.cfg.clusterIPFamily,
+				h.cfg.topologyAwareRouting,
+				resolver.Locality{})
 			depCtx, getErr := h.getDeploymentContext(ctx)
 			if getErr != nil {
 				logger.Error(getErr, "Error getting deployment context for usage reporting")
@@ -351,8 +376,10 @@ func (h *eventHandlerImpl) sendNginxConfig(ctx context.Context, logger logr.Logg
 				effectiveVolumes(gw.EffectiveNginxProxy),
 			)
 
+			localityConfs := h.buildLocalityConfs(ctx, logger, gr, gw, depCtx, nodeList)
+
 			deployment.FileLock.Lock()
-			configPushed := h.updateNginxConf(logger, deployment, cfg, volumeMounts, mountedFileNames)
+			configPushed := h.updateNginxConf(logger, deployment, cfg, localityConfs, volumeMounts, mountedFileNames)
 			deployment.FileLock.Unlock()
 
 			configErr := deployment.GetLatestConfigError()
@@ -1168,15 +1195,32 @@ func (h *eventHandlerImpl) updateNginxConf(
 	logger logr.Logger,
 	deployment *agent.Deployment,
 	conf dataplane.Configuration,
+	localityConfs map[agent.LocalityKey]dataplane.Configuration,
 	volumeMounts []v1.VolumeMount,
 	mountedFileNames []string,
 ) bool {
 	shrinkEligibleZoneSizes(logger, deployment, conf, h.cfg.plus)
 
-	generate := func(logger logr.Logger) ngxConfig.GenerateResult {
-		return h.cfg.generator.Generate(logger, conf, ngxConfig.Overrides{
+	generate := func(logger logr.Logger) generateResult {
+		baseResult := h.cfg.generator.Generate(logger, conf, ngxConfig.Overrides{
 			ZoneSizes: deployment.GetZoneSizeOverrides(),
 		})
+
+		localityFiles := make(map[agent.LocalityKey]agent.LocalityFiles)
+		for key, locConf := range localityConfs {
+			result := h.cfg.generator.Generate(logger, locConf, ngxConfig.Overrides{
+				ZoneSizes: deployment.GetZoneSizeOverrides(),
+			})
+			localityFiles[key] = agent.LocalityFiles{
+				ConfigApplyFiles:   result.ConfigApplyFiles,
+				ContentUpdateFiles: result.ContentUpdateFiles,
+			}
+		}
+
+		return generateResult{
+			baseResult:    baseResult,
+			localityFiles: localityFiles,
+		}
 	}
 
 	remediators := []configApplyRemediator{
@@ -1812,4 +1856,109 @@ func (h *eventHandlerImpl) nginxGatewayCRDDelete(
 	_ types.NamespacedName,
 ) {
 	h.updateControlPlaneAndSetStatus(ctx, logger, nil)
+}
+
+// collectHintedNodes scans EndpointSlices backing referenced services to find all nodes with
+// active topology routing hints (ForNodes) pointing to them. This ensures node-specific variants are
+// pre-generated only for nodes where backends are actually running to save CPU and memory.
+func (h *eventHandlerImpl) collectHintedNodes(
+	ctx context.Context,
+	logger logr.Logger,
+	referencedServices map[types.NamespacedName]*graph.ReferencedService,
+) (map[string]struct{}, bool) {
+	hintedNodes := make(map[string]struct{})
+	hasAnyHints := false
+
+	for svcNsName := range referencedServices {
+		var endpointSliceList discoveryV1.EndpointSliceList
+		err := h.cfg.k8sClient.List(
+			ctx,
+			&endpointSliceList,
+			client.MatchingFields{index.KubernetesServiceNameIndexField: svcNsName.Name},
+			client.InNamespace(svcNsName.Namespace),
+		)
+		if err != nil {
+			logger.V(1).Info(
+				"Failed to list EndpointSlices to collect hinted nodes",
+				"service", svcNsName,
+				"error", err.Error(),
+			)
+			continue
+		}
+
+		for _, eps := range endpointSliceList.Items {
+			for _, ep := range eps.Endpoints {
+				if ep.Hints != nil {
+					if len(ep.Hints.ForZones) > 0 || len(ep.Hints.ForNodes) > 0 {
+						hasAnyHints = true
+					}
+					for _, node := range ep.Hints.ForNodes {
+						if node.Name != "" {
+							hintedNodes[node.Name] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return hintedNodes, hasAnyHints
+}
+
+// buildLocalityConfs pre-generates configuration variants for all active topology zones
+// and hinted nodes. These locality-aware configuration variants are distributed to NGINX data-plane pods.
+func (h *eventHandlerImpl) buildLocalityConfs(
+	ctx context.Context,
+	logger logr.Logger,
+	gr *graph.Graph,
+	gw *graph.Gateway,
+	depCtx dataplane.DeploymentContext,
+	nodeList *v1.NodeList,
+) map[agent.LocalityKey]dataplane.Configuration {
+	if !h.cfg.topologyAwareRouting || nodeList == nil {
+		return nil
+	}
+
+	hintedNodes, hasAnyHints := h.collectHintedNodes(ctx, logger, gr.ReferencedServices)
+	if !hasAnyHints {
+		return nil
+	}
+
+	localities := make(map[agent.LocalityKey]resolver.Locality)
+
+	nodeToZone := make(map[string]string)
+	for _, node := range nodeList.Items {
+		zone := node.Labels[v1.LabelTopologyZone]
+		nodeToZone[node.Name] = zone
+
+		if zone != "" {
+			key := agent.LocalityKey{NodeName: "", Zone: zone}
+			localities[key] = resolver.Locality{Zone: zone}
+		}
+	}
+
+	for nodeName := range hintedNodes {
+		zone := nodeToZone[nodeName]
+		key := agent.LocalityKey{NodeName: nodeName, Zone: zone}
+		localities[key] = resolver.Locality{NodeName: nodeName, Zone: zone}
+	}
+
+	localityConfs := make(map[agent.LocalityKey]dataplane.Configuration)
+	for key, locality := range localities {
+		variantCfg := dataplane.BuildConfiguration(
+			ctx,
+			logger,
+			gr,
+			gw,
+			h.cfg.serviceResolver,
+			h.cfg.plus,
+			h.cfg.clusterIPFamily,
+			h.cfg.topologyAwareRouting,
+			locality,
+		)
+		variantCfg.DeploymentContext = depCtx
+		localityConfs[key] = variantCfg
+	}
+
+	return localityConfs
 }

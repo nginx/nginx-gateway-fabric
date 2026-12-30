@@ -173,6 +173,7 @@ func createControllerCommand() *cobra.Command {
 		watchSecretNamespacesFlag             = "watch-secret-namespaces"
 		serverTLSDomainFlag                   = "server-tls-domain"
 		externalLoadBalancerFlag              = "external-load-balancer"
+		topologyAwareRoutingFlag              = "enable-topology-aware-routing"
 	)
 
 	// flag values
@@ -248,6 +249,7 @@ func createControllerCommand() *cobra.Command {
 		snippetsFilters      bool
 		snippets             bool
 		externalLoadBalancer bool
+		topologyAwareRouting bool
 
 		payloadProcessor bool
 
@@ -463,6 +465,7 @@ func createControllerCommand() *cobra.Command {
 					ClusterDomain:               clusterDomain.value,
 					PLMStorageConfig:            plmStorageConfig,
 					ExternalLoadBalancer:        externalLoadBalancer,
+					TopologyAwareRouting:        topologyAwareRouting,
 				}
 
 				if err := controller.StartManager(conf); err != nil {
@@ -754,6 +757,14 @@ func createControllerCommand() *cobra.Command {
 		false,
 		"Enable ExternalLoadBalancer support. Allows for fronting a Gateway with an external load "+
 			"balancer. Supported load balancers: F5 BIG-IP, through F5 Container Ingress Services.",
+	)
+
+	cmd.Flags().BoolVar(
+		&topologyAwareRouting,
+		topologyAwareRoutingFlag,
+		false,
+		"Enable topology-aware routing support. Allows for routing traffic to Gateway backend Pods based on "+
+			"topology constraints.",
 	)
 
 	cmd.Flags().BoolVar(

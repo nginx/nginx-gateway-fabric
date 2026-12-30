@@ -397,7 +397,7 @@ Create cluster RBAC rules.
   - get
   - list
   - watch
-  {{- if or .Values.nginxGateway.productTelemetry.enable .Values.nginx.plus }}
+  {{- if or .Values.nginxGateway.productTelemetry.enable .Values.nginx.plus .Values.nginxGateway.topologyAwareRouting.enable }}
 - apiGroups:
   - ""
   resources:

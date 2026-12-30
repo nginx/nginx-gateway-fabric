@@ -155,6 +155,7 @@ var _ = Describe("eventHandler", func() {
 				[]agent.File,
 				[]v1.VolumeMount,
 				[]string,
+				map[agent.LocalityKey]agent.LocalityFiles,
 			) bool {
 				return true
 			},
@@ -753,6 +754,7 @@ var _ = Describe("eventHandler", func() {
 			[]agent.File,
 			[]v1.VolumeMount,
 			[]string,
+			map[agent.LocalityKey]agent.LocalityFiles,
 		) bool {
 			return false
 		}

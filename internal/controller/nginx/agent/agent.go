@@ -45,18 +45,20 @@ type NginxUpdater interface {
 		configApplyFiles, contentUpdateFiles []File,
 		volumeMounts []v1.VolumeMount,
 		mountedFileNames []string,
+		localityFiles map[LocalityKey]LocalityFiles,
 	) bool
 	UpdateUpstreamServers(deployment *Deployment, conf dataplane.Configuration)
 }
 
 // NginxUpdaterImpl implements the NginxUpdater interface.
 type NginxUpdaterImpl struct {
-	CommandService   *commandService
-	FileService      *fileService
-	NginxDeployments *DeploymentStore
-	logger           logr.Logger
-	plus             bool
-	retryTimeout     time.Duration
+	CommandService       *commandService
+	FileService          *fileService
+	NginxDeployments     *DeploymentStore
+	logger               logr.Logger
+	retryTimeout         time.Duration
+	plus                 bool
+	topologyAwareRouting bool
 }
 
 // NewNginxUpdater returns a new NginxUpdaterImpl instance.
@@ -67,6 +69,7 @@ func NewNginxUpdater(
 	configRetry ConfigRetryScheduler,
 	resetConnChan <-chan struct{},
 	plus bool,
+	topologyAwareRouting bool,
 ) *NginxUpdaterImpl {
 	connTracker := agentgrpc.NewConnectionsTracker()
 	nginxDeployments := NewDeploymentStore(connTracker)
@@ -80,15 +83,18 @@ func NewNginxUpdater(
 		configRetry,
 		resetConnChan,
 	)
+	commandService.topologyAwareRouting = topologyAwareRouting
 	fileService := newFileService(logger.WithName("fileService"), nginxDeployments, connTracker)
+	fileService.topologyAwareRouting = topologyAwareRouting
 
 	return &NginxUpdaterImpl{
-		logger:           logger,
-		plus:             plus,
-		NginxDeployments: nginxDeployments,
-		CommandService:   commandService,
-		FileService:      fileService,
-		retryTimeout:     retryUpstreamTimeout,
+		logger:               logger,
+		plus:                 plus,
+		NginxDeployments:     nginxDeployments,
+		CommandService:       commandService,
+		FileService:          fileService,
+		retryTimeout:         retryUpstreamTimeout,
+		topologyAwareRouting: topologyAwareRouting,
 	}
 }
 
@@ -110,8 +116,15 @@ func (n *NginxUpdaterImpl) UpdateConfig(
 	configApplyFiles, contentUpdateFiles []File,
 	volumeMounts []v1.VolumeMount,
 	mountedFileNames []string,
+	localityFiles map[LocalityKey]LocalityFiles,
 ) bool {
-	msg := deployment.SetFiles(configApplyFiles, contentUpdateFiles, volumeMounts, mountedFileNames)
+	msg := deployment.SetFilesWithVariants(
+		configApplyFiles,
+		contentUpdateFiles,
+		volumeMounts,
+		mountedFileNames,
+		localityFiles,
+	)
 	if msg == nil {
 		deployment.SetLatestConfigError(deployment.GetConfigurationStatus())
 		n.logger.V(1).Info("No changes to nginx configuration files, not sending to agent")
@@ -140,7 +153,7 @@ func (n *NginxUpdaterImpl) UpdateUpstreamServers(
 	deployment *Deployment,
 	conf dataplane.Configuration,
 ) {
-	if !n.plus {
+	if !n.plus || n.topologyAwareRouting {
 		return
 	}
 

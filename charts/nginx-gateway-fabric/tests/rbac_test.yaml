@@ -139,6 +139,38 @@ tests:
           path: kind
           value: ClusterRole
 
+  - it: should grant Node list permission when topology-aware routing is enabled
+    set:
+      nginxGateway.productTelemetry.enable: false
+      nginx.plus: false
+      nginxGateway.topologyAwareRouting.enable: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resources:
+              - nodes
+            verbs:
+              - list
+        documentSelector:
+          path: kind
+          value: ClusterRole
+
+  - it: should not grant Node access when telemetry Plus and topology-aware routing are disabled
+    set:
+      nginxGateway.productTelemetry.enable: false
+      nginx.plus: false
+      nginxGateway.topologyAwareRouting.enable: false
+    asserts:
+      - notMatchRegex:
+          path: rules[*].resources[*]
+          pattern: ^nodes$
+        documentSelector:
+          path: kind
+          value: ClusterRole
+
   - it: should grant Secret permissions only in the Secret namespaces and the release namespace when watchSecretNamespaces is set
     release:
       namespace: nginx-gateway
