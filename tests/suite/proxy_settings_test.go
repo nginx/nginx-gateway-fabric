@@ -941,26 +941,29 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"b__mcp-server-b_echo"`))
 			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(time.Second).Should(Succeed())
 
-			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+			By("checking each member call location has the policy's values, each once, and no caching, and each " +
+				"member list location keeps buffering off and the 10s list timeouts")
+			// The route can be served before the policy is in the config, so poll until it is.
+			Eventually(func(g Gomega) {
+				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
 
-			By("checking each member call location has the policy's values, each once, and no caching")
-			for _, member := range []string{"-member0-call", "-member1-call"} {
-				directives := mcpMemberLocationDirectives(conf, host, member)
-				Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"on"}), member)
-				Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"3s"}), member)
-				Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"30s"}), member)
-				Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"4s"}), member)
-				Expect(directiveValues(directives, "proxy_cache")).To(Equal([]string{"off"}), member)
-			}
+				for _, member := range []string{"-member0-call", "-member1-call"} {
+					directives := mcpMemberLocationDirectives(conf, host, member)
+					g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"on"}), member)
+					g.Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"3s"}), member)
+					g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"30s"}), member)
+					g.Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"4s"}), member)
+					g.Expect(directiveValues(directives, "proxy_cache")).To(Equal([]string{"off"}), member)
+				}
 
-			By("checking each member list location keeps buffering off and the 10s list timeouts")
-			for _, member := range []string{"-member0-list", "-member1-list"} {
-				directives := mcpMemberLocationDirectives(conf, host, member)
-				Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}), member)
-				Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"10s"}), member)
-				Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"10s"}), member)
-				Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"10s"}), member)
-			}
+				for _, member := range []string{"-member0-list", "-member1-list"} {
+					directives := mcpMemberLocationDirectives(conf, host, member)
+					g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}), member)
+					g.Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"10s"}), member)
+					g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"10s"}), member)
+					g.Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"10s"}), member)
+				}
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
 		})
 
 		It("replaces the MCP buffering and read timeout defaults, each directive once, and closes an idle "+

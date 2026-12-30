@@ -504,17 +504,17 @@ group `gateway.nginx.org` for `MCPRoute` and keep `gateway.networking.k8s.io` fo
 applies to the whole route, every rule included; none takes a `sectionName`. `ProxySettingsPolicy` caching is
 not applied to an `MCPRoute`, since MCP responses are per-request and often streamed: the rest of the policy is
 programmed, and its ancestor status reports `Programmed=True` with reason `PartiallyProgrammed` when caching is
-enabled. The NGINX config generator decides this per location: MCP locations get their own include file of the
-policy, without caching, so a policy that targets both an `MCPRoute` and another route keeps caching for the other
-route, even when the two share a host and path. MCP locations set `proxy_cache off`, so caching from a
-Gateway-level `ProxySettingsPolicy` is not inherited either. NGF puts the policies of all routes on a shared host and
-path in one location, so a policy on a route that shares a host and path with an `MCPRoute`, or a policy on that
-`MCPRoute`, is rejected with `Accepted=False` and reason `TargetConflict`, even when the routes are in different
-namespaces. Routes of other kinds keep the existing rule, which only reports this conflict within one namespace.
-`PayloadProcessor` does not target `MCPRoute`, and a Gateway-level one does not
-apply to MCP locations: the guardrails module doesn't parse MCP bodies and holds SSE responses until the stream
-ends. `WAFPolicy` does not target `MCPRoute` yet. Policies on a member `Service` (`UpstreamSettingsPolicy`, `BackendTLSPolicy`) apply as
-they do for any other route.
+enabled. The NGINX config generator decides this per location: when the policy has caching settings, MCP
+locations include a separate copy of the policy without them, so a policy that targets both an `MCPRoute` and
+another route keeps caching for the other route, even when the two share a host and path. MCP locations set
+`proxy_cache off`, so caching from a Gateway-level `ProxySettingsPolicy` is not inherited either. NGF puts the
+policies of all routes on a shared host and path in one location, so a policy on a route that shares a host and
+path with an `MCPRoute`, or a policy on that `MCPRoute`, is rejected with `Accepted=False` and reason
+`TargetConflict`, even when the routes are in different namespaces. Routes of other kinds keep the existing rule,
+which only reports this conflict within one namespace. `PayloadProcessor` does not target `MCPRoute`, and a
+Gateway-level one does not apply to MCP locations: the guardrails module doesn't parse MCP bodies and holds SSE
+responses until the stream ends. `WAFPolicy` does not target `MCPRoute` yet. Policies on a member `Service`
+(`UpstreamSettingsPolicy`, `BackendTLSPolicy`) apply as they do for any other route.
 
 ### Request handling
 
@@ -548,7 +548,7 @@ still streams when the server sends `X-Accel-Buffering: no`. On a rule with seve
 locations. `ProxySettingsPolicy` applies only to the call locations: the `tools/list` fan-out keeps fixed timeouts
 tied to the aggregator's list deadline, and buffering stays off there because the aggregator reads list responses
 from memory. The aggregator location keeps its own `client_body_buffer_size`, since the aggregator reads request
-bodies from memory: a `ClientSettingsPolicy` `body.bufferSize` applies to the member call locations but not there.
+bodies from memory: a `ClientSettingsPolicy` `body.bufferSize` applies to the member locations but not there.
 
 Non-conforming traffic is rejected from the headers alone before it reaches any member: a POST without
 `Mcp-Method`, or with an `MCP-Protocol-Version` other than 2026-07-28, gets a 400, and any method other than

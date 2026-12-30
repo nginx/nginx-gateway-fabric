@@ -197,10 +197,10 @@ const (
 	// and may be consolidated in a follow-up.
 	PolicyConditionProgrammed v1.PolicyConditionType = "Programmed"
 
-	// PolicyReasonPartiallyProgrammed is reserved for the "Programmed" condition (status True) when only part of
-	// the policy's spec is programmed because other parts were superseded during conflict resolution (GEP-713).
-	// NGF resolves policy conflicts all-or-nothing: a policy that loses conflict resolution is rejected in full
-	// and reported as Overridden.
+	// PolicyReasonPartiallyProgrammed is used with the "Programmed" condition (status True) when only part of
+	// the policy's spec is programmed on an ancestor (GEP-713), for example when a ProxySettingsPolicy enables
+	// caching on an MCPRoute, which doesn't support it. NGF resolves policy conflicts all-or-nothing: a policy that
+	// loses conflict resolution is rejected in full and reported as Overridden.
 	PolicyReasonPartiallyProgrammed v1.PolicyConditionReason = "PartiallyProgrammed"
 
 	// PolicyReasonReconciling is used with the "Programmed" condition (status False) when the policy is not yet

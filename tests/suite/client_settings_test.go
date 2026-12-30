@@ -464,17 +464,19 @@ var _ = Describe("ClientSettingsPolicy", Ordered, Label("functional", "cspolicy"
 				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"b__mcp-server-b_echo"`))
 			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(time.Second).Should(Succeed())
 
-			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+			By("checking the aggregator location sets client_body_buffer_size once, to its own value, and each " +
+				"member call location has the policy's")
+			// The route can be served before the policy is in the config, so poll until it is.
+			Eventually(func(g Gomega) {
+				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+				g.Expect(directiveValues(mcpLocationDirectives(conf, host), "client_body_buffer_size")).
+					To(Equal([]string{"1m"}))
 
-			By("checking the aggregator location sets client_body_buffer_size once, to its own value")
-			Expect(directiveValues(mcpLocationDirectives(conf, host), "client_body_buffer_size")).
-				To(Equal([]string{"1m"}))
-
-			By("checking each member call location has the policy's client_body_buffer_size")
-			for _, member := range []string{"-member0-call", "-member1-call"} {
-				directives := mcpMemberLocationDirectives(conf, host, member)
-				Expect(directiveValues(directives, "client_body_buffer_size")).To(Equal([]string{"8k"}), member)
-			}
+				for _, member := range []string{"-member0-call", "-member1-call"} {
+					directives := mcpMemberLocationDirectives(conf, host, member)
+					g.Expect(directiveValues(directives, "client_body_buffer_size")).To(Equal([]string{"8k"}), member)
+				}
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
 		})
 	})
 })
