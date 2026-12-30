@@ -292,9 +292,12 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 
 			By("Then the MCP location has the long proxy_read_timeout, " +
 				"because the idle check below is shorter than the NGINX default of 60s")
-			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
-			Expect(directiveValues(mcpLocationDirectives(conf, host), "proxy_read_timeout")).
-				To(Equal([]string{mcpReadTimeout}))
+			Eventually(func(g Gomega) {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(directiveValues(mcpLocationDirectives(g, conf, host), "proxy_read_timeout")).
+					To(Equal([]string{mcpReadTimeout}))
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
 
 			By("Then the first event is delivered")
 			reader := bufio.NewReader(resp.Body)
@@ -891,8 +894,9 @@ var _ = Describe("MCPRoute", Ordered, Label("functional", "mcp-route"), func() {
 			"and mcp-tls answers", func() {
 			By("Then the MCP location proxies over HTTPS with certificate verification for the policy hostname")
 			Eventually(func(g Gomega) {
-				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
-				directives := mcpLocationDirectives(conf, host)
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				directives := mcpLocationDirectives(g, conf, host)
 				g.Expect(directiveValues(directives, "proxy_ssl_verify")).To(Equal([]string{"on"}))
 				g.Expect(directiveValues(directives, "proxy_ssl_name")).To(Equal([]string{"mcp-tls.example.com"}))
 				g.Expect(directiveValues(directives, "proxy_pass")).To(ConsistOf(HavePrefix("https://")))

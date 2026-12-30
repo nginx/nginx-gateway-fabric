@@ -945,10 +945,11 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 				"member list location keeps buffering off and the 10s list timeouts")
 			// The route can be served before the policy is in the config, so poll until it is.
 			Eventually(func(g Gomega) {
-				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
 
 				for _, member := range []string{"-member0-call", "-member1-call"} {
-					directives := mcpMemberLocationDirectives(conf, host, member)
+					directives := mcpMemberLocationDirectives(g, conf, host, member)
 					g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"on"}), member)
 					g.Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"3s"}), member)
 					g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"30s"}), member)
@@ -957,7 +958,7 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 				}
 
 				for _, member := range []string{"-member0-list", "-member1-list"} {
-					directives := mcpMemberLocationDirectives(conf, host, member)
+					directives := mcpMemberLocationDirectives(g, conf, host, member)
 					g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}), member)
 					g.Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"10s"}), member)
 					g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"10s"}), member)
@@ -973,8 +974,9 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 
 			By("checking the location has proxy_buffering off and proxy_read_timeout 5s, each once")
 			Eventually(func(g Gomega) {
-				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
-				directives := mcpLocationDirectives(conf, host)
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				directives := mcpLocationDirectives(g, conf, host)
 				g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}))
 				g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"5s"}))
 			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
@@ -1016,12 +1018,15 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 			mcp.expectServedBy(host, "/mcp", "mcp-server", nil)
 
 			By("checking the location has proxy_cache off only, and the MCP buffering and read timeout defaults")
-			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
-			directives := mcpLocationDirectives(conf, host)
-			Expect(directiveValues(directives, "proxy_cache")).To(Equal([]string{"off"}))
-			Expect(directiveValues(directives, "proxy_cache_valid")).To(BeEmpty())
-			Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}))
-			Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{mcpReadTimeout}))
+			Eventually(func(g Gomega) {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				directives := mcpLocationDirectives(g, conf, host)
+				g.Expect(directiveValues(directives, "proxy_cache")).To(Equal([]string{"off"}))
+				g.Expect(directiveValues(directives, "proxy_cache_valid")).To(BeEmpty())
+				g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}))
+				g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{mcpReadTimeout}))
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
 		})
 	})
 })

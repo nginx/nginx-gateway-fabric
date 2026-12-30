@@ -310,43 +310,46 @@ func expectMCPRouteCondition(
 }
 
 // mcpLocationDirectives returns the directives of the /mcp location in the server for host, with the
-// directives of the files it includes in place of each include.
-func mcpLocationDirectives(conf *framework.Payload, host string) framework.Directives {
+// directives of the files it includes in place of each include. A missing location fails g, so inside Eventually
+// it is retried.
+func mcpLocationDirectives(g Gomega, conf *framework.Payload, host string) framework.Directives {
 	const path = "/mcp"
-	GinkgoHelper()
-	for _, file := range conf.Config {
-		for _, server := range file.Parsed {
-			if server.Directive != "server" || !serverHasName(server, host) {
-				continue
-			}
-			for _, loc := range server.Block {
-				if loc.Directive == "location" && len(loc.Args) > 0 && loc.Args[len(loc.Args)-1] == path {
-					return expandIncludes(conf, loc.Block)
-				}
-			}
-		}
-	}
-	Fail(fmt.Sprintf("no location %s in server %s", path, host))
-	return nil
+	return findLocationDirectives(g, conf, host, func(locPath string) bool { return locPath == path }, path)
 }
 
 // mcpMemberLocationDirectives returns the directives, with includes expanded, of the internal member location of
-// the server for host whose path ends with suffix, for example "-member0-call".
-func mcpMemberLocationDirectives(conf *framework.Payload, host, suffix string) framework.Directives {
-	GinkgoHelper()
+// the server for host whose path ends with suffix, for example "-member0-call". A missing location fails g, so
+// inside Eventually it is retried.
+func mcpMemberLocationDirectives(g Gomega, conf *framework.Payload, host, suffix string) framework.Directives {
+	return findLocationDirectives(
+		g,
+		conf,
+		host,
+		func(locPath string) bool { return strings.HasSuffix(locPath, suffix) },
+		"ending with "+suffix,
+	)
+}
+
+func findLocationDirectives(
+	g Gomega,
+	conf *framework.Payload,
+	host string,
+	matches func(string) bool,
+	desc string,
+) framework.Directives {
 	for _, file := range conf.Config {
 		for _, server := range file.Parsed {
 			if server.Directive != "server" || !serverHasName(server, host) {
 				continue
 			}
 			for _, loc := range server.Block {
-				if loc.Directive == "location" && len(loc.Args) > 0 && strings.HasSuffix(loc.Args[len(loc.Args)-1], suffix) {
+				if loc.Directive == "location" && len(loc.Args) > 0 && matches(loc.Args[len(loc.Args)-1]) {
 					return expandIncludes(conf, loc.Block)
 				}
 			}
 		}
 	}
-	Fail(fmt.Sprintf("no location ending with %s in server %s", suffix, host))
+	g.Expect(false).To(BeTrue(), "no location %s in server %s", desc, host)
 	return nil
 }
 

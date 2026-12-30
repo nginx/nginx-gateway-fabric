@@ -446,7 +446,10 @@ var _ = Describe("UpstreamSettingsPolicy", Ordered, Label("functional", "uspolic
 
 			upstream := fmt.Sprintf("%s_mcp-server_80", namespace)
 			Eventually(func() error {
-				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				if err != nil {
+					return err
+				}
 				return framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
 					Directive: "keepalive",
 					Value:     "7",

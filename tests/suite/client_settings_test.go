@@ -468,12 +468,13 @@ var _ = Describe("ClientSettingsPolicy", Ordered, Label("functional", "cspolicy"
 				"member call location has the policy's")
 			// The route can be served before the policy is in the config, so poll until it is.
 			Eventually(func(g Gomega) {
-				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
-				g.Expect(directiveValues(mcpLocationDirectives(conf, host), "client_body_buffer_size")).
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(directiveValues(mcpLocationDirectives(g, conf, host), "client_body_buffer_size")).
 					To(Equal([]string{"1m"}))
 
 				for _, member := range []string{"-member0-call", "-member1-call"} {
-					directives := mcpMemberLocationDirectives(conf, host, member)
+					directives := mcpMemberLocationDirectives(g, conf, host, member)
 					g.Expect(directiveValues(directives, "client_body_buffer_size")).To(Equal([]string{"8k"}), member)
 				}
 			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
