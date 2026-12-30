@@ -10492,6 +10492,43 @@ func TestExecuteServers_MCP(t *testing.T) {
 			expAbsent: []string{"Bearer", "include", "$group_mcp"},
 		},
 		{
+			name: "MCP members keep their own backend TLS settings and validity",
+			mcp: &dataplane.MCPSettings{Generation: "gen", Members: []dataplane.MCPMember{
+				{Prefix: "a", Path: "/a"}, {Prefix: "b", Path: "/b"}, {Prefix: "c", Path: "/c"},
+			}},
+			backends: []dataplane.Backend{
+				{
+					UpstreamName: "a_80", Valid: true, Weight: 1,
+					VerifyTLS: &dataplane.VerifyTLS{Hostname: "a.example.com", RootCAPath: "/a.crt"},
+				},
+				{
+					UpstreamName: "b_80", Valid: true, Weight: 1,
+					VerifyTLS: &dataplane.VerifyTLS{Hostname: "b.example.com", RootCAPath: "/b.crt"},
+				},
+				{UpstreamName: "c_80", Valid: false, Weight: 1},
+			},
+			locations: func() map[string]OmegaMatcher {
+				tls := func(upstream, host, cert string) OmegaMatcher {
+					return And(
+						ContainSubstring("proxy_pass https://"+upstream+";"),
+						ContainSubstring("proxy_ssl_name "+host+";"),
+						ContainSubstring("proxy_ssl_trusted_certificate "+cert+";"),
+					)
+				}
+				locs := make(map[string]OmegaMatcher)
+				for i, matcher := range []OmegaMatcher{
+					And(tls("a_80", "a.example.com", "/a.crt"), Not(ContainSubstring("b.example.com"))),
+					And(tls("b_80", "b.example.com", "/b.crt"), Not(ContainSubstring("a.example.com"))),
+					And(ContainSubstring("proxy_pass http://"+invalidBackendRef+";"), Not(ContainSubstring("proxy_ssl"))),
+				} {
+					locs[memberPath(i, mcpListSuffix)] = matcher
+					locs[memberPath(i, mcpCallSuffix)] = matcher
+				}
+
+				return locs
+			}(),
+		},
+		{
 			name: "route that is not an MCP route",
 			expAbsent: []string{
 				"return 405;", "$http_mcp_method", "proxy_buffering off;", "proxy_read_timeout", "Authorization",

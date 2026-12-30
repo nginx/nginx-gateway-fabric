@@ -1206,6 +1206,33 @@ func TestAddBackendRefsToRules(t *testing.T) {
 			name: "MCPRoute members with different backend TLS policies",
 		},
 		{
+			route: modRoute(createRoute("mr3", RouteTypeMCP, "Service", 2, "svc1"), func(route *L7Route) *L7Route {
+				route.Spec.Rules[0].MCP = &MCPRuleSettings{Members: []MCPMember{
+					{},
+					{CredentialSecret: &types.NamespacedName{Namespace: "test", Name: "missing"}},
+				}}
+				return route
+			}),
+			expectedBackendRefs: []BackendRef{
+				{
+					SvcNsName:          svc1NsName,
+					ServicePort:        svc1.Spec.Ports[0],
+					Valid:              true,
+					Weight:             1,
+					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+				},
+				{
+					SvcNsName:          svc1NsName,
+					ServicePort:        svc1.Spec.Ports[1],
+					Valid:              false,
+					Weight:             5,
+					InvalidForGateways: map[types.NamespacedName]conditions.Condition{},
+				},
+			},
+			policies: emptyPolicies,
+			name:     "MCPRoute member with an unresolved credential is invalid, the other member is not",
+		},
+		{
 			route: modRoute(createRoute("hr4", RouteTypeHTTP, "Service", 1, "svc1"), func(route *L7Route) *L7Route {
 				route.Spec.Rules[0].RouteBackendRefs = nil
 				return route
