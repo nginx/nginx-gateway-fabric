@@ -226,8 +226,8 @@ github.com/nginx/agent/v3 v3.13.0 h1:nRgH0ArYLji+QkuocWF0dJN2ZAcCqikmwVeCyjtuWhI
 github.com/nginx/agent/v3 v3.13.0/go.mod h1:FFUUPby5tB4Is2Xq6pCpzxPO2NeZLQykKUiYzcTsNWk=
 github.com/nginx/nginx-plus-go-client/v3 v3.0.2 h1:MhEfGY5u1+pGAw76dAKK4Rcp6X68/GHFYIvQytpzI8A=
 github.com/nginx/nginx-plus-go-client/v3 v3.0.2/go.mod h1:nuDxMBO4xrJHZ60rwDZGW04JNZyWI8bp1WLFt4U9Hhw=
-github.com/onsi/ginkgo/v2 v2.40.3 h1:+P//YQWSxXAj/LJewl1pbdVN9PDIBfr/mTNxp8HEJX0=
-github.com/onsi/ginkgo/v2 v2.40.3/go.mod h1:DT/+EFpB5qnMjbiNcNlC3JmV9eyevTF2S54dNGLOaAQ=
+github.com/onsi/ginkgo/v2 v2.40.4 h1:Pm8UTxMW8xcbLJMHI3r4oOvUd4QNVrseii8AYLygwUw=
+github.com/onsi/ginkgo/v2 v2.40.4/go.mod h1:DT/+EFpB5qnMjbiNcNlC3JmV9eyevTF2S54dNGLOaAQ=
 github.com/onsi/gomega v1.47.5 h1:e1cmco+NPQKOGXyXjHfuSIP7ZpBgRSm4g1QivrUjJT0=
 github.com/onsi/gomega v1.47.5/go.mod h1:1AlNjg7LlWHAPZ1sb4dQZajlE80od5Z2gJzxToZVsxk=
 github.com/opencontainers/go-digest v1.0.0 h1:apOUWs51W5PlhuyGyz9FCeeBIOUDA/6nW8Oi/yOhh5U=
