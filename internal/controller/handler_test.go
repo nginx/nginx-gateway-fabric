@@ -1673,7 +1673,7 @@ var _ = Describe("getGatewayAddresses", func() {
 		Expect(addrs[0].Value).To(Equal("12.13.14.15"))
 	})
 
-	It("does not poll for Ingress entries when a LoadBalancer Service has no spec IPAddress", func() {
+	It("does not poll for LoadBalancer Ingress entries when the Gateway has an empty IPAddress", func() {
 		gateway := &graph.Gateway{
 			Source: &gatewayv1.Gateway{
 				ObjectMeta: metav1.ObjectMeta{
