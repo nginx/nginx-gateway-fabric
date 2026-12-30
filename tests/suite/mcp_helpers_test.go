@@ -330,6 +330,26 @@ func mcpLocationDirectives(conf *framework.Payload, host string) framework.Direc
 	return nil
 }
 
+// mcpMemberLocationDirectives returns the directives, with includes expanded, of the internal member location of
+// the server for host whose path ends with suffix, for example "-member0-call".
+func mcpMemberLocationDirectives(conf *framework.Payload, host, suffix string) framework.Directives {
+	GinkgoHelper()
+	for _, file := range conf.Config {
+		for _, server := range file.Parsed {
+			if server.Directive != "server" || !serverHasName(server, host) {
+				continue
+			}
+			for _, loc := range server.Block {
+				if loc.Directive == "location" && len(loc.Args) > 0 && strings.HasSuffix(loc.Args[len(loc.Args)-1], suffix) {
+					return expandIncludes(conf, loc.Block)
+				}
+			}
+		}
+	}
+	Fail(fmt.Sprintf("no location ending with %s in server %s", suffix, host))
+	return nil
+}
+
 func serverHasName(server *framework.Directive, host string) bool {
 	for _, d := range server.Block {
 		if d.Directive == "server_name" && len(d.Args) > 0 && d.Args[0] == host {

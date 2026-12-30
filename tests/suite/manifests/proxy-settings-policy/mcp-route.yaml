@@ -86,3 +86,72 @@ spec:
     backendRefs:
     - name: mcp-server
       port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-server-b
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-server-b
+  template:
+    metadata:
+      labels:
+        app: mcp-server-b
+    spec:
+      containers:
+      - name: mcp
+        image: mcp-mock:latest
+        imagePullPolicy: Never
+        env:
+        - name: SERVER_NAME
+          value: mcp-server-b
+        ports:
+        - name: mcp
+          containerPort: 8080
+        - name: admin
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 9090
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-server-b
+spec:
+  selector:
+    app: mcp-server-b
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+---
+# A rule with two members: the aggregator serves /mcp, and each member gets internal list and call locations.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: mcp-members
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - mcp-members.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-server
+      port: 80
+      prefix: a
+    - name: mcp-server-b
+      port: 80
+      prefix: b

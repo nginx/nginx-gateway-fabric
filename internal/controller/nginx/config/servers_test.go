@@ -10377,7 +10377,7 @@ func renderServers(conf dataplane.Configuration) (rendered, matches string) {
 }
 
 func renderServersWithProxySettings(conf dataplane.Configuration) string {
-	gen := GeneratorImpl{}
+	gen := GeneratorImpl{version: "1.2.3"}
 	var rendered string
 	includes := make(map[string]string)
 	generator := proxysettings.NewGenerator(false, "zone")
@@ -10495,9 +10495,9 @@ func TestExecuteServers_MCP(t *testing.T) {
 					ContainSubstring("rewrite ^ /a break;"),
 					ContainSubstring(`proxy_set_header Accept-Encoding "";`),
 					ContainSubstring("proxy_buffering off;"),
-					ContainSubstring("proxy_read_timeout "+mcpListReadTimeout+";"),
-					ContainSubstring("proxy_connect_timeout "+mcpListReadTimeout+";"),
-					ContainSubstring("proxy_send_timeout "+mcpListReadTimeout+";"),
+					ContainSubstring("proxy_read_timeout "+mcpListTimeout+";"),
+					ContainSubstring("proxy_connect_timeout "+mcpListTimeout+";"),
+					ContainSubstring("proxy_send_timeout "+mcpListTimeout+";"),
 					ContainSubstring("proxy_pass http://a_80;"),
 					Not(ContainSubstring("return 40")),
 				),
@@ -10505,7 +10505,7 @@ func TestExecuteServers_MCP(t *testing.T) {
 					ContainSubstring("internal;"),
 					ContainSubstring(`set $mcp_member "test/token";`),
 					ContainSubstring("rewrite ^ /a break;"),
-					ContainSubstring("proxy_read_timeout "+mcpReadTimeout+";"),
+					ContainSubstring("proxy_read_timeout 1h;"),
 					ContainSubstring("proxy_ignore_headers X-Accel-Redirect;"),
 					ContainSubstring("proxy_pass http://a_80;"),
 					Not(ContainSubstring("Accept-Encoding")),
@@ -10595,6 +10595,54 @@ func TestExecuteServers_MCP(t *testing.T) {
 				"proxy_buffering off;", "proxy_read_timeout 30s;",
 			},
 			expAbsent: []string{"proxy_read_timeout 1h;", "MCPProxyDefaults"},
+		},
+		{
+			// The ProxySettingsPolicy applies to the call locations only. The timeouts of the list locations are tied
+			// to the aggregator's list deadline.
+			name: "MCP route with multiple members and a ProxySettingsPolicy",
+			mcp: &dataplane.MCPSettings{Generation: "gen", Members: []dataplane.MCPMember{
+				{Prefix: "a", Path: "/a"}, {Prefix: "b", Path: "/b"},
+			}},
+			backends: []dataplane.Backend{
+				{UpstreamName: "a_80", Valid: true, Weight: 1},
+				{UpstreamName: "b_80", Valid: true, Weight: 1},
+			},
+			policies: pspWith(ngfAPIv1alpha1.ProxySettingsPolicySpec{
+				Buffering: &ngfAPIv1alpha1.ProxyBuffering{Disable: helpers.GetPointer(false)},
+				Timeout: &ngfAPIv1alpha1.ProxyTimeout{
+					Connect: helpers.GetPointer[ngfAPIv1alpha1.Duration]("5s"),
+					Read:    helpers.GetPointer[ngfAPIv1alpha1.Duration]("30s"),
+					Send:    helpers.GetPointer[ngfAPIv1alpha1.Duration]("7s"),
+				},
+				Caching: &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)},
+			}),
+			locations: map[string]OmegaMatcher{
+				"= /mcp": And(
+					ContainSubstring("mcp_aggregator_generation gen;"),
+					Not(ContainSubstring("proxy_cache zone;")),
+					Not(ContainSubstring("proxy_buffering off;")),
+					Not(ContainSubstring("proxy_read_timeout 1h;")),
+				),
+				memberPath(0, "call"): And(
+					directiveOnce("proxy_buffering on;"),
+					directiveOnce("proxy_connect_timeout 5s;"),
+					directiveOnce("proxy_read_timeout 30s;"),
+					directiveOnce("proxy_send_timeout 7s;"),
+					ContainSubstring("proxy_cache off;"),
+					Not(ContainSubstring("proxy_cache zone;")),
+					Not(ContainSubstring("proxy_buffering off;")),
+					Not(ContainSubstring("proxy_read_timeout 1h;")),
+				),
+				memberPath(1, "list"): And(
+					directiveOnce("proxy_buffering off;"),
+					directiveOnce("proxy_connect_timeout "+mcpListTimeout+";"),
+					directiveOnce("proxy_read_timeout "+mcpListTimeout+";"),
+					directiveOnce("proxy_send_timeout "+mcpListTimeout+";"),
+					ContainSubstring("proxy_cache off;"),
+					Not(ContainSubstring("proxy_buffering on;")),
+					Not(ContainSubstring("proxy_cache zone;")),
+				),
+			},
 		},
 		{
 			name: "route that is not an MCP route",
@@ -11205,6 +11253,81 @@ func TestExecuteServers_MCPProxySettingsPolicySharedPath(t *testing.T) {
 	g.Expect(httpLoc).To(ContainSubstring("include " + include + ";"))
 	g.Expect(httpLoc).ToNot(ContainSubstring("_mcp.conf"))
 	g.Expect(httpLoc).ToNot(ContainSubstring("proxy_cache off;"))
+}
+
+func TestExecuteServers_MCPMemberLocationPolicies(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	pol := &policiesfakes.PolicyMock{}
+	generator := newEmptyPolicyGenerator()
+	generator.GenerateForInternalLocationFunc = func(
+		pols []policies.Policy,
+		loc http.Location,
+	) policies.GenerateResultFiles {
+		if len(pols) != 1 || pols[0] != pol {
+			return nil
+		}
+		return policies.GenerateResultFiles{{Name: "Policy_" + string(loc.MCPLocation) + ".conf"}}
+	}
+
+	group := dataplane.BackendGroup{
+		Source:    types.NamespacedName{Namespace: "test", Name: "mcp"},
+		RouteType: graph.RouteTypeMCP,
+		Backends: []dataplane.Backend{
+			{UpstreamName: "a_80", Valid: true, Weight: 1},
+			{UpstreamName: "b_80", Valid: true, Weight: 1},
+		},
+	}
+	conf := dataplane.Configuration{
+		HTTPServers: []dataplane.VirtualServer{{
+			Hostname: "mcp.example.com",
+			Port:     8080,
+			PathRules: []dataplane.PathRule{{
+				Path:     "/mcp",
+				PathType: dataplane.PathTypeExact,
+				Policies: []policies.Policy{pol},
+				MatchRules: []dataplane.MatchRule{{
+					MCP: &dataplane.MCPSettings{Generation: "gen", Members: []dataplane.MCPMember{
+						{Prefix: "a", Path: "/a"}, {Prefix: "b", Path: "/b"},
+					}},
+					BackendGroup: group,
+					Filters: dataplane.HTTPFilters{
+						SnippetsFilters: []dataplane.SnippetsFilter{{
+							LocationSnippet: &dataplane.Snippet{Name: "location-snippet", Contents: "contents"},
+						}},
+					},
+				}},
+			}},
+		}},
+	}
+
+	gen := GeneratorImpl{}
+	var rendered string
+	for _, res := range gen.executeServers(conf, generator, alwaysFalseKeepAliveChecker, nil) {
+		if res.dest == httpConfigFile {
+			rendered = string(res.data)
+		}
+	}
+
+	for i := range 2 {
+		for suffix, kind := range map[string]http.MCPLocationKind{
+			mcpListSuffix: http.MCPLocationMemberList,
+			mcpCallSuffix: http.MCPLocationMemberCall,
+		} {
+			loc := locationBlock(rendered, createInternalMCPMemberPath(group.Name(), i, suffix))
+			policyInclude := "include " + includesFolder + "/Policy_" + string(kind) + ".conf;"
+			snippetInclude := "include " + includesFolder + "/location-snippet.conf;"
+			g.Expect(loc).To(ContainSubstring(policyInclude))
+			g.Expect(loc).To(ContainSubstring(snippetInclude))
+			g.Expect(strings.Index(loc, policyInclude)).To(BeNumerically("<", strings.Index(loc, snippetInclude)))
+		}
+	}
+}
+
+// directiveOnce matches a location block that contains the directive exactly once.
+func directiveOnce(directive string) OmegaMatcher {
+	return WithTransform(func(loc string) int { return strings.Count(loc, directive) }, Equal(1))
 }
 
 // checkMCPInclude checks that the MCP location includes the MCP copy of the ProxySettingsPolicy "test/psp",

@@ -25,3 +25,20 @@ spec:
     name: mcp-caching
   caching:
     enable: true
+---
+# Applies to the member call locations of mcp-members. The member list locations keep their fixed timeouts.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ProxySettingsPolicy
+metadata:
+  name: mcp-members
+spec:
+  targetRefs:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp-members
+  buffering:
+    disable: false
+  timeout:
+    connect: 3s
+    read: 30s
+    send: 4s

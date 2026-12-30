@@ -537,14 +537,14 @@ func TestGenerateForMCPLocation(t *testing.T) {
 		},
 		{
 			name:     "MCP location without policies",
-			location: http.Location{Type: http.ExternalLocationType, IsMCP: true},
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationProxy},
 			expFiles: map[string][]string{
 				"MCPProxyDefaults.conf": {"proxy_buffering off;", "proxy_read_timeout 1h;"},
 			},
 		},
 		{
 			name:     "MCP location with a policy that doesn't replace the defaults",
-			location: http.Location{Type: http.InternalLocationType, IsMCP: true},
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationProxy},
 			pols:     []policies.Policy{other, &ngfAPIv1alpha1.ClientSettingsPolicy{}},
 			expFiles: map[string][]string{
 				"ProxySettingsPolicy_test_other.conf": {"proxy_buffer_size 4k;"},
@@ -553,7 +553,7 @@ func TestGenerateForMCPLocation(t *testing.T) {
 		},
 		{
 			name:     "MCP location with a caching policy that replaces the read timeout",
-			location: http.Location{Type: http.ExternalLocationType, IsMCP: true},
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationProxy},
 			pols:     []policies.Policy{caching},
 			expFiles: map[string][]string{
 				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
@@ -566,7 +566,7 @@ func TestGenerateForMCPLocation(t *testing.T) {
 		},
 		{
 			name:     "MCP location with a policy that replaces buffering",
-			location: http.Location{Type: http.InternalLocationType, IsMCP: true},
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationProxy},
 			pols:     []policies.Policy{buffering},
 			expFiles: map[string][]string{
 				"ProxySettingsPolicy_test_buffering.conf": {"proxy_buffering on;"},
@@ -578,7 +578,7 @@ func TestGenerateForMCPLocation(t *testing.T) {
 		},
 		{
 			name:     "MCP location with policies that replace both defaults",
-			location: http.Location{Type: http.ExternalLocationType, IsMCP: true},
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationProxy},
 			pols:     []policies.Policy{caching, buffering},
 			expFiles: map[string][]string{
 				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
@@ -586,8 +586,37 @@ func TestGenerateForMCPLocation(t *testing.T) {
 			},
 		},
 		{
+			name:     "MCP member call location",
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationMemberCall},
+			pols:     []policies.Policy{caching, other},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
+				"ProxySettingsPolicy_test_other.conf":       {"proxy_send_timeout 5s;"},
+				"MCPProxyDefaults_buffering.conf":           {"proxy_buffering off;"},
+			},
+			absent: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_cache"},
+			},
+		},
+		{
+			name:     "MCP member list location",
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationMemberList},
+			pols:     []policies.Policy{caching, buffering, other},
+		},
+		{
+			name:     "MCP aggregator location",
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationAggregator},
+			pols:     []policies.Policy{caching},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
+			},
+			absent: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_cache"},
+			},
+		},
+		{
 			name:     "MCP redirect location",
-			location: http.Location{Type: http.RedirectLocationType, IsMCP: true},
+			location: http.Location{Type: http.RedirectLocationType, MCPLocation: http.MCPLocationRedirect},
 			pols:     []policies.Policy{caching},
 			expFiles: map[string][]string{
 				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},

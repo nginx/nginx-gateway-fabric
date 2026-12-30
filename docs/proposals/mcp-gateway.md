@@ -543,7 +543,11 @@ A `ProxySettingsPolicy` that targets the `MCPRoute` wins over these defaults: wh
 timeout, its value is rendered instead, and each directive appears once per location, because a repeated one
 fails the Gateway's configuration apply. A Gateway-level `ProxySettingsPolicy` does not replace them: its values
 are inherited from the `server` block, and the location's own directives take precedence. With buffering on, SSE
-still streams when the server sends `X-Accel-Buffering: no`.
+still streams when the server sends `X-Accel-Buffering: no`. On a rule with several members, the policies of the
+`MCPRoute` also apply to each member's internal list and call locations, the way they apply to other internal
+locations. `ProxySettingsPolicy` applies only to the call locations: the `tools/list` fan-out keeps fixed timeouts
+tied to the aggregator's list deadline, and buffering stays off there because the aggregator reads list responses
+from memory.
 
 Non-conforming traffic is rejected from the headers alone before it reaches any member: a POST without
 `Mcp-Method`, or with an `MCP-Protocol-Version` other than 2026-07-28, gets a 400, and any method other than

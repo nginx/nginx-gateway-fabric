@@ -359,20 +359,24 @@ func (g Generator) GenerateForInternalLocation(
 }
 
 func (g Generator) generateForLocation(pols []policies.Policy, location http.Location) policies.GenerateResultFiles {
-	if !location.IsMCP {
+	switch location.MCPLocation {
+	case http.MCPLocationNone:
 		return generate(pols, g.plus, g.cacheZoneName, false)
-	}
+	case http.MCPLocationMemberList:
+		// The timeouts of a member list location are tied to the aggregator's list deadline, and the aggregator
+		// reads the list responses from memory, so ProxySettingsPolicies don't apply.
+		return nil
+	case http.MCPLocationProxy, http.MCPLocationMemberCall:
+		files := generate(pols, g.plus, g.cacheZoneName, true)
+		if defaults, ok := mcpDefaultsFile(pols); ok {
+			files = append(files, defaults)
+		}
 
-	files := generate(pols, g.plus, g.cacheZoneName, true)
-	// A redirect location doesn't proxy, so it doesn't need the MCP proxy defaults.
-	if location.Type == http.RedirectLocationType {
 		return files
+	default:
+		// Aggregator and redirect locations don't proxy, so they don't need the MCP proxy defaults.
+		return generate(pols, g.plus, g.cacheZoneName, true)
 	}
-	if defaults, ok := mcpDefaultsFile(pols); ok {
-		files = append(files, defaults)
-	}
-
-	return files
 }
 
 // mcpDefaultsFile returns the include file with the MCP proxy buffering and read timeout defaults that no

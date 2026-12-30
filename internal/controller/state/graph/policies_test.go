@@ -1840,6 +1840,29 @@ func TestProcessPolicies_RouteOverlap(t *testing.T) {
 			valid: true,
 		},
 		{
+			// The members of an MCPRoute rule are backendRefs of the rule, so they don't overlap with each other.
+			name:      "policy on an MCPRoute with multiple members",
+			validator: &policiesfakes.FakeValidator{},
+			policies: map[PolicyKey]policies.Policy{
+				mcpPolKey: mcpPol,
+			},
+			routes: map[RouteKey]*L7Route{
+				{
+					RouteType:      RouteTypeMCP,
+					NamespacedName: types.NamespacedName{Namespace: testNs, Name: "mcp-coffee"},
+				}: func() *L7Route {
+					route := asMCPRoute(createTestRouteWithPaths("mcp-coffee", "/coffee"))
+					route.Spec.Rules[0].BackendRefs = []BackendRef{
+						{SvcNsName: types.NamespacedName{Namespace: testNs, Name: "a"}, Valid: true},
+						{SvcNsName: types.NamespacedName{Namespace: testNs, Name: "b"}, Valid: true},
+					}
+
+					return route
+				}(),
+			},
+			valid: true,
+		},
+		{
 			// The MCP location on a shared path would get the other route's policies.
 			name:      "policy on an MCPRoute that shares a path with a route in another namespace",
 			validator: &policiesfakes.FakeValidator{},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -923,6 +924,43 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 				"ProxySettingsPolicyAffected")
 			expectMCPPolicyAffected(&ngfAPI.ProxySettingsPolicy{}, nsName("mcp-caching"), nsName("mcp-caching"),
 				"ProxySettingsPolicyAffected")
+			expectMCPPolicyAffected(&ngfAPI.ProxySettingsPolicy{}, nsName("mcp-members"), nsName("mcp-members"),
+				"ProxySettingsPolicyAffected")
+		})
+
+		It("applies to the member call locations of a rule with multiple members, while the member list "+
+			"locations keep their fixed timeouts", func() {
+			const host = "mcp-members.example.com"
+
+			By("checking tools/list merges the tools of both members")
+			Eventually(func(g Gomega) {
+				resp := mcp.send(host, "/mcp", "tools/list", newJSONRPCBody("tools/list"), nil)
+				g.Expect(resp.err).ToNot(HaveOccurred())
+				g.Expect(resp.status).To(Equal(http.StatusOK))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"a__mcp-server_echo"`))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"b__mcp-server-b_echo"`))
+			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(time.Second).Should(Succeed())
+
+			conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
+
+			By("checking each member call location has the policy's values, each once, and no caching")
+			for _, member := range []string{"-member0-call", "-member1-call"} {
+				directives := mcpMemberLocationDirectives(conf, host, member)
+				Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"on"}), member)
+				Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"3s"}), member)
+				Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"30s"}), member)
+				Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"4s"}), member)
+				Expect(directiveValues(directives, "proxy_cache")).To(Equal([]string{"off"}), member)
+			}
+
+			By("checking each member list location keeps buffering off and the 10s list timeouts")
+			for _, member := range []string{"-member0-list", "-member1-list"} {
+				directives := mcpMemberLocationDirectives(conf, host, member)
+				Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}), member)
+				Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"10s"}), member)
+				Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"10s"}), member)
+				Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"10s"}), member)
+			}
 		})
 
 		It("replaces the MCP buffering and read timeout defaults, each directive once, and closes an idle "+
