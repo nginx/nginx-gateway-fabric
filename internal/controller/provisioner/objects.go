@@ -2052,6 +2052,9 @@ func (p *NginxProvisioner) applyUserConfiguration(
 	// Apply pod-level configuration
 	if podSpec != nil {
 		spec.Spec.TerminationGracePeriodSeconds = podSpec.TerminationGracePeriodSeconds
+		if podSpec.PriorityClassName != nil {
+			spec.Spec.PriorityClassName = *podSpec.PriorityClassName
+		}
 		spec.Spec.Affinity = podSpec.Affinity
 		spec.Spec.NodeSelector = podSpec.NodeSelector
 		spec.Spec.Tolerations = podSpec.Tolerations
