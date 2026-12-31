@@ -344,10 +344,11 @@ func buildTLSServersForListener(
 				Weight: br.Weight,
 			})
 
-			// Currently all backends must use the same TLSPolicy
-			tlsPolicy := verifyTLSForBackendRef(br, gatewayNsName)
+			// Currently all backends must use the same TLSPolicy.
+			// L4 routes only support BackendTLSPolicy (not Backend spec.tls), because Backend refs
+			// are rejected for L4 routes and the stream ProxySSLVerify struct lacks client cert fields.
 			if verifyTLS == nil {
-				verifyTLS = tlsPolicy
+				verifyTLS = convertBackendTLSPolicyConfig(br.BackendTLSPolicy, gatewayNsName)
 			}
 		}
 
