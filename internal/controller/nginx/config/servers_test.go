@@ -5569,6 +5569,27 @@ func TestConvertBackendTLSFromGroup(t *testing.T) {
 				Name:               "my-hostname",
 			},
 		},
+		{
+			msg: "tls enabled with client mTLS certificate",
+			grp: []dataplane.Backend{
+				{
+					UpstreamName: "my-upstream",
+					Valid:        true,
+					Weight:       1,
+					VerifyTLS: &dataplane.VerifyTLS{
+						CertBundleID:       "ca-bundle",
+						Hostname:           "backend.example.com",
+						ClientSSLKeyPairID: "client-cert-keypair",
+					},
+				},
+			},
+			expected: &http.ProxySSLVerify{
+				TrustedCertificate:   "/etc/nginx/secrets/ca-bundle.crt",
+				Name:                 "backend.example.com",
+				ClientCertificate:    "/etc/nginx/secrets/client-cert-keypair.pem",
+				ClientCertificateKey: "/etc/nginx/secrets/client-cert-keypair.pem",
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -9959,64 +9980,76 @@ func TestExtractGuardrailsInternalLocations(t *testing.T) {
 	}
 }
 
-// TestExecuteServers_BackendMTLS verifies that proxy_ssl_certificate and proxy_ssl_certificate_key
-// are rendered when a backend's VerifyTLS has a ClientSSLKeyPairID set.
-func TestExecuteServers_BackendMTLS(t *testing.T) {
+func TestCreateProxySSLVerify(t *testing.T) {
 	t.Parallel()
-	g := NewWithT(t)
 
-	conf := dataplane.Configuration{
-		HTTPServers: []dataplane.VirtualServer{
-			{
-				Hostname: "mtls.example.com",
-				Port:     8080,
-				PathRules: []dataplane.PathRule{
-					{
-						Path:     "/",
-						PathType: dataplane.PathTypePrefix,
-						MatchRules: []dataplane.MatchRule{
-							{
-								Match: dataplane.Match{},
-								BackendGroup: dataplane.BackendGroup{
-									Source:  types.NamespacedName{Namespace: "test", Name: "route1"},
-									RuleIdx: 0,
-									Backends: []dataplane.Backend{
-										{
-											UpstreamName: "test_backend_443",
-											Valid:        true,
-											Weight:       1,
-											VerifyTLS: &dataplane.VerifyTLS{
-												Hostname:           "backend.example.com",
-												CertBundleID:       "ca-bundle",
-												ClientSSLKeyPairID: "client-cert-keypair",
-											},
-										},
-									},
-								},
-							},
-						},
-					},
-				},
+	tests := []struct {
+		input    *dataplane.VerifyTLS
+		expected *http.ProxySSLVerify
+		msg      string
+	}{
+		{
+			msg:      "nil input returns nil",
+			input:    nil,
+			expected: nil,
+		},
+		{
+			msg: "cert bundle ID generates cert bundle filename",
+			input: &dataplane.VerifyTLS{
+				CertBundleID: "default-my-cert",
+				Hostname:     "my-hostname",
+			},
+			expected: &http.ProxySSLVerify{
+				TrustedCertificate: "/etc/nginx/secrets/default-my-cert.crt",
+				Name:               "my-hostname",
 			},
 		},
-		BaseHTTPConfig: dataplane.BaseHTTPConfig{},
+		{
+			msg: "root CA path used when no cert bundle ID",
+			input: &dataplane.VerifyTLS{
+				Hostname:   "my-hostname",
+				RootCAPath: "/etc/ssl/certs/ca-certificates.crt",
+			},
+			expected: &http.ProxySSLVerify{
+				TrustedCertificate: "/etc/ssl/certs/ca-certificates.crt",
+				Name:               "my-hostname",
+			},
+		},
+		{
+			msg: "client mTLS key pair populates certificate and key",
+			input: &dataplane.VerifyTLS{
+				CertBundleID:       "ca-bundle",
+				Hostname:           "backend.example.com",
+				ClientSSLKeyPairID: "client-cert-keypair",
+			},
+			expected: &http.ProxySSLVerify{
+				TrustedCertificate:   "/etc/nginx/secrets/ca-bundle.crt",
+				Name:                 "backend.example.com",
+				ClientCertificate:    "/etc/nginx/secrets/client-cert-keypair.pem",
+				ClientCertificateKey: "/etc/nginx/secrets/client-cert-keypair.pem",
+			},
+		},
+		{
+			msg: "cert bundle ID takes precedence over root CA path",
+			input: &dataplane.VerifyTLS{
+				CertBundleID: "my-cert",
+				RootCAPath:   "/etc/ssl/certs/ca-certificates.crt",
+				Hostname:     "my-hostname",
+			},
+			expected: &http.ProxySSLVerify{
+				TrustedCertificate: "/etc/nginx/secrets/my-cert.crt",
+				Name:               "my-hostname",
+			},
+		},
 	}
 
-	gen := GeneratorImpl{}
-	var upstreams []http.Upstream
-	results := gen.executeServers(conf, newEmptyPolicyGenerator(), alwaysFalseKeepAliveChecker, upstreams)
+	for _, tc := range tests {
+		t.Run(tc.msg, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
 
-	var serverConf string
-	for _, res := range results {
-		if res.dest == httpConfigFile {
-			serverConf = string(res.data)
-			break
-		}
+			result := createProxySSLVerify(tc.input)
+			g.Expect(result).To(Equal(tc.expected))
+		})
 	}
-
-	g.Expect(serverConf).NotTo(BeEmpty())
-	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_certificate /etc/nginx/secrets/client-cert-keypair.pem;"))
-	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_certificate_key /etc/nginx/secrets/client-cert-keypair.pem;"))
-	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_verify on;"))
-	g.Expect(serverConf).To(ContainSubstring("proxy_ssl_trusted_certificate /etc/nginx/secrets/ca-bundle.crt;"))
 }
