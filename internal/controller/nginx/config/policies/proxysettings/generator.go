@@ -364,49 +364,39 @@ func (g Generator) generateForLocation(pols []policies.Policy, location http.Loc
 		return generate(pols, g.plus, g.cacheZoneName, false)
 	case http.MCPLocationMemberList:
 		// The timeouts of a member list location are tied to the aggregator's list deadline, and the aggregator
-		// reads the list responses from memory, so ProxySettingsPolicies don't apply.
+		// reads the list responses from memory, so ProxySettingsPolicies don't apply. The template sets its
+		// buffering and timeouts instead.
 		return nil
 	case http.MCPLocationProxy, http.MCPLocationMemberCall:
-		files := generate(pols, g.plus, g.cacheZoneName, true)
-		if defaults, ok := mcpDefaultsFile(pols); ok {
-			files = append(files, defaults)
-		}
-
-		return files
+		return append(generate(pols, g.plus, g.cacheZoneName, true), mcpDefaultsFiles(pols)...)
 	default:
 		// Aggregator and redirect locations don't proxy, so they don't need the MCP proxy defaults.
 		return generate(pols, g.plus, g.cacheZoneName, true)
 	}
 }
 
-// mcpDefaultsFile returns the include file with the MCP proxy buffering and read timeout defaults that no
-// ProxySettingsPolicy on the location replaces. Each directive must be set only once in a location.
-func mcpDefaultsFile(pols []policies.Policy) (policies.File, bool) {
+// mcpDefaultsFiles returns an include file for each MCP proxy default that no ProxySettingsPolicy on the location
+// replaces. Each directive must be set only once in a location.
+func mcpDefaultsFiles(pols []policies.Policy) policies.GenerateResultFiles {
 	bufferingReplaced, readTimeoutReplaced := mcpDefaultsReplaced(pols)
 
-	var name string
-	var content strings.Builder
-	switch {
-	case bufferingReplaced && readTimeoutReplaced:
-		return policies.File{}, false
-	case bufferingReplaced:
-		name = "MCPProxyDefaults_read_timeout.conf"
-	case readTimeoutReplaced:
-		name = "MCPProxyDefaults_buffering.conf"
-	default:
-		name = "MCPProxyDefaults.conf"
-	}
-
+	var files policies.GenerateResultFiles
 	if !bufferingReplaced {
 		// Buffering is off so that streamed (SSE) responses aren't delayed.
-		content.WriteString("proxy_buffering off;\n")
+		files = append(files, policies.File{
+			Name:    "MCPProxyDefaults_buffering.conf",
+			Content: []byte("proxy_buffering off;\n"),
+		})
 	}
 	if !readTimeoutReplaced {
 		// The read timeout is long enough for idle streamed (SSE) responses.
-		content.WriteString("proxy_read_timeout " + mcpReadTimeout + ";\n")
+		files = append(files, policies.File{
+			Name:    "MCPProxyDefaults_read_timeout.conf",
+			Content: []byte("proxy_read_timeout " + mcpReadTimeout + ";\n"),
+		})
 	}
 
-	return policies.File{Name: name, Content: []byte(content.String())}, true
+	return files
 }
 
 // mcpReadTimeout is the default proxy_read_timeout of MCP locations.

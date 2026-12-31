@@ -11326,6 +11326,121 @@ func TestExecuteServers_MCPMemberLocationPolicies(t *testing.T) {
 	}
 }
 
+func TestExecuteServers_MCPDefaultsWithPolicyGenerator(t *testing.T) {
+	t.Parallel()
+
+	backend := func(name string) dataplane.Backend {
+		return dataplane.Backend{UpstreamName: name, Valid: true, Weight: 1}
+	}
+	group := func(name string, backends ...dataplane.Backend) dataplane.BackendGroup {
+		return dataplane.BackendGroup{
+			Source:    types.NamespacedName{Namespace: "test", Name: name},
+			RouteType: graph.RouteTypeMCP,
+			Backends:  backends,
+		}
+	}
+	multiGroup := group("multi", backend("a_80"), backend("b_80"))
+
+	conf := dataplane.Configuration{
+		HTTPServers: []dataplane.VirtualServer{
+			{
+				Hostname: "single.example.com",
+				Port:     8080,
+				PathRules: []dataplane.PathRule{{
+					Path:     "/mcp",
+					PathType: dataplane.PathTypeExact,
+					MatchRules: []dataplane.MatchRule{
+						{MCP: &dataplane.MCPSettings{}, BackendGroup: group("single", backend("a_80"))},
+					},
+				}},
+			},
+			{
+				Hostname: "multi.example.com",
+				Port:     8080,
+				PathRules: []dataplane.PathRule{{
+					Path:     "/mcp",
+					PathType: dataplane.PathTypeExact,
+					MatchRules: []dataplane.MatchRule{{
+						MCP: &dataplane.MCPSettings{Generation: "gen", Members: []dataplane.MCPMember{
+							{Prefix: "a", Path: "/a"}, {Prefix: "b", Path: "/b"},
+						}},
+						BackendGroup: multiGroup,
+					}},
+				}},
+			},
+		},
+	}
+
+	gen := GeneratorImpl{}
+	var rendered string
+	includes := make(map[string]string)
+	for _, res := range gen.executeServers(conf, newPolicyGenerator(conf, false), alwaysFalseKeepAliveChecker, nil) {
+		switch {
+		case res.dest == httpConfigFile:
+			rendered = string(res.data)
+		case strings.HasPrefix(res.dest, includesFolder):
+			includes[res.dest] = string(res.data)
+		}
+	}
+	for name, content := range includes {
+		rendered = strings.ReplaceAll(rendered, "include "+name+";", content)
+	}
+
+	type locationCheck struct {
+		name       string
+		location   string
+		expPresent []string
+		expAbsent  []string
+	}
+	tests := []locationCheck{
+		{
+			name:       "single-member location",
+			location:   locationBlock(serverBlock(rendered, "single.example.com"), "= /mcp"),
+			expPresent: []string{"proxy_buffering off;", "proxy_read_timeout 1h;"},
+		},
+		{
+			name:      "aggregator location",
+			location:  locationBlock(serverBlock(rendered, "multi.example.com"), "= /mcp"),
+			expAbsent: []string{"proxy_buffering", "proxy_read_timeout"},
+		},
+	}
+	for i := range 2 {
+		tests = append(tests,
+			locationCheck{
+				name:       fmt.Sprintf("member %d call location", i),
+				location:   locationBlock(rendered, createInternalMCPMemberPath(multiGroup.Name(), i, mcpCallSuffix)),
+				expPresent: []string{"proxy_buffering off;", "proxy_read_timeout 1h;"},
+			},
+			locationCheck{
+				name:     fmt.Sprintf("member %d list location", i),
+				location: locationBlock(rendered, createInternalMCPMemberPath(multiGroup.Name(), i, mcpListSuffix)),
+				expPresent: []string{
+					"proxy_buffering off;",
+					"proxy_read_timeout " + mcpListTimeout + ";",
+					"proxy_connect_timeout " + mcpListTimeout + ";",
+					"proxy_send_timeout " + mcpListTimeout + ";",
+				},
+				expAbsent: []string{"proxy_read_timeout 1h;"},
+			},
+		)
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(test.location).ToNot(BeEmpty())
+			for _, s := range test.expPresent {
+				g.Expect(strings.Count(test.location, s)).To(Equal(1), s)
+			}
+			for _, s := range test.expAbsent {
+				g.Expect(test.location).ToNot(ContainSubstring(s))
+			}
+		})
+	}
+}
+
 func TestExecuteServers_MCPAggregatorClientSettingsPolicy(t *testing.T) {
 	t.Parallel()
 	g := NewWithT(t)

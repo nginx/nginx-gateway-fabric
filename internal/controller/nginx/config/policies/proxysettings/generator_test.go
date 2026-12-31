@@ -539,7 +539,8 @@ func TestGenerateForMCPLocation(t *testing.T) {
 			name:     "MCP location without policies",
 			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationProxy},
 			expFiles: map[string][]string{
-				"MCPProxyDefaults.conf": {"proxy_buffering off;", "proxy_read_timeout 1h;"},
+				"MCPProxyDefaults_buffering.conf":    {"proxy_buffering off;"},
+				"MCPProxyDefaults_read_timeout.conf": {"proxy_read_timeout 1h;"},
 			},
 		},
 		{
@@ -548,7 +549,8 @@ func TestGenerateForMCPLocation(t *testing.T) {
 			pols:     []policies.Policy{other, &ngfAPIv1alpha1.ClientSettingsPolicy{}},
 			expFiles: map[string][]string{
 				"ProxySettingsPolicy_test_other.conf": {"proxy_buffer_size 4k;"},
-				"MCPProxyDefaults.conf":               {"proxy_buffering off;", "proxy_read_timeout 1h;"},
+				"MCPProxyDefaults_buffering.conf":     {"proxy_buffering off;"},
+				"MCPProxyDefaults_read_timeout.conf":  {"proxy_read_timeout 1h;"},
 			},
 		},
 		{

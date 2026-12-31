@@ -753,18 +753,11 @@ func ancestorConflicted(ancestor graph.PolicyAncestor, policyConds []conditions.
 }
 
 // settingsPolicyProgrammedCondition returns the GEP-713 "Programmed" condition for an NGF settings policy on the
-// given ancestor: Programmed when the policy is valid and accepted, PartiallyProgrammed when part of it doesn't
-// apply to the ancestor, Overridden when it lost conflict resolution to a higher-precedence policy, and not
+// given ancestor: Programmed when the policy is valid and accepted, PartiallyProgrammed when the policy enables
+// caching on an MCPRoute, Overridden when it lost conflict resolution to a higher-precedence policy, and not
 // programmed (Reconciling) otherwise.
 func settingsPolicyProgrammedCondition(pol *graph.Policy, ancestor graph.PolicyAncestor) conditions.Condition {
 	if pol.Valid && ancestorAccepted(ancestor, pol.Conditions) {
-		for _, cond := range ancestor.Conditions {
-			if cond.Type == string(conditions.PolicyConditionProgrammed) &&
-				(cond.Reason == string(conditions.PolicyReasonPartiallyProgrammed) ||
-					cond.Reason == string(conditions.PolicyReasonOverridden)) {
-				return cond
-			}
-		}
 		if mcpRouteCachingIgnored(pol, ancestor) {
 			return conditions.NewSettingsPolicyPartiallyProgrammed(conditions.PolicyMessageMCPRouteCachingIgnored)
 		}

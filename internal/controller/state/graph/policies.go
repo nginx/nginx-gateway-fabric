@@ -334,11 +334,11 @@ func (g *Graph) attachPolicies(validator validation.PolicyValidator, ctlrName st
 
 	for _, policy := range g.NGFPolicies {
 		for _, ref := range policy.TargetRefs {
+			routeKey, isRoute := RouteKeyForKind(ref.Kind, ref.Nsname)
 			switch {
 			case ref.Kind == kinds.Gateway:
 				attachPolicyToGateway(policy, ref, g.Gateways, g.Routes, ctlrName, logger, validator)
-			case IsRouteKind(ref.Kind):
-				routeKey, _ := RouteKeyForKind(ref.Kind, ref.Nsname)
+			case isRoute:
 				route, exists := g.Routes[routeKey]
 				if !exists {
 					continue
@@ -1145,6 +1145,7 @@ func addPolicyAffectedStatusToTargetRefs(
 			continue
 		}
 		for _, ref := range policy.TargetRefs {
+			routeKey, isRoute := RouteKeyForKind(ref.Kind, ref.Nsname)
 			switch {
 			case ref.Kind == kinds.Gateway:
 				if !gatewayExists(ref.Nsname, gws) {
@@ -1158,8 +1159,7 @@ func addPolicyAffectedStatusToTargetRefs(
 				// set the policy status on the Gateway.
 				policyKind := policyKey.GVK.Kind
 				addStatusToTargetRefs(policyKind, &gw.Conditions)
-			case IsRouteKind(ref.Kind):
-				routeKey, _ := RouteKeyForKind(ref.Kind, ref.Nsname)
+			case isRoute:
 				l7route, exists := routes[routeKey]
 				if !exists {
 					continue

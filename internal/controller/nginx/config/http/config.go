@@ -57,7 +57,9 @@ const (
 	// list requests of a member to.
 	MCPLocationMemberCall MCPLocationKind = "member-call"
 	// MCPLocationMemberList is an internal location that the aggregator sends the list requests of a member to.
-	// Its timeouts are tied to the aggregator's list deadline.
+	// Its buffering and timeouts are tied to the aggregator's list deadline, so ProxySettingsPolicies don't apply
+	// to it. The other policies of the rule (AccessPolicy, ClientSettingsPolicy, ObservabilityPolicy and
+	// SnippetsPolicy) apply as they do to the member call locations.
 	MCPLocationMemberList MCPLocationKind = "member-list"
 )
 
