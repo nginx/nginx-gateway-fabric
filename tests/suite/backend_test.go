@@ -43,8 +43,9 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 
 	BeforeAll(func() {
 		namespace = fmt.Sprintf("backend-%d", GinkgoParallelProcess())
-		secureCoffeeFQDN = "secure-coffee.backend.svc.cluster.local"
-		secureCoffeeMtlsFQDN = "secure-coffee-mtls.backend.svc.cluster.local"
+		resourceManager.AddTextReplacement("backend.svc", namespace+".svc")
+		secureCoffeeFQDN = fmt.Sprintf("secure-coffee.%s.svc.cluster.local", namespace)
+		secureCoffeeMtlsFQDN = fmt.Sprintf("secure-coffee-mtls.%s.svc.cluster.local", namespace)
 
 		ns := &core.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
 		Expect(resourceManager.Apply([]client.Object{ns})).To(Succeed())
@@ -131,7 +132,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 
 			It("is accepted and traffic flows over plain HTTP", func() {
-				Expect(waitForbackendAccepted(
+				Expect(waitForBackendAccepted(
 					types.NamespacedName{Name: "backend-tls-none", Namespace: namespace},
 				)).To(Succeed())
 				port := helpers.BuildPortFwdPort(80, portFwdPort)
@@ -149,7 +150,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 
 			It("is accepted", func() {
-				Expect(waitForbackendAccepted(
+				Expect(waitForBackendAccepted(
 					types.NamespacedName{Name: "backend-tls-server-only-configmap", Namespace: namespace},
 				)).To(Succeed())
 			})
@@ -179,7 +180,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 
 			It("is accepted", func() {
-				Expect(waitForbackendAccepted(
+				Expect(waitForBackendAccepted(
 					types.NamespacedName{Name: "backend-tls-server-only-secret", Namespace: namespace},
 				)).To(Succeed())
 			})
@@ -208,7 +209,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 
 			It("is accepted", func() {
-				Expect(waitForbackendAccepted(
+				Expect(waitForBackendAccepted(
 					types.NamespacedName{Name: "backend-tls-server-only-system", Namespace: namespace},
 				)).To(Succeed())
 			})
@@ -230,7 +231,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 
 			It("is accepted", func() {
-				Expect(waitForbackendAccepted(
+				Expect(waitForBackendAccepted(
 					types.NamespacedName{Name: "backend-tls-mtls", Namespace: namespace},
 				)).To(Succeed())
 			})
@@ -262,7 +263,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 
 			It("is accepted", func() {
-				Expect(waitForbackendAccepted(
+				Expect(waitForBackendAccepted(
 					types.NamespacedName{Name: "backend-tls-mtls-system", Namespace: namespace},
 				)).To(Succeed())
 			})
@@ -271,7 +272,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 				conf := framework.MustGetNginxConfig(&resourceManager, nginxPodName, namespace)
 				for _, f := range []framework.ExpectedNginxField{
 					{Directive: "proxy_ssl_verify", Value: "on", File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
-					{Directive: "proxy_ssl_name", Value: "mtls-app.backend.svc.cluster.local", File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
+					{Directive: "proxy_ssl_name", Value: fmt.Sprintf("mtls-app.%s.svc.cluster.local", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
 					{Directive: "proxy_ssl_certificate", Value: fmt.Sprintf("/etc/nginx/secrets/ssl_keypair_%s_client-cert-secret.pem", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
 					{Directive: "proxy_ssl_certificate_key", Value: fmt.Sprintf("/etc/nginx/secrets/ssl_keypair_%s_client-cert-secret.pem", namespace), File: "http.conf", Server: "cafe.example.com", Location: "/coffee-mtls-system"},
 				} {
@@ -287,7 +288,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			BeforeAll(func() { Expect(resourceManager.ApplyFromFiles(xbFiles, namespace)).To(Succeed()) })
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 			It("reports Accepted=False", func() {
-				Expect(waitForbackendNotAcceptedWithMessage(
+				Expect(waitForBackendNotAcceptedWithMessage(
 					types.NamespacedName{Name: "backend-tls-too-many-ca-refs", Namespace: namespace},
 					"Too many: 2: must have at most 1 item",
 				)).To(Succeed())
@@ -298,7 +299,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			BeforeAll(func() { Expect(resourceManager.ApplyFromFiles(xbFiles, namespace)).To(Succeed()) })
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 			It("reports Accepted=False", func() {
-				Expect(waitForbackendNotAcceptedWithMessage(
+				Expect(waitForBackendNotAcceptedWithMessage(
 					types.NamespacedName{Name: "backend-tls-bad-ca-kind", Namespace: namespace},
 					`Unsupported value: "Deployment"`,
 				)).To(Succeed())
@@ -309,7 +310,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			BeforeAll(func() { Expect(resourceManager.ApplyFromFiles(xbFiles, namespace)).To(Succeed()) })
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 			It("reports Accepted=False", func() {
-				Expect(waitForbackendNotAcceptedWithMessage(
+				Expect(waitForBackendNotAcceptedWithMessage(
 					types.NamespacedName{Name: "backend-tls-bad-ca-group", Namespace: namespace},
 					`Unsupported value: "apps"`,
 				)).To(Succeed())
@@ -320,7 +321,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			BeforeAll(func() { Expect(resourceManager.ApplyFromFiles(xbFiles, namespace)).To(Succeed()) })
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 			It("reports Accepted=False", func() {
-				Expect(waitForbackendNotAcceptedWithMessage(
+				Expect(waitForBackendNotAcceptedWithMessage(
 					types.NamespacedName{Name: "backend-tls-bad-client-kind", Namespace: namespace},
 					`Unsupported value: "ConfigMap"`,
 				)).To(Succeed())
@@ -331,7 +332,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			BeforeAll(func() { Expect(resourceManager.ApplyFromFiles(xbFiles, namespace)).To(Succeed()) })
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 			It("reports Accepted=False about missing Secret", func() {
-				Expect(waitForbackendNotAcceptedWithMessage(
+				Expect(waitForBackendNotAcceptedWithMessage(
 					types.NamespacedName{Name: "backend-tls-missing-ca-secret", Namespace: namespace},
 					"does not exist",
 				)).To(Succeed())
@@ -342,7 +343,7 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 			BeforeAll(func() { Expect(resourceManager.ApplyFromFiles(xbFiles, namespace)).To(Succeed()) })
 			AfterAll(func() { Expect(resourceManager.DeleteFromFiles(xbFiles, namespace)).To(Succeed()) })
 			It("reports Accepted=False about missing Secret", func() {
-				Expect(waitForbackendNotAcceptedWithMessage(
+				Expect(waitForBackendNotAcceptedWithMessage(
 					types.NamespacedName{Name: "backend-tls-missing-client-secret", Namespace: namespace},
 					"does not exist",
 				)).To(Succeed())
@@ -351,17 +352,17 @@ var _ = Describe("Backend", Ordered, Label("functional", "backend"), func() {
 	})
 })
 
-// waitForbackendAccepted polls until the backend has at least one ancestor
+// waitForBackendAccepted polls until the backend has at least one ancestor
 // with Accepted=True. backend is read as unstructured because the apisx types
 // are not registered in the test suite's client scheme.
-func waitForbackendAccepted(nsName types.NamespacedName) error {
+func waitForBackendAccepted(nsName types.NamespacedName) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.GetStatusTimeout)
 	defer cancel()
 
 	GinkgoWriter.Printf("Waiting for backend %q to be Accepted\n", nsName)
 
 	return wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		condType, condStatus, _, _, err := getbackendFirstCondition(ctx, nsName)
+		condType, condStatus, _, _, err := getBackendFirstCondition(ctx, nsName)
 		if err != nil {
 			return false, nil //nolint:nilerr // retry on transient errors
 		}
@@ -373,16 +374,16 @@ func waitForbackendAccepted(nsName types.NamespacedName) error {
 	})
 }
 
-// waitForbackendNotAcceptedWithMessage polls until the backend has
+// waitForBackendNotAcceptedWithMessage polls until the backend has
 // Accepted=False/UnsupportedValue with a message containing messageSubstr.
-func waitForbackendNotAcceptedWithMessage(nsName types.NamespacedName, messageSubstr string) error {
+func waitForBackendNotAcceptedWithMessage(nsName types.NamespacedName, messageSubstr string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.GetStatusTimeout)
 	defer cancel()
 
 	GinkgoWriter.Printf("Waiting for backend %q not accepted with %q\n", nsName, messageSubstr)
 
 	return wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		condType, condStatus, _, message, err := getbackendFirstCondition(ctx, nsName)
+		condType, condStatus, _, message, err := getBackendFirstCondition(ctx, nsName)
 		if err != nil {
 			return false, nil //nolint:nilerr // retry
 		}
@@ -390,15 +391,16 @@ func waitForbackendNotAcceptedWithMessage(nsName types.NamespacedName, messageSu
 			return false, nil
 		}
 		if !strings.Contains(message, messageSubstr) {
-			return false, fmt.Errorf("message %q does not contain %q", message, messageSubstr)
+			GinkgoWriter.Printf("backend %q: message %q does not yet contain %q\n", nsName, message, messageSubstr)
+			return false, nil
 		}
 		return true, nil
 	})
 }
 
-// getbackendFirstCondition reads the backend via unstructured and returns
+// getBackendFirstCondition reads the backend via unstructured and returns
 // the first condition on the first ancestor in the status.
-func getbackendFirstCondition(
+func getBackendFirstCondition(
 	ctx context.Context,
 	nsName types.NamespacedName,
 ) (condType, condStatus, reason, message string, err error) {
