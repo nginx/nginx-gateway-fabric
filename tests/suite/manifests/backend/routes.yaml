@@ -1,0 +1,239 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-none
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-server-only-configmap
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-configmap
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-server-only-configmap
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-server-only-secret
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-secret
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-server-only-secret
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-server-only-system
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-system
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-server-only-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-mtls
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-mtls
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-mtls
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-mtls-system
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-mtls-system
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-mtls-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-too-many-ca-refs
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-too-many-ca-refs
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-too-many-ca-refs
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-bad-ca-kind
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-bad-ca-kind
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-bad-ca-kind
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-bad-ca-group
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-bad-ca-group
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-bad-ca-group
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-bad-client-kind
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-bad-client-kind
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-bad-client-kind
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-missing-ca-secret
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-missing-ca-secret
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-missing-ca-secret
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-missing-client-secret
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - "cafe.example.com"
+  rules:
+  - matches:
+    - path:
+        type: PathPrefix
+        value: /coffee-missing-client-secret
+    backendRefs:
+    - group: gateway.networking.x-k8s.io
+      kind: XBackend
+      name: backend-tls-missing-client-secret

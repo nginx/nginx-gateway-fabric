@@ -1,0 +1,20 @@
+apiVersion: gateway.networking.x-k8s.io/v1alpha1
+kind: XBackend
+metadata:
+  name: backend-tls-mtls-system
+spec:
+  type: EndpointSelector
+  port:
+    number: 8443
+  endpointSelector:
+    matchLabels:
+      app: secure-coffee
+  tls:
+    mode: ClientAndServer
+    validation:
+      hostname: mtls-app.backend.svc.cluster.local
+      wellKnownCACertificates: System
+    clientCertificateRef:
+      group: ""
+      kind: Secret
+      name: client-cert-secret

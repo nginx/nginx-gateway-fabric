@@ -28,6 +28,8 @@ const (
 type BackendRef struct {
 	// AppProtocol is the application protocol for this backend.
 	AppProtocol string
+	// BackendTLS holds the TLS configuration from the Backend resource's spec.tls field, if any.
+	BackendTLS *BackendTLSConfig
 	// BackendTLSPolicy is the BackendTLSPolicy of the Service which is referenced by the backendRef.
 	BackendTLSPolicy *BackendTLSPolicy
 	// InvalidForGateways is a map of Gateways for which this BackendRef is invalid, with the
@@ -168,7 +170,7 @@ func addBackendRefsToRules(
 		}
 
 		if len(backendRefs) > 1 {
-			if cond := validateBackendTLSPolicyMatchingAllBackends(backendRefs); cond != nil {
+			if cond := validateEffectiveTLSMatchingAllBackends(backendRefs); cond != nil {
 				route.Conditions = append(route.Conditions, *cond)
 				for i := range backendRefs {
 					backendRefs[i].Valid = false
@@ -375,6 +377,7 @@ func createBackendRefForBackend(
 
 	backendRef.PodSelector = refBackend.PodSelector
 	backendRef.BackendPort = int32(refBackend.Source.Spec.Port.Number)
+	backendRef.BackendTLS = refBackend.TLS
 	backendRef.Valid = true
 
 	if refBackend.Source.Spec.Protocol != nil {
@@ -614,51 +617,107 @@ func createBackendRef(
 	return backendRef, conds
 }
 
-// validateBackendTLSPolicyMatchingAllBackends validates that all backends in a rule reference the same
-// BackendTLSPolicy. We require that all backends in a group have the same backend TLS policy configuration.
-// The backend TLS policy configuration is considered matching if: 1. CACertRefs reference the same ConfigMap, or
-// 2. WellKnownCACerts are the same, and 3. Hostname is the same.
+// effectiveTLS is a canonical representation of a backend's TLS configuration,
+// regardless of whether it comes from a BackendTLSPolicy (for Services) or from
+// a Backend's spec.tls field (BackendTLSConfig).
+type effectiveTLS struct {
+	wellKnownCACerts *gatewayv1.WellKnownCACertificatesType
+	caCertNsName     types.NamespacedName
+	clientCertRef    types.NamespacedName
+	hostname         string
+	caCertRefs       []gatewayv1.LocalObjectReference
+	hasTLS           bool
+}
+
+// getEffectiveTLS extracts the effective TLS identity from a BackendRef.
+// A backend has TLS if it has either a BackendTLSPolicy or TLS settings from a Backend.
+func getEffectiveTLS(ref BackendRef) effectiveTLS {
+	if ref.BackendTLSPolicy != nil {
+		result := effectiveTLS{
+			hasTLS:     true,
+			hostname:   string(ref.BackendTLSPolicy.Source.Spec.Validation.Hostname),
+			caCertRefs: ref.BackendTLSPolicy.Source.Spec.Validation.CACertificateRefs,
+		}
+		if ref.BackendTLSPolicy.Source.Spec.Validation.WellKnownCACertificates != nil {
+			result.wellKnownCACerts = ref.BackendTLSPolicy.Source.Spec.Validation.WellKnownCACertificates
+		}
+		return result
+	}
+	if ref.BackendTLS != nil {
+		result := effectiveTLS{
+			hasTLS:        true,
+			hostname:      ref.BackendTLS.Hostname,
+			caCertNsName:  ref.BackendTLS.CaCertRef,
+			clientCertRef: ref.BackendTLS.ClientCertRef,
+		}
+		if ref.BackendTLS.WellKnownCACerts {
+			wk := gatewayv1.WellKnownCACertificatesType("System")
+			result.wellKnownCACerts = &wk
+		}
+		return result
+	}
+	return effectiveTLS{}
+}
+
+// effectiveTLSEqual returns true if two effectiveTLS values represent the same TLS configuration.
+func effectiveTLSEqual(a, b effectiveTLS) bool {
+	if a.hasTLS != b.hasTLS {
+		return false
+	}
+	if !a.hasTLS {
+		return true // both plaintext
+	}
+	if a.hostname != b.hostname {
+		return false
+	}
+	// Compare well-known CA certs
+	switch {
+	case a.wellKnownCACerts == nil && b.wellKnownCACerts == nil:
+		// both use explicit CA refs
+	case a.wellKnownCACerts != nil && b.wellKnownCACerts != nil:
+		if *a.wellKnownCACerts != *b.wellKnownCACerts {
+			return false
+		}
+	default:
+		return false // one uses well-known, the other doesn't
+	}
+	// Compare CA cert refs from BackentTLSPolicy
+	if !slices.Equal(a.caCertRefs, b.caCertRefs) {
+		return false
+	}
+	// Compare CA cert nsname from Backend TLS spec
+	if a.caCertNsName != b.caCertNsName {
+		return false
+	}
+	// Compare client cert refs from Backend TLS spec
+	if a.clientCertRef != b.clientCertRef {
+		return false
+	}
+	return true
+}
+
+// validateEffectiveTLSMatchingAllBackends validates that all backends in a rule have matching effective TLS config.
+// The effective TLS of a backend can come from either a BackendTLSPolicy or from the Backend resource's spec.tls field.
+// We require that all backends in a group have the same TLS configuration.
+// The configurations are considered matching if all of the following are equal:
+// Hostname, CACertificateRefs (or CACert reference), WellKnownCACerts, and
+// client certificate reference — or if none of the backends have TLS configured.
 // FIXME (ciarams87): This is a temporary solution until we can support multiple backend TLS policies per group.
 // https://github.com/nginx/nginx-gateway-fabric/issues/1546
-func validateBackendTLSPolicyMatchingAllBackends(backendRefs []BackendRef) *conditions.Condition {
-	var mismatch bool
-	var nilPolicySeen bool
-	var referencePolicy *BackendTLSPolicy
-
-	checkPoliciesNotEqual := func(p1, p2 *gatewayv1.BackendTLSPolicy) bool {
-		return !slices.Equal(p1.Spec.Validation.CACertificateRefs, p2.Spec.Validation.CACertificateRefs) ||
-			p1.Spec.Validation.WellKnownCACertificates != p2.Spec.Validation.WellKnownCACertificates ||
-			p1.Spec.Validation.Hostname != p2.Spec.Validation.Hostname
+func validateEffectiveTLSMatchingAllBackends(backendRefs []BackendRef) *conditions.Condition {
+	// A missmatch can't happen unleess there is
+	// at least 2 backends referenced
+	if len(backendRefs) < 2 {
+		return nil
 	}
 
-	for _, backendRef := range backendRefs {
-		if backendRef.BackendTLSPolicy == nil {
-			if referencePolicy != nil {
-				// There was a reference before, so they do not all match
-				mismatch = true
-				break
-			}
-			nilPolicySeen = true
-			continue
+	reference := getEffectiveTLS(backendRefs[0])
+	for _, ref := range backendRefs[1:] {
+		current := getEffectiveTLS(ref)
+		if !effectiveTLSEqual(reference, current) {
+			msg := "Backend TLS policies do not match for all backends"
+			return helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg))
 		}
-
-		if nilPolicySeen {
-			mismatch = true
-			break
-		}
-
-		if referencePolicy == nil {
-			// First reference, store the policy as reference
-			referencePolicy = backendRef.BackendTLSPolicy
-		} else if checkPoliciesNotEqual(backendRef.BackendTLSPolicy.Source, referencePolicy.Source) {
-			// Check if the policies match
-			mismatch = true
-			break
-		}
-	}
-	if mismatch {
-		msg := "Backend TLS policies do not match for all backends"
-		return helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg))
 	}
 	return nil
 }

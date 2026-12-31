@@ -774,9 +774,10 @@ type EndpointPickerConfig struct {
 
 // VerifyTLS holds the backend TLS verification configuration.
 type VerifyTLS struct {
-	CertBundleID CertBundleID
-	Hostname     string
-	RootCAPath   string
+	CertBundleID       CertBundleID
+	ClientSSLKeyPairID SSLKeyPairID
+	Hostname           string
+	RootCAPath         string
 }
 
 // Telemetry represents global Otel configuration for the dataplane.

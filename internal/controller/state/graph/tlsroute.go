@@ -112,7 +112,7 @@ func getBackendRefsTLSRoute(
 	}
 
 	if len(backendRefs) > 1 {
-		cond := validateBackendTLSPolicyMatchingAllBackends(backendRefs)
+		cond := validateEffectiveTLSMatchingAllBackends(backendRefs)
 		if cond != nil {
 			conds = append(conds, *cond)
 			// mark all backendRefs as invalid

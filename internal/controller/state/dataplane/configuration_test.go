@@ -4568,7 +4568,7 @@ func TestHostnameMoreSpecific(t *testing.T) {
 	}
 }
 
-func TestConvertBackendTLS(t *testing.T) {
+func TestConvertBackendTLSPolicyConfig(t *testing.T) {
 	t.Parallel()
 
 	testGateway := types.NamespacedName{Namespace: "test", Name: "gateway"}
@@ -4655,7 +4655,175 @@ func TestConvertBackendTLS(t *testing.T) {
 		t.Run(tc.msg, func(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
-			g.Expect(convertBackendTLS(tc.btp, tc.gwNsName)).To(Equal(tc.expected))
+			g.Expect(convertBackendTLSPolicyConfig(tc.btp, tc.gwNsName)).To(Equal(tc.expected))
+		})
+	}
+}
+
+func TestConvertBackendTLSConfig(t *testing.T) {
+	t.Parallel()
+
+	caCertRef := types.NamespacedName{Namespace: "test", Name: "ca-cert"}
+	clientCertRef := types.NamespacedName{Namespace: "test", Name: "client-cert"}
+
+	tests := []struct {
+		tlsCfg   *graph.BackendTLSConfig
+		expected *VerifyTLS
+		msg      string
+	}{
+		{
+			tlsCfg:   nil,
+			expected: nil,
+			msg:      "nil config",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:         "backend.example.com",
+				WellKnownCACerts: true,
+			},
+			expected: &VerifyTLS{
+				Hostname:   "backend.example.com",
+				RootCAPath: AlpineSSLRootCAPath,
+			},
+			msg: "well-known CA certs",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:  "backend.example.com",
+				CaCertRef: caCertRef,
+			},
+			expected: &VerifyTLS{
+				Hostname:     "backend.example.com",
+				CertBundleID: generateCertBundleID(caCertRef),
+			},
+			msg: "CA cert ref",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:      "backend.example.com",
+				CaCertRef:     caCertRef,
+				ClientCertRef: clientCertRef,
+			},
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				CertBundleID:       generateCertBundleID(caCertRef),
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+			msg: "CA cert ref with client cert (mTLS)",
+		},
+		{
+			tlsCfg: &graph.BackendTLSConfig{
+				Hostname:         "backend.example.com",
+				WellKnownCACerts: true,
+				ClientCertRef:    clientCertRef,
+			},
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				RootCAPath:         AlpineSSLRootCAPath,
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+			msg: "well-known CA certs with client cert (mTLS)",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.msg, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(convertBackendTLSConfig(tc.tlsCfg)).To(Equal(tc.expected))
+		})
+	}
+}
+
+func TestVerifyTLSForBackendRef(t *testing.T) {
+	t.Parallel()
+
+	testGateway := types.NamespacedName{Namespace: "test", Name: "gateway"}
+	otherGateway := types.NamespacedName{Namespace: "test", Name: "other-gateway"}
+	caCertRef := types.NamespacedName{Namespace: "test", Name: "ca-cert"}
+	clientCertRef := types.NamespacedName{Namespace: "test", Name: "client-cert"}
+
+	backendTLS := &graph.BackendTLSConfig{
+		Hostname:      "backend.example.com",
+		CaCertRef:     caCertRef,
+		ClientCertRef: clientCertRef,
+	}
+
+	btp := &graph.BackendTLSPolicy{
+		Source: &v1.BackendTLSPolicy{
+			Spec: v1.BackendTLSPolicySpec{
+				Validation: v1.BackendTLSPolicyValidation{
+					Hostname: "policy.example.com",
+				},
+			},
+		},
+		Valid:    true,
+		Gateways: []types.NamespacedName{testGateway},
+	}
+
+	tests := []struct {
+		expected *VerifyTLS
+		gwNsName types.NamespacedName
+		msg      string
+		ref      graph.BackendRef
+	}{
+		{
+			msg:      "both nil returns nil",
+			ref:      graph.BackendRef{},
+			gwNsName: testGateway,
+			expected: nil,
+		},
+		{
+			msg: "BackendTLS only",
+			ref: graph.BackendRef{
+				BackendTLS: backendTLS,
+			},
+			gwNsName: testGateway,
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				CertBundleID:       generateCertBundleID(caCertRef),
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+		},
+		{
+			msg: "BackendTLSPolicy only",
+			ref: graph.BackendRef{
+				BackendTLSPolicy: btp,
+			},
+			gwNsName: testGateway,
+			expected: &VerifyTLS{
+				Hostname:   "policy.example.com",
+				RootCAPath: AlpineSSLRootCAPath,
+			},
+		},
+		{
+			msg: "Both set - BackendTLS takes precedence",
+			ref: graph.BackendRef{
+				BackendTLS:       backendTLS,
+				BackendTLSPolicy: btp,
+			},
+			gwNsName: testGateway,
+			expected: &VerifyTLS{
+				Hostname:           "backend.example.com",
+				CertBundleID:       generateCertBundleID(caCertRef),
+				ClientSSLKeyPairID: generateSSLKeyPairID(clientCertRef),
+			},
+		},
+		{
+			msg: "BackendTLSPolicy valid but gateway does not match",
+			ref: graph.BackendRef{
+				BackendTLSPolicy: btp,
+			},
+			gwNsName: otherGateway,
+			expected: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.msg, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+			g.Expect(verifyTLSForBackendRef(tc.ref, tc.gwNsName)).To(Equal(tc.expected))
 		})
 	}
 }
@@ -10537,11 +10705,30 @@ func TestBuildSSLKeyPairs(t *testing.T) {
 		CertBundle: nil,
 	}
 
+	clientSecretNsName := types.NamespacedName{Namespace: "test", Name: "client-secret"}
+	clientSecret := &secrets.Secret{
+		Source: &apiv1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      clientSecretNsName.Name,
+				Namespace: clientSecretNsName.Namespace,
+			},
+		},
+		CertBundle: secrets.NewCertificateBundle(
+			clientSecretNsName,
+			"Secret",
+			&secrets.Certificate{
+				TLSCert:       []byte("client-cert-data"),
+				TLSPrivateKey: []byte("client-key-data"),
+			},
+		),
+	}
+
 	tests := []struct {
-		secrets  map[types.NamespacedName]*secrets.Secret
-		gateway  *graph.Gateway
-		expected map[SSLKeyPairID]SSLKeyPair
-		name     string
+		secrets       map[types.NamespacedName]*secrets.Secret
+		gateway       *graph.Gateway
+		expected      map[SSLKeyPairID]SSLKeyPair
+		name          string
+		backendGroups []BackendGroup
 	}{
 		{
 			name: "valid listener with valid TLS secret",
@@ -10619,6 +10806,51 @@ func TestBuildSSLKeyPairs(t *testing.T) {
 			},
 			expected: map[SSLKeyPairID]SSLKeyPair{},
 		},
+		{
+			name: "valid backend with client certificate",
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				clientSecretNsName: clientSecret,
+			},
+			gateway: &graph.Gateway{},
+			backendGroups: []BackendGroup{
+				{
+					Backends: []Backend{
+						{
+							Valid: true,
+							VerifyTLS: &VerifyTLS{
+								ClientSSLKeyPairID: generateSSLKeyPairID(clientSecretNsName),
+							},
+						},
+					},
+				},
+			},
+			expected: map[SSLKeyPairID]SSLKeyPair{
+				generateSSLKeyPairID(clientSecretNsName): {
+					Cert: []byte("client-cert-data"),
+					Key:  []byte("client-key-data"),
+				},
+			},
+		},
+		{
+			name: "invalid backend should not generate client key pair",
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				clientSecretNsName: clientSecret,
+			},
+			gateway: &graph.Gateway{},
+			backendGroups: []BackendGroup{
+				{
+					Backends: []Backend{
+						{
+							Valid: false,
+							VerifyTLS: &VerifyTLS{
+								ClientSSLKeyPairID: generateSSLKeyPairID(clientSecretNsName),
+							},
+						},
+					},
+				},
+			},
+			expected: map[SSLKeyPairID]SSLKeyPair{},
+		},
 	}
 
 	for _, test := range tests {
@@ -10626,7 +10858,7 @@ func TestBuildSSLKeyPairs(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			result := buildSSLKeyPairs(test.secrets, test.gateway)
+			result := buildSSLKeyPairs(test.secrets, test.gateway, test.backendGroups)
 
 			g.Expect(result).To(Equal(test.expected))
 		})

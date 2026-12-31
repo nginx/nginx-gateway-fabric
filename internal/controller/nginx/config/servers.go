@@ -1955,10 +1955,18 @@ func createProxySSLVerify(v *dataplane.VerifyTLS) *http.ProxySSLVerify {
 	} else {
 		trustedCert = v.RootCAPath
 	}
-	return &http.ProxySSLVerify{
+	verify := &http.ProxySSLVerify{
 		TrustedCertificate: trustedCert,
 		Name:               v.Hostname,
 	}
+
+	if v.ClientSSLKeyPairID != "" {
+		pemPath := generatePEMFileName(v.ClientSSLKeyPairID)
+		verify.ClientCertificate = pemPath
+		verify.ClientCertificateKey = pemPath
+	}
+
+	return verify
 }
 
 func createReturnAndRewriteConfigForRedirectFilter(

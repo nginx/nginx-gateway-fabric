@@ -1,0 +1,16 @@
+apiVersion: gateway.networking.x-k8s.io/v1alpha1
+kind: XBackend
+metadata:
+  name: backend-tls-server-only-system
+spec:
+  type: EndpointSelector
+  port:
+    number: 8443
+  endpointSelector:
+    matchLabels:
+      app: secure-coffee
+  tls:
+    mode: ServerOnly
+    validation:
+      hostname: api.example.com
+      wellKnownCACertificates: System

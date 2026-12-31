@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	apisx "sigs.k8s.io/gateway-api/apisx/v1alpha1"
 
@@ -152,9 +153,24 @@ func TestBuildReferencedBackends(t *testing.T) {
 		return map[types.NamespacedName]*apisx.XBackend{backendNsName: backend}
 	}
 
+	caConfigMap := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "ca-configmap"},
+		Data: map[string]string{
+			"ca.crt": caBlock,
+		},
+	}
+	caConfigMapResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+			ResourceType:   resolver.ResourceTypeConfigMap,
+		}: caConfigMap,
+	}
+
 	tests := []struct {
 		backends       map[types.NamespacedName]*apisx.XBackend
+		resources      map[resolver.ResourceKey]client.Object
 		expectSelector map[string]string
+		expectTLS      *BackendTLSConfig
 		name           string
 		expectMessage  string
 		routeRefs      []RouteBackendRef
@@ -239,14 +255,14 @@ func TestBuildReferencedBackends(t *testing.T) {
 			expectSelector: map[string]string{"app": "app1"},
 		},
 		{
-			name:      "XBackend with TLS is not accepted",
+			name:      "XBackend with TLS ServerOnly without validation is not accepted",
 			routeRefs: []RouteBackendRef{backendRef},
 			backends: backendWith(func(b *apisx.XBackend) {
 				b.Spec.TLS = &apisx.BackendTLS{Mode: apisx.BackendTLSModeServerOnly}
 			}),
 			expectSource:   true,
 			expectSelector: map[string]string{"app": "app1"},
-			expectMessage:  "The Backend sets fields that are not supported: spec.tls",
+			expectMessage:  "spec.tls.validation must be set when TLS mode is ServerOnly or ClientAndServer",
 		},
 		{
 			name:      "XBackend with unsupported protocol is not accepted",
@@ -289,6 +305,29 @@ func TestBuildReferencedBackends(t *testing.T) {
 			expectValid:    true,
 			expectSelector: map[string]string{"app": "app1"},
 		},
+		{
+			name:      "XBackend with valid ServerOnly TLS populates TLS config",
+			routeRefs: []RouteBackendRef{backendRef},
+			backends: backendWith(func(b *apisx.XBackend) {
+				b.Spec.TLS = &apisx.BackendTLS{
+					Mode: apisx.BackendTLSModeServerOnly,
+					Validation: &gatewayv1.BackendTLSPolicyValidation{
+						Hostname: "backend.example.com",
+						CACertificateRefs: []gatewayv1.LocalObjectReference{
+							{Kind: "ConfigMap", Name: "ca-configmap"},
+						},
+					},
+				}
+			}),
+			resources:      caConfigMapResources,
+			expectSource:   true,
+			expectValid:    true,
+			expectSelector: map[string]string{"app": "app1"},
+			expectTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+				Hostname:  "backend.example.com",
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -299,7 +338,9 @@ func TestBuildReferencedBackends(t *testing.T) {
 			routes := createBackendHTTPRoute(routeNsName, gwNsName, test.routeRefs...)
 			gws := createBackendTestGateway(gwNsName)
 
-			referenced := buildReferencedBackends(routes, gws, test.backends, nil, emptyMockValidator, logr.Discard())
+			referenced := buildReferencedBackends(
+				routes, gws, test.backends, nil, resolver.NewResourceResolver(test.resources), emptyMockValidator, logr.Discard(),
+			)
 
 			if test.expectNilMap {
 				g.Expect(referenced).To(BeNil())
@@ -328,6 +369,7 @@ func TestBuildReferencedBackends(t *testing.T) {
 
 			g.Expect(refBackend.Valid).To(Equal(test.expectValid))
 			g.Expect(refBackend.PodSelector).To(Equal(test.expectSelector))
+			g.Expect(refBackend.TLS).To(Equal(test.expectTLS))
 
 			if !test.expectSource {
 				g.Expect(refBackend.Conditions).To(BeEmpty())
@@ -542,6 +584,7 @@ func TestBuildReferencedBackendsSessionPersistence(t *testing.T) {
 				gws,
 				backendWith(test.sp),
 				nil,
+				resolver.NewResourceResolver(nil),
 				test.validator,
 				logr.Discard(),
 			)
@@ -581,9 +624,14 @@ func TestBuildReferencedBackendsWithoutGatewaysAndRoutes(t *testing.T) {
 		createBackendResourceRef(nil, helpers.GetPointer(apisx.GroupName), helpers.GetPointer(kinds.Backend)),
 	)
 
-	g.Expect(buildReferencedBackends(routes, nil, nil, nil, emptyMockValidator, logr.Discard())).To(BeNil())
 	g.Expect(
-		buildReferencedBackends(nil, createBackendTestGateway(gwNsName), nil, nil, emptyMockValidator, logr.Discard()),
+		buildReferencedBackends(routes, nil, nil, nil, resolver.NewResourceResolver(nil), emptyMockValidator, logr.Discard()),
+	).To(BeNil())
+	g.Expect(
+		buildReferencedBackends(
+			nil, createBackendTestGateway(gwNsName), nil, nil,
+			resolver.NewResourceResolver(nil), emptyMockValidator, logr.Discard(),
+		),
 	).To(BeNil())
 }
 
@@ -610,6 +658,7 @@ func TestBuildReferencedBackendsRouteNotBelongingToGateway(t *testing.T) {
 			),
 		},
 		nil,
+		resolver.NewResourceResolver(nil),
 		emptyMockValidator,
 		logr.Discard(),
 	)
@@ -664,6 +713,7 @@ func TestBuildReferencedBackendsRouteWithoutUpstreams(t *testing.T) {
 					),
 				},
 				nil,
+				resolver.NewResourceResolver(nil),
 				emptyMockValidator,
 				logr.Discard(),
 			)
@@ -1371,4 +1421,295 @@ func TestBuildL4RoutesRejectBackendRefs(t *testing.T) {
 
 		assertRejected(g, buildUDPRoute(ur, gws, services, refGrantResolver, nil))
 	})
+}
+
+func TestValidateBackendTLS(t *testing.T) {
+	t.Parallel()
+
+	caConfigMap := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "ca-configmap"},
+		Data:       map[string]string{"ca.crt": caBlock},
+	}
+
+	clientSecret := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "client-secret"},
+		Type:       v1.SecretTypeTLS,
+		Data: map[string][]byte{
+			v1.TLSCertKey:       cert,
+			v1.TLSPrivateKeyKey: key,
+		},
+	}
+
+	caSecret := &v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "ca-secret"},
+		Type:       v1.SecretTypeOpaque,
+		Data:       map[string][]byte{"ca.crt": []byte(caBlock)},
+	}
+
+	caResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+			ResourceType:   resolver.ResourceTypeConfigMap,
+		}: caConfigMap,
+	}
+	caSecretResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-secret"},
+			ResourceType:   resolver.ResourceTypeSecret,
+		}: caSecret,
+	}
+	caAndClientResources := map[resolver.ResourceKey]client.Object{
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+			ResourceType:   resolver.ResourceTypeConfigMap,
+		}: caConfigMap,
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "client-secret"},
+			ResourceType:   resolver.ResourceTypeSecret,
+		}: clientSecret,
+	}
+
+	sys := gatewayv1.WellKnownCACertificatesSystem
+
+	tests := []struct {
+		name      string
+		tls       *apisx.BackendTLS
+		res       resolver.Resolver
+		expectTLS *BackendTLSConfig
+		expectErr string
+	}{
+		{
+			name: "nil TLS returns no config",
+			res:  resolver.NewResourceResolver(nil),
+		},
+		{
+			name: "mode None returns no config",
+			tls:  &apisx.BackendTLS{Mode: apisx.BackendTLSModeNone},
+			res:  resolver.NewResourceResolver(nil),
+		},
+		{
+			name:      "ServerOnly without Validation",
+			tls:       &apisx.BackendTLS{Mode: apisx.BackendTLSModeServerOnly},
+			res:       resolver.NewResourceResolver(nil),
+			expectErr: "spec.tls.validation must be set when TLS mode is ServerOnly or ClientAndServer",
+		},
+		{
+			name: "ServerOnly with empty hostname",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+				},
+			},
+			res:       resolver.NewResourceResolver(caResources),
+			expectErr: "Invalid Backend TLS config",
+		},
+		{
+			name: "ServerOnly with valid CA ConfigMap ref",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+				},
+			},
+			res: resolver.NewResourceResolver(caResources),
+			expectTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+				Hostname:  "backend.example.com",
+			},
+		},
+		{
+			name: "ServerOnly with valid CA Secret ref",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "Secret", Name: "ca-secret"}},
+				},
+			},
+			res: resolver.NewResourceResolver(caSecretResources),
+			expectTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-secret"},
+				Hostname:  "backend.example.com",
+			},
+		},
+		{
+			name: "ServerOnly with missing CA Secret",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "Secret", Name: "missing"}},
+				},
+			},
+			res:       resolver.NewResourceResolver(nil),
+			expectErr: "Invalid Backend TLS config",
+		},
+		{
+			name: "ServerOnly with wellKnownCACertificates System",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:                "backend.example.com",
+					WellKnownCACertificates: &sys,
+				},
+			},
+			res: resolver.NewResourceResolver(nil),
+			expectTLS: &BackendTLSConfig{
+				Hostname:         "backend.example.com",
+				WellKnownCACerts: true,
+			},
+		},
+		{
+			name: "ServerOnly without CA refs or wellKnown",
+			tls: &apisx.BackendTLS{
+				Mode:       apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{Hostname: "backend.example.com"},
+			},
+			res:       resolver.NewResourceResolver(nil),
+			expectErr: "Either CACertificateRefs or WellKnownCACertificates must be specified",
+		},
+		{
+			name: "ServerOnly with missing CA ConfigMap",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "missing"}},
+				},
+			},
+			res:       resolver.NewResourceResolver(nil),
+			expectErr: "Invalid Backend TLS config",
+		},
+		{
+			name: "ClientAndServer with valid config",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeClientAndServer,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+				},
+				ClientCertificateRef: &gatewayv1.SecretObjectReference{Name: "client-secret"},
+			},
+			res: resolver.NewResourceResolver(caAndClientResources),
+			expectTLS: &BackendTLSConfig{
+				CaCertRef:     types.NamespacedName{Namespace: "test", Name: "ca-configmap"},
+				ClientCertRef: types.NamespacedName{Namespace: "test", Name: "client-secret"},
+				Hostname:      "backend.example.com",
+			},
+		},
+		{
+			name: "caCertificateRefs with unsupported kind",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "Deployment", Name: "ca-configmap"}},
+				},
+			},
+			res:       resolver.NewResourceResolver(nil),
+			expectErr: "Invalid Backend TLS config",
+		},
+		{
+			name: "caCertificateRefs with unsupported group",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeServerOnly,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Group: "apps", Name: "ca-configmap"}},
+				},
+			},
+			res:       resolver.NewResourceResolver(nil),
+			expectErr: "Invalid Backend TLS config",
+		},
+		{
+			name: "clientCertificateRef with unsupported kind",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeClientAndServer,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+				},
+				ClientCertificateRef: &gatewayv1.SecretObjectReference{
+					Kind: helpers.GetPointer[gatewayv1.Kind]("Deployment"),
+					Name: "client-secret",
+				},
+			},
+			res:       resolver.NewResourceResolver(caResources),
+			expectErr: "Invalid Backend TLS client certificate",
+		},
+		{
+			name: "clientCertificateRef with unsupported group",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeClientAndServer,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+				},
+				ClientCertificateRef: &gatewayv1.SecretObjectReference{
+					Group: helpers.GetPointer[gatewayv1.Group]("apps"),
+					Name:  "client-secret",
+				},
+			},
+			res:       resolver.NewResourceResolver(caResources),
+			expectErr: "Invalid Backend TLS client certificate",
+		},
+		{
+			name: "ClientAndServer with cross-namespace clientCertificateRef",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeClientAndServer,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+				},
+				ClientCertificateRef: &gatewayv1.SecretObjectReference{
+					Namespace: helpers.GetPointer[gatewayv1.Namespace]("other-namespace"),
+					Name:      "client-secret",
+				},
+			},
+			res:       resolver.NewResourceResolver(caResources),
+			expectErr: "cross-namespace secret references are not supported",
+		},
+		{
+			// Also rejected by CRD CEL validation; tested here as a defensive guard
+			// (CRD validation can be bypassed — see design/resource-validation.md).
+			name: "ClientAndServer without clientCertificateRef",
+			tls: &apisx.BackendTLS{
+				Mode: apisx.BackendTLSModeClientAndServer,
+				Validation: &gatewayv1.BackendTLSPolicyValidation{
+					Hostname:          "backend.example.com",
+					CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca-configmap"}},
+				},
+			},
+			res:       resolver.NewResourceResolver(caResources),
+			expectErr: "spec.tls.clientCertificateRef must be set when TLS mode is ClientAndServer",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			backend := createBackend(backendNsName, apisx.BackendTypeEndpointSelector, nil)
+			backend.Spec.TLS = test.tls
+
+			tlsCfg, errMsg := validateBackendTLS(backend, test.res)
+
+			if test.expectErr != "" {
+				g.Expect(errMsg).To(ContainSubstring(test.expectErr))
+				g.Expect(tlsCfg).To(BeNil())
+				return
+			}
+
+			g.Expect(errMsg).To(BeEmpty())
+			if test.expectTLS == nil {
+				g.Expect(tlsCfg).To(BeNil())
+			} else {
+				g.Expect(tlsCfg).To(Equal(test.expectTLS))
+			}
+		})
+	}
 }

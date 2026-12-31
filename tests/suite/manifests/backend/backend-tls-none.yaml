@@ -1,0 +1,13 @@
+apiVersion: gateway.networking.x-k8s.io/v1alpha1
+kind: XBackend
+metadata:
+  name: backend-tls-none
+spec:
+  type: EndpointSelector
+  port:
+    number: 8080
+  endpointSelector:
+    matchLabels:
+      app: coffee
+  tls:
+    mode: None

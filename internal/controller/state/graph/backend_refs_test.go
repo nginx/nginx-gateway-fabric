@@ -305,7 +305,7 @@ func TestValidateBackendRef(t *testing.T) {
 			),
 		},
 		{
-			name: "XBackend group is rejected",
+			name: "Backend group is rejected",
 			ref: getModifiedRef(func(backend gatewayv1.BackendRef) gatewayv1.BackendRef {
 				backend.Group = helpers.GetPointer[gatewayv1.Group](apisx.GroupName)
 				backend.Kind = helpers.GetPointer[gatewayv1.Kind](kinds.Backend)
@@ -319,7 +319,7 @@ func TestValidateBackendRef(t *testing.T) {
 			),
 		},
 		{
-			name: "XBackend kind without its group is rejected",
+			name: "Backend kind without its group is rejected",
 			ref: getModifiedRef(func(backend gatewayv1.BackendRef) gatewayv1.BackendRef {
 				backend.Kind = helpers.GetPointer[gatewayv1.Kind](kinds.Backend)
 				backend.Port = nil
@@ -2608,6 +2608,121 @@ func TestValidateBackendTLSPolicyMatchingAllBackends(t *testing.T) {
 			BackendTLSPolicy: getBtp("btp1", "ca1"),
 		},
 	}
+	backendRefsBackendWithTLSAndPlaintextService := []BackendRef{
+		{
+			BackendNsName: types.NamespacedName{Namespace: "test", Name: "backend1"},
+			IsBackend:     true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-cert"},
+				Hostname:  "foo.example.com",
+			},
+		},
+		{SvcNsName: types.NamespacedName{Namespace: "test", Name: "svc1"}},
+	}
+
+	backendRefsPlaintextServiceAndBackendWithTLS := []BackendRef{
+		{SvcNsName: types.NamespacedName{Namespace: "test", Name: "svc1"}},
+		{
+			BackendNsName: types.NamespacedName{Namespace: "test", Name: "backend1"},
+			IsBackend:     true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-cert"},
+				Hostname:  "foo.example.com",
+			},
+		},
+	}
+
+	backendRefsTwoBackendsDifferentCA := []BackendRef{
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-1"},
+				Hostname:  "foo.example.com",
+			},
+		},
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca-2"},
+				Hostname:  "foo.example.com",
+			},
+		},
+	}
+
+	backendRefsTwoBackendsDifferentClientCert := []BackendRef{
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef:     types.NamespacedName{Namespace: "test", Name: "ca"},
+				ClientCertRef: types.NamespacedName{Namespace: "test", Name: "client-1"},
+				Hostname:      "foo.example.com",
+			},
+		},
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef:     types.NamespacedName{Namespace: "test", Name: "ca"},
+				ClientCertRef: types.NamespacedName{Namespace: "test", Name: "client-2"},
+				Hostname:      "foo.example.com",
+			},
+		},
+	}
+
+	backendRefsTwoBackendsMatchingTLS := []BackendRef{
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef:     types.NamespacedName{Namespace: "test", Name: "ca"},
+				ClientCertRef: types.NamespacedName{Namespace: "test", Name: "client"},
+				Hostname:      "foo.example.com",
+			},
+		},
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef:     types.NamespacedName{Namespace: "test", Name: "ca"},
+				ClientCertRef: types.NamespacedName{Namespace: "test", Name: "client"},
+				Hostname:      "foo.example.com",
+			},
+		},
+	}
+
+	backendRefsBothPlaintext := []BackendRef{
+		{SvcNsName: types.NamespacedName{Namespace: "test", Name: "svc1"}},
+		{BackendNsName: types.NamespacedName{Namespace: "test", Name: "backend1"}, IsBackend: true},
+	}
+
+	backendRefsBackendTLSAndServiceBTP := []BackendRef{
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca"},
+				Hostname:  "foo.example.com",
+			},
+		},
+		{
+			SvcNsName:        types.NamespacedName{Namespace: "test", Name: "svc1"},
+			BackendTLSPolicy: getBtp("btp1", "ca1"),
+		},
+	}
+
+	backendRefsTwoBackendsDifferentHostname := []BackendRef{
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca"},
+				Hostname:  "foo.example.com",
+			},
+		},
+		{
+			IsBackend: true,
+			BackendTLS: &BackendTLSConfig{
+				CaCertRef: types.NamespacedName{Namespace: "test", Name: "ca"},
+				Hostname:  "bar.example.com",
+			},
+		},
+	}
+
 	msg := "Backend TLS policies do not match for all backends"
 	tests := []struct {
 		expectedCondition *conditions.Condition
@@ -2639,6 +2754,46 @@ func TestValidateBackendTLSPolicyMatchingAllBackends(t *testing.T) {
 			backendRefs:       backendRefsPolicyAfterNoPolicy,
 			expectedCondition: helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg)),
 		},
+		{
+			name:              "Backend with TLS and plaintext Service",
+			backendRefs:       backendRefsBackendWithTLSAndPlaintextService,
+			expectedCondition: helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg)),
+		},
+		{
+			name:              "Plaintext Service then Backend with TLS",
+			backendRefs:       backendRefsPlaintextServiceAndBackendWithTLS,
+			expectedCondition: helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg)),
+		},
+		{
+			name:              "two Backends with different CA certs",
+			backendRefs:       backendRefsTwoBackendsDifferentCA,
+			expectedCondition: helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg)),
+		},
+		{
+			name:              "two Backends with different client certs",
+			backendRefs:       backendRefsTwoBackendsDifferentClientCert,
+			expectedCondition: helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg)),
+		},
+		{
+			name:              "two Backends with different hostnames",
+			backendRefs:       backendRefsTwoBackendsDifferentHostname,
+			expectedCondition: helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg)),
+		},
+		{
+			name:              "Backend with BackendTLS and Service with BackendTLSPoliy",
+			backendRefs:       backendRefsBackendTLSAndServiceBTP,
+			expectedCondition: helpers.GetPointer(conditions.NewRouteBackendRefUnsupportedValue(msg)),
+		},
+		{
+			name:              "two Backends with matching TLS config",
+			backendRefs:       backendRefsTwoBackendsMatchingTLS,
+			expectedCondition: nil,
+		},
+		{
+			name:              "Service and Backend both plaintext",
+			backendRefs:       backendRefsBothPlaintext,
+			expectedCondition: nil,
+		},
 	}
 
 	for _, test := range tests {
@@ -2646,7 +2801,7 @@ func TestValidateBackendTLSPolicyMatchingAllBackends(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			cond := validateBackendTLSPolicyMatchingAllBackends(test.backendRefs)
+			cond := validateEffectiveTLSMatchingAllBackends(test.backendRefs)
 
 			g.Expect(cond).To(Equal(test.expectedCondition))
 		})

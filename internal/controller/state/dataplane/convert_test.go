@@ -2150,6 +2150,35 @@ func TestConvertHTTPExternalAuthFilter(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "HTTP external auth filter with BackendTLS populates VerifyTLS",
+			filter: &v1.HTTPExternalAuthFilter{
+				ExternalAuthProtocol: v1.HTTPRouteExternalAuthHTTPProtocol,
+				BackendRef: v1.BackendObjectReference{
+					Name: "ext-auth-server",
+					Port: &port,
+				},
+			},
+			backendRef: graph.BackendRef{
+				SvcNsName:   types.NamespacedName{Namespace: "default", Name: "ext-auth-server"},
+				ServicePort: apiv1.ServicePort{Port: 80},
+				Valid:       true,
+				BackendTLS: &graph.BackendTLSConfig{
+					Hostname:         "ext-auth-server.default.svc.cluster.local",
+					WellKnownCACerts: true,
+					ClientCertRef:    types.NamespacedName{Namespace: "default", Name: "client-cert"},
+				},
+			},
+			expected: &HTTPExternalAuthFilter{
+				UpstreamName: "default_ext-auth-server_80",
+				InternalPath: "/_ngf-internal-ext-auth-default_coffee-route_rule0",
+				VerifyTLS: &VerifyTLS{
+					Hostname:           "ext-auth-server.default.svc.cluster.local",
+					RootCAPath:         AlpineSSLRootCAPath,
+					ClientSSLKeyPairID: generateSSLKeyPairID(types.NamespacedName{Namespace: "default", Name: "client-cert"}),
+				},
+			},
+		},
 	}
 
 	for _, test := range tests {

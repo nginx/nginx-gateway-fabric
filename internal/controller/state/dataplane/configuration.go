@@ -196,7 +196,7 @@ func BuildConfiguration(
 			g.ReferencedServices,
 		),
 		BackendGroups:        backendGroups,
-		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway),
+		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway, backendGroups),
 		AuthSecrets:          buildAuthSecrets(g.AuthenticationFilters, g.ReferencedSecrets),
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
@@ -343,10 +343,11 @@ func buildTLSServersForListener(
 				Weight: br.Weight,
 			})
 
-			// Currently all backends must use the same TLSPolicy
-			tlsPolicy := convertBackendTLS(br.BackendTLSPolicy, gatewayNsName)
+			// Currently all backends must use the same TLSPolicy.
+			// L4 routes only support BackendTLSPolicy (not Backend spec.tls), because Backend refs
+			// are rejected for L4 routes and the stream ProxySSLVerify struct lacks client cert fields.
 			if verifyTLS == nil {
-				verifyTLS = tlsPolicy
+				verifyTLS = convertBackendTLSPolicyConfig(br.BackendTLSPolicy, gatewayNsName)
 			}
 		}
 
@@ -589,11 +590,23 @@ func buildStreamUpstreams(
 	return upstreams
 }
 
-// buildSSLKeyPairs builds the SSLKeyPairs from the Secrets. It will only include Secrets that are referenced by
-// valid gateway and its listeners, so that we don't include unused Secrets in the configuration of the data plane.
+// newSSLKeyPair creates an SSLKeyPair from a Secret's certificate bundle.
+func newSSLKeyPair(secret *secrets.Secret) (SSLKeyPair, bool) {
+	if secret == nil || secret.CertBundle == nil {
+		return SSLKeyPair{}, false
+	}
+	return SSLKeyPair{
+		Cert: secret.CertBundle.Cert.TLSCert,
+		Key:  secret.CertBundle.Cert.TLSPrivateKey,
+	}, true
+}
+
+// buildSSLKeyPairs builds the SSLKeyPairs from the Secrets. It includes Secrets referenced by valid gateway listeners,
+// the gateway's own SecretRef, and client certificates referenced by valid backends in the backend groups.
 func buildSSLKeyPairs(
 	secretsMap map[types.NamespacedName]*secrets.Secret,
 	gateway *graph.Gateway,
+	backendGroups []BackendGroup,
 ) map[SSLKeyPairID]SSLKeyPair {
 	keyPairs := make(map[SSLKeyPairID]SSLKeyPair)
 
@@ -601,12 +614,8 @@ func buildSSLKeyPairs(
 		if l.Valid && len(l.ResolvedSecrets) > 0 {
 			for _, secretNsName := range l.ResolvedSecrets {
 				id := generateSSLKeyPairID(secretNsName)
-				secret := secretsMap[secretNsName]
-				if secret != nil && secret.CertBundle != nil {
-					keyPairs[id] = SSLKeyPair{
-						Cert: secret.CertBundle.Cert.TLSCert,
-						Key:  secret.CertBundle.Cert.TLSPrivateKey,
-					}
+				if keyPair, ok := newSSLKeyPair(secretsMap[secretNsName]); ok {
+					keyPairs[id] = keyPair
 				}
 			}
 		}
@@ -614,16 +623,46 @@ func buildSSLKeyPairs(
 
 	if gateway.Valid && gateway.SecretRef != nil {
 		id := generateSSLKeyPairID(*gateway.SecretRef)
-		secret := secretsMap[*gateway.SecretRef]
-		if secret != nil && secret.CertBundle != nil {
-			keyPairs[id] = SSLKeyPair{
-				Cert: secret.CertBundle.Cert.TLSCert,
-				Key:  secret.CertBundle.Cert.TLSPrivateKey,
+		if keyPair, ok := newSSLKeyPair(secretsMap[*gateway.SecretRef]); ok {
+			keyPairs[id] = keyPair
+		}
+	}
+
+	addClientCertKeyPairs(keyPairs, secretsMap, backendGroups)
+
+	return keyPairs
+}
+
+// addClientCertKeyPairs adds SSL key pairs for client certificates referenced by valid backends.
+func addClientCertKeyPairs(
+	keyPairs map[SSLKeyPairID]SSLKeyPair,
+	secretsMap map[types.NamespacedName]*secrets.Secret,
+	backendGroups []BackendGroup,
+) {
+	needed := make(map[SSLKeyPairID]struct{})
+	for _, bg := range backendGroups {
+		for _, b := range bg.Backends {
+			if !b.Valid {
+				continue
+			}
+			if b.VerifyTLS != nil && b.VerifyTLS.ClientSSLKeyPairID != "" {
+				needed[b.VerifyTLS.ClientSSLKeyPairID] = struct{}{}
 			}
 		}
 	}
 
-	return keyPairs
+	for nsName, secret := range secretsMap {
+		id := generateSSLKeyPairID(nsName)
+		if _, ok := needed[id]; !ok {
+			continue
+		}
+		if _, exists := keyPairs[id]; exists {
+			continue
+		}
+		if keyPair, ok := newSSLKeyPair(secret); ok {
+			keyPairs[id] = keyPair
+		}
+	}
 }
 
 func buildJWTRemoteTLSCABundles(
@@ -1444,19 +1483,24 @@ func newBackendGroup(
 			eppRef = &EndpointPickerConfig{
 				EndpointPickerRef: ref.EndpointPickerConfig.EndpointPickerRef,
 				NsName:            ref.EndpointPickerConfig.NsName,
-				VerifyTLS:         convertBackendTLS(ref.EndpointPickerConfig.BackendTLSPolicy, gatewayName),
-				ClusterIP:         clusterIP,
+				VerifyTLS: convertBackendTLSPolicyConfig(
+					ref.EndpointPickerConfig.BackendTLSPolicy,
+					gatewayName,
+				),
+				ClusterIP: clusterIP,
 			}
 		}
 
 		// Check if this backend is an ExternalName service
 		externalHostname := getExternalHostname(ref.SvcNsName, referencedServices)
 
+		verifyTLS := verifyTLSForBackendRef(ref, gatewayName)
+
 		backends = append(backends, Backend{
 			UpstreamName:         ref.ServicePortReference(),
 			Weight:               ref.Weight,
 			Valid:                valid,
-			VerifyTLS:            convertBackendTLS(ref.BackendTLSPolicy, gatewayName),
+			VerifyTLS:            verifyTLS,
 			EndpointPickerConfig: eppRef,
 			ExternalHostname:     externalHostname,
 			AppProtocol:          ref.AppProtocol,
@@ -1470,9 +1514,18 @@ func newBackendGroup(
 	}, inferencePoolBackendExists
 }
 
-// convertBackendTLS returns the per-Gateway TLS verification settings for a backend targeted by a
+// verifyTLSForBackendRef returns the TLS verification settings for a backend ref.
+// It prefers the Backend spec.tls when present, falling back to BackendTLSPolicy.
+func verifyTLSForBackendRef(ref graph.BackendRef, gwNsName types.NamespacedName) *VerifyTLS {
+	if ref.BackendTLS != nil {
+		return convertBackendTLSConfig(ref.BackendTLS)
+	}
+	return convertBackendTLSPolicyConfig(ref.BackendTLSPolicy, gwNsName)
+}
+
+// convertBackendTLSPolicyConfig returns the per-Gateway TLS verification settings for a backend targeted by a
 // BackendTLSPolicy.
-func convertBackendTLS(btp *graph.BackendTLSPolicy, gwNsName types.NamespacedName) *VerifyTLS {
+func convertBackendTLSPolicyConfig(btp *graph.BackendTLSPolicy, gwNsName types.NamespacedName) *VerifyTLS {
 	if btp == nil || !btp.Valid {
 		return nil
 	}
@@ -1488,6 +1541,30 @@ func convertBackendTLS(btp *graph.BackendTLSPolicy, gwNsName types.NamespacedNam
 		verify.RootCAPath = AlpineSSLRootCAPath
 	}
 	verify.Hostname = string(btp.Source.Spec.Validation.Hostname)
+	return verify
+}
+
+// convertBackendTLSConfig converts the graph's BackendTLSConfig from a Backend's spec.tls into
+// the dataplane VerifyTLS structure.
+func convertBackendTLSConfig(tlsCfg *graph.BackendTLSConfig) *VerifyTLS {
+	if tlsCfg == nil {
+		return nil
+	}
+
+	verify := &VerifyTLS{
+		Hostname: tlsCfg.Hostname,
+	}
+
+	if tlsCfg.WellKnownCACerts {
+		verify.RootCAPath = AlpineSSLRootCAPath
+	} else if tlsCfg.CaCertRef.Name != "" {
+		verify.CertBundleID = generateCertBundleID(tlsCfg.CaCertRef)
+	}
+
+	if tlsCfg.ClientCertRef.Name != "" {
+		verify.ClientSSLKeyPairID = generateSSLKeyPairID(tlsCfg.ClientCertRef)
+	}
+
 	return verify
 }
 
@@ -2096,9 +2173,16 @@ func buildUpstream(
 		}
 	}
 
+	var upstreamVerifyTLS *VerifyTLS
+	if br.BackendTLS != nil {
+		upstreamVerifyTLS = convertBackendTLSConfig(br.BackendTLS)
+	} else {
+		upstreamVerifyTLS = convertBackendTLSPolicyConfig(br.BackendTLSPolicy, gatewayNSName)
+	}
+
 	return &Upstream{
 		Name:               upstreamName,
-		VerifyTLS:          convertBackendTLS(br.BackendTLSPolicy, gatewayNSName),
+		VerifyTLS:          upstreamVerifyTLS,
 		Endpoints:          eps,
 		ErrorMsg:           errMsg,
 		Policies:           upstreamPolicies,
