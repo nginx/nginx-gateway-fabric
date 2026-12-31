@@ -108,11 +108,13 @@ func finalizeReferencedBackends(
 		refBackend.Gateways = uniqueGatewayAncestors(refBackend.Gateways, gws, nsname, logger)
 
 		valid := refBackend.PodSelector != nil && len(unsupportedBackendFields(refBackend.Source)) == 0
+
+		var tlsErrMsg string
 		if valid {
 			tlsCfg, errMsg := validateBackendTLS(refBackend.Source, resourceResolver)
 			if errMsg != "" {
 				valid = false
-				refBackend.Conditions = []conditions.Condition{conditions.NewBackendNotAccepted(errMsg)}
+				tlsErrMsg = errMsg
 			}
 			refBackend.TLS = tlsCfg
 		}
@@ -129,10 +131,8 @@ func finalizeReferencedBackends(
 		}
 
 		refBackend.Valid = valid
+		refBackend.Conditions = backendConditions(refBackend, tlsErrMsg)
 
-		if refBackend.Conditions == nil {
-			refBackend.Conditions = backendConditions(refBackend)
-		}
 		if spInvalidMsg != "" {
 			refBackend.Valid = false
 			refBackend.Conditions = conditions.DeduplicateConditions(append(
@@ -220,9 +220,10 @@ func uniqueGatewayAncestors(
 	return result
 }
 
-// backendConditions returns the conditions NGF reports on the Backend for every Gateway using it. An
-// Backend that doesn't exist has no status to report.
-func backendConditions(refBackend *ReferencedBackend) []conditions.Condition {
+// backendConditions returns the conditions NGF reports on the Backend for every Gateway using it.
+// A Backend that doesn't exist has no status to report. When tlsErrMsg is non-empty it is used as
+// the not-accepted reason instead of the generic message.
+func backendConditions(refBackend *ReferencedBackend, tlsErrMsg string) []conditions.Condition {
 	if refBackend.Valid {
 		return []conditions.Condition{conditions.NewBackendAccepted()}
 	}
@@ -231,15 +232,18 @@ func backendConditions(refBackend *ReferencedBackend) []conditions.Condition {
 		return nil
 	}
 
+	msg := tlsErrMsg
+	if msg == "" {
+		msg = backendNotAcceptedMessage(refBackend.Source)
+	}
+
 	return []conditions.Condition{
-		conditions.NewBackendNotAccepted(backendNotAcceptedMessage(refBackend)),
+		conditions.NewBackendNotAccepted(msg),
 	}
 }
 
 // backendNotAcceptedMessage describes why NGF cannot route traffic to the Backend.
-func backendNotAcceptedMessage(refBackend *ReferencedBackend) string {
-	backend := refBackend.Source
-
+func backendNotAcceptedMessage(backend *apisx.XBackend) string {
 	if backend.Spec.Type != apisx.BackendTypeEndpointSelector {
 		return fmt.Sprintf(
 			"The %q Backend type is not supported; only the EndpointSelector type is supported",
@@ -262,7 +266,7 @@ var supportedBackendProtocols = map[apisx.BackendProtocol]struct{}{
 }
 
 // unsupportedBackendFields returns the spec fields set on the Backend that are not supported yet.
-// Accepting such a Backend would silently ignore them, for example sending plaintext when TLS is requested.
+// Accepting such a Backend would silently ignore those fields.
 func unsupportedBackendFields(backend *apisx.XBackend) []string {
 	var fields []string
 

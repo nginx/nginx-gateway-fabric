@@ -196,7 +196,7 @@ func BuildConfiguration(
 			g.ReferencedServices,
 		),
 		BackendGroups:        backendGroups,
-		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway),
+		SSLKeyPairs:          buildSSLKeyPairs(g.ReferencedSecrets, gateway, backendGroups),
 		AuthSecrets:          buildAuthSecrets(g.AuthenticationFilters, g.ReferencedSecrets),
 		Telemetry:            buildTelemetry(g, gateway),
 		GuardrailsEnabled:    modFlags.GuardrailsEnabled,
@@ -218,7 +218,6 @@ func BuildConfiguration(
 	}
 
 	maps.Copy(config.AuthSecrets, buildGuardrailsAuthSecrets(gateway))
-	addClientCertKeyPairs(config.SSLKeyPairs, g.ReferencedSecrets, backendGroups, upstreams)
 
 	return config
 }
@@ -591,11 +590,23 @@ func buildStreamUpstreams(
 	return upstreams
 }
 
-// buildSSLKeyPairs builds the SSLKeyPairs from the Secrets. It will only include Secrets that are referenced by
-// valid gateway and its listeners, so that we don't include unused Secrets in the configuration of the data plane.
+// newSSLKeyPair creates an SSLKeyPair from a Secret's certificate bundle.
+func newSSLKeyPair(secret *secrets.Secret) (SSLKeyPair, bool) {
+	if secret == nil || secret.CertBundle == nil {
+		return SSLKeyPair{}, false
+	}
+	return SSLKeyPair{
+		Cert: secret.CertBundle.Cert.TLSCert,
+		Key:  secret.CertBundle.Cert.TLSPrivateKey,
+	}, true
+}
+
+// buildSSLKeyPairs builds the SSLKeyPairs from the Secrets. It includes Secrets referenced by valid gateway listeners,
+// the gateway's own SecretRef, and client certificates referenced by valid backends in the backend groups.
 func buildSSLKeyPairs(
 	secretsMap map[types.NamespacedName]*secrets.Secret,
 	gateway *graph.Gateway,
+	backendGroups []BackendGroup,
 ) map[SSLKeyPairID]SSLKeyPair {
 	keyPairs := make(map[SSLKeyPairID]SSLKeyPair)
 
@@ -603,12 +614,8 @@ func buildSSLKeyPairs(
 		if l.Valid && len(l.ResolvedSecrets) > 0 {
 			for _, secretNsName := range l.ResolvedSecrets {
 				id := generateSSLKeyPairID(secretNsName)
-				secret := secretsMap[secretNsName]
-				if secret != nil && secret.CertBundle != nil {
-					keyPairs[id] = SSLKeyPair{
-						Cert: secret.CertBundle.Cert.TLSCert,
-						Key:  secret.CertBundle.Cert.TLSPrivateKey,
-					}
+				if keyPair, ok := newSSLKeyPair(secretsMap[secretNsName]); ok {
+					keyPairs[id] = keyPair
 				}
 			}
 		}
@@ -616,57 +623,44 @@ func buildSSLKeyPairs(
 
 	if gateway.Valid && gateway.SecretRef != nil {
 		id := generateSSLKeyPairID(*gateway.SecretRef)
-		secret := secretsMap[*gateway.SecretRef]
-		if secret != nil && secret.CertBundle != nil {
-			keyPairs[id] = SSLKeyPair{
-				Cert: secret.CertBundle.Cert.TLSCert,
-				Key:  secret.CertBundle.Cert.TLSPrivateKey,
-			}
+		if keyPair, ok := newSSLKeyPair(secretsMap[*gateway.SecretRef]); ok {
+			keyPairs[id] = keyPair
 		}
 	}
+
+	addClientCertKeyPairs(keyPairs, secretsMap, backendGroups)
 
 	return keyPairs
 }
 
-// addClientCertKeyPairs generates an SSLKeyPair for backend groups and upstreams that reference a client certificate.
+// addClientCertKeyPairs adds SSL key pairs for client certificates referenced by valid backends.
 func addClientCertKeyPairs(
 	keyPairs map[SSLKeyPairID]SSLKeyPair,
 	secretsMap map[types.NamespacedName]*secrets.Secret,
 	backendGroups []BackendGroup,
-	upstreams []Upstream,
 ) {
-	keyPairNeeded := make(map[SSLKeyPairID]struct{})
-
+	needed := make(map[SSLKeyPairID]struct{})
 	for _, bg := range backendGroups {
 		for _, b := range bg.Backends {
+			if !b.Valid {
+				continue
+			}
 			if b.VerifyTLS != nil && b.VerifyTLS.ClientSSLKeyPairID != "" {
-				keyPairNeeded[b.VerifyTLS.ClientSSLKeyPairID] = struct{}{}
+				needed[b.VerifyTLS.ClientSSLKeyPairID] = struct{}{}
 			}
 		}
-	}
-	for i := range upstreams {
-		if upstreams[i].VerifyTLS != nil && upstreams[i].VerifyTLS.ClientSSLKeyPairID != "" {
-			keyPairNeeded[upstreams[i].VerifyTLS.ClientSSLKeyPairID] = struct{}{}
-		}
-	}
-
-	if len(keyPairNeeded) == 0 {
-		return
 	}
 
 	for nsName, secret := range secretsMap {
 		id := generateSSLKeyPairID(nsName)
-		if _, ok := keyPairNeeded[id]; !ok {
+		if _, ok := needed[id]; !ok {
 			continue
 		}
 		if _, exists := keyPairs[id]; exists {
 			continue
 		}
-		if secret != nil && secret.CertBundle != nil {
-			keyPairs[id] = SSLKeyPair{
-				Cert: secret.CertBundle.Cert.TLSCert,
-				Key:  secret.CertBundle.Cert.TLSPrivateKey,
-			}
+		if keyPair, ok := newSSLKeyPair(secret); ok {
+			keyPairs[id] = keyPair
 		}
 	}
 }

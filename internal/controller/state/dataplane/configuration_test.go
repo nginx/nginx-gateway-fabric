@@ -10705,11 +10705,30 @@ func TestBuildSSLKeyPairs(t *testing.T) {
 		CertBundle: nil,
 	}
 
+	clientSecretNsName := types.NamespacedName{Namespace: "test", Name: "client-secret"}
+	clientSecret := &secrets.Secret{
+		Source: &apiv1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      clientSecretNsName.Name,
+				Namespace: clientSecretNsName.Namespace,
+			},
+		},
+		CertBundle: secrets.NewCertificateBundle(
+			clientSecretNsName,
+			"Secret",
+			&secrets.Certificate{
+				TLSCert:       []byte("client-cert-data"),
+				TLSPrivateKey: []byte("client-key-data"),
+			},
+		),
+	}
+
 	tests := []struct {
-		secrets  map[types.NamespacedName]*secrets.Secret
-		gateway  *graph.Gateway
-		expected map[SSLKeyPairID]SSLKeyPair
-		name     string
+		secrets       map[types.NamespacedName]*secrets.Secret
+		gateway       *graph.Gateway
+		expected      map[SSLKeyPairID]SSLKeyPair
+		name          string
+		backendGroups []BackendGroup
 	}{
 		{
 			name: "valid listener with valid TLS secret",
@@ -10787,6 +10806,51 @@ func TestBuildSSLKeyPairs(t *testing.T) {
 			},
 			expected: map[SSLKeyPairID]SSLKeyPair{},
 		},
+		{
+			name: "valid backend with client certificate",
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				clientSecretNsName: clientSecret,
+			},
+			gateway: &graph.Gateway{},
+			backendGroups: []BackendGroup{
+				{
+					Backends: []Backend{
+						{
+							Valid: true,
+							VerifyTLS: &VerifyTLS{
+								ClientSSLKeyPairID: generateSSLKeyPairID(clientSecretNsName),
+							},
+						},
+					},
+				},
+			},
+			expected: map[SSLKeyPairID]SSLKeyPair{
+				generateSSLKeyPairID(clientSecretNsName): {
+					Cert: []byte("client-cert-data"),
+					Key:  []byte("client-key-data"),
+				},
+			},
+		},
+		{
+			name: "invalid backend should not generate client key pair",
+			secrets: map[types.NamespacedName]*secrets.Secret{
+				clientSecretNsName: clientSecret,
+			},
+			gateway: &graph.Gateway{},
+			backendGroups: []BackendGroup{
+				{
+					Backends: []Backend{
+						{
+							Valid: false,
+							VerifyTLS: &VerifyTLS{
+								ClientSSLKeyPairID: generateSSLKeyPairID(clientSecretNsName),
+							},
+						},
+					},
+				},
+			},
+			expected: map[SSLKeyPairID]SSLKeyPair{},
+		},
 	}
 
 	for _, test := range tests {
@@ -10794,7 +10858,7 @@ func TestBuildSSLKeyPairs(t *testing.T) {
 			t.Parallel()
 			g := NewWithT(t)
 
-			result := buildSSLKeyPairs(test.secrets, test.gateway)
+			result := buildSSLKeyPairs(test.secrets, test.gateway, test.backendGroups)
 
 			g.Expect(result).To(Equal(test.expected))
 		})
