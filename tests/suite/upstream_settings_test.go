@@ -417,6 +417,51 @@ var _ = Describe("UpstreamSettingsPolicy", Ordered, Label("functional", "uspolic
 		})
 	})
 
+	Context("MCPRoute: an UpstreamSettingsPolicy targets the Service of an MCPRoute member", Label("mcp-route"), func() {
+		files := []string{
+			"upstream-settings-policy/mcp-route.yaml",
+			"upstream-settings-policy/mcp-usp.yaml",
+		}
+		var mcp mcpClient
+
+		BeforeAll(func() {
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+			Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+			mcp = mcpClient{port: helpers.BuildPortFwdPort(80, portFwdPort)}
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+		})
+
+		nsName := func(name string) types.NamespacedName {
+			return types.NamespacedName{Name: name, Namespace: namespace}
+		}
+
+		It("is Accepted and sets keepalive on the member's upstream, and the MCPRoute is served", func() {
+			Expect(resourceManager.WaitForPolicyStatus(
+				nsName("mcp-usp"), &ngfAPI.UpstreamSettingsPolicy{},
+				framework.PolicyAccepted, framework.AncestorIsGateway(gatewayName),
+			)).To(Succeed())
+
+			upstream := fmt.Sprintf("%s_mcp-server_80", namespace)
+			Eventually(func() error {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				if err != nil {
+					return err
+				}
+				return framework.ValidateNginxFieldExists(conf, framework.ExpectedNginxField{
+					Directive: "keepalive",
+					Value:     "7",
+					Upstream:  upstream,
+					File:      "http.conf",
+				})
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
+
+			mcp.expectServedBy("mcp.example.com", "/mcp", "mcp-server", nil)
+		})
+	})
+
 	When("UpstreamSettingsPolicy targets a Service that does not exist", func() {
 		Specify("upstreamSettingsPolicy sets no condition", func() {
 			files := []string{"upstream-settings-policy/invalid-svc-usps.yaml"}

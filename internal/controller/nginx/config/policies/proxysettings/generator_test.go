@@ -360,7 +360,7 @@ func TestGenerate(t *testing.T) {
 			resFiles = generator.GenerateForLocation([]policies.Policy{test.policy}, http.Location{})
 			checkResults(t, resFiles, test.expStrings, test.notStrings)
 
-			resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy})
+			resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy}, http.Location{})
 			checkResults(t, resFiles, test.expStrings, test.notStrings)
 		})
 	}
@@ -491,9 +491,175 @@ func TestGeneratePolicyFileIsIndependentOfOtherPolicies(t *testing.T) {
 	g.Expect(string(withoutKey[0].Content)).NotTo(ContainSubstring("proxy_cache_key"))
 	g.Expect(string(withKey[1].Content)).To(ContainSubstring(`proxy_cache_key "$scheme$proxy_host$request_uri";`))
 
-	internalWithKey := generator.GenerateForInternalLocation([]policies.Policy{enablePolicy, keyPolicy})
-	internalWithoutKey := generator.GenerateForInternalLocation([]policies.Policy{enablePolicy})
+	internalWithKey := generator.GenerateForInternalLocation([]policies.Policy{enablePolicy, keyPolicy}, http.Location{})
+	internalWithoutKey := generator.GenerateForInternalLocation([]policies.Policy{enablePolicy}, http.Location{})
 	g.Expect(internalWithKey[0]).To(Equal(internalWithoutKey[0]))
+}
+
+func TestGenerateForMCPLocation(t *testing.T) {
+	t.Parallel()
+	generator := proxysettings.NewGenerator(false, testCacheZoneName)
+
+	psp := func(name string, spec ngfAPIv1alpha1.ProxySettingsPolicySpec) policies.Policy {
+		return &ngfAPIv1alpha1.ProxySettingsPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test"},
+			Spec:       spec,
+		}
+	}
+	// The same policy can target an HTTPRoute and an MCPRoute. Include files are deduplicated by name, so the
+	// file for MCP locations, without caching, must not have the name of the file that keeps caching.
+	caching := psp("caching", ngfAPIv1alpha1.ProxySettingsPolicySpec{
+		Timeout: &ngfAPIv1alpha1.ProxyTimeout{Read: helpers.GetPointer[ngfAPIv1alpha1.Duration]("30s")},
+		Caching: &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)},
+	})
+	buffering := psp("buffering", ngfAPIv1alpha1.ProxySettingsPolicySpec{
+		Buffering: &ngfAPIv1alpha1.ProxyBuffering{Disable: helpers.GetPointer(false)},
+	})
+	other := psp("other", ngfAPIv1alpha1.ProxySettingsPolicySpec{
+		Buffering: &ngfAPIv1alpha1.ProxyBuffering{BufferSize: helpers.GetPointer[ngfAPIv1alpha1.Size]("4k")},
+		Timeout:   &ngfAPIv1alpha1.ProxyTimeout{Send: helpers.GetPointer[ngfAPIv1alpha1.Duration]("5s")},
+	})
+
+	tests := []struct {
+		expFiles map[string][]string
+		absent   map[string][]string
+		name     string
+		pols     []policies.Policy
+		location http.Location
+	}{
+		{
+			name:     "non-MCP location",
+			location: http.Location{Type: http.ExternalLocationType},
+			pols:     []policies.Policy{caching},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching.conf": {"proxy_cache " + testCacheZoneName + ";"},
+			},
+		},
+		{
+			name:     "MCP location without policies",
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationProxy},
+			expFiles: map[string][]string{
+				"MCPProxyDefaults_buffering.conf":    {"proxy_buffering off;"},
+				"MCPProxyDefaults_read_timeout.conf": {"proxy_read_timeout 1h;"},
+			},
+		},
+		{
+			name:     "MCP location with a policy that doesn't replace the defaults",
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationProxy},
+			pols:     []policies.Policy{other, &ngfAPIv1alpha1.ClientSettingsPolicy{}},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_other.conf": {"proxy_buffer_size 4k;"},
+				"MCPProxyDefaults_buffering.conf":     {"proxy_buffering off;"},
+				"MCPProxyDefaults_read_timeout.conf":  {"proxy_read_timeout 1h;"},
+			},
+		},
+		{
+			name:     "MCP location with a caching policy that replaces the read timeout",
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationProxy},
+			pols:     []policies.Policy{caching},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
+				"MCPProxyDefaults_buffering.conf":           {"proxy_buffering off;"},
+			},
+			absent: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_cache"},
+				"MCPProxyDefaults_buffering.conf":           {"proxy_read_timeout"},
+			},
+		},
+		{
+			name:     "MCP location with a policy that replaces buffering",
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationProxy},
+			pols:     []policies.Policy{buffering},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_buffering.conf": {"proxy_buffering on;"},
+				"MCPProxyDefaults_read_timeout.conf":      {"proxy_read_timeout 1h;"},
+			},
+			absent: map[string][]string{
+				"MCPProxyDefaults_read_timeout.conf": {"proxy_buffering"},
+			},
+		},
+		{
+			name:     "MCP location with policies that replace both defaults",
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationProxy},
+			pols:     []policies.Policy{caching, buffering},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
+				"ProxySettingsPolicy_test_buffering.conf":   {"proxy_buffering on;"},
+			},
+		},
+		{
+			name:     "MCP member call location",
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationMemberCall},
+			pols:     []policies.Policy{caching, other},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
+				"ProxySettingsPolicy_test_other.conf":       {"proxy_send_timeout 5s;"},
+				"MCPProxyDefaults_buffering.conf":           {"proxy_buffering off;"},
+			},
+			absent: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_cache"},
+			},
+		},
+		{
+			name:     "MCP member list location",
+			location: http.Location{Type: http.InternalLocationType, MCPLocation: http.MCPLocationMemberList},
+			pols:     []policies.Policy{caching, buffering, other},
+		},
+		{
+			name:     "MCP aggregator location",
+			location: http.Location{Type: http.ExternalLocationType, MCPLocation: http.MCPLocationAggregator},
+			pols:     []policies.Policy{caching},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
+			},
+			absent: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_cache"},
+			},
+		},
+		{
+			name:     "MCP redirect location",
+			location: http.Location{Type: http.RedirectLocationType, MCPLocation: http.MCPLocationRedirect},
+			pols:     []policies.Policy{caching},
+			expFiles: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_read_timeout 30s;"},
+			},
+			absent: map[string][]string{
+				"ProxySettingsPolicy_test_caching_mcp.conf": {"proxy_cache"},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, generate := range []func([]policies.Policy, http.Location) policies.GenerateResultFiles{
+				generator.GenerateForLocation,
+				generator.GenerateForInternalLocation,
+			} {
+				g := NewWithT(t)
+				files := generate(test.pols, test.location)
+
+				contents := make(map[string]string, len(files))
+				for _, file := range files {
+					contents[file.Name] = string(file.Content)
+				}
+				g.Expect(contents).To(HaveLen(len(test.expFiles)))
+
+				for name, expected := range test.expFiles {
+					g.Expect(contents).To(HaveKey(name))
+					for _, s := range expected {
+						g.Expect(contents[name]).To(ContainSubstring(s))
+					}
+				}
+				for name, absent := range test.absent {
+					for _, s := range absent {
+						g.Expect(contents[name]).ToNot(ContainSubstring(s))
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestGenerateNoPolicies(t *testing.T) {
@@ -514,10 +680,13 @@ func TestGenerateNoPolicies(t *testing.T) {
 	resFiles = generator.GenerateForLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{})
+	resFiles = generator.GenerateForInternalLocation([]policies.Policy{}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}})
+	resFiles = generator.GenerateForInternalLocation(
+		[]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}},
+		http.Location{},
+	)
 	g.Expect(resFiles).To(BeEmpty())
 }
 
@@ -603,7 +772,7 @@ func TestGenerateCachePurgeAllow(t *testing.T) {
 
 			for _, locFiles := range []policies.GenerateResultFiles{
 				generator.GenerateForLocation([]policies.Policy{policy}, http.Location{}),
-				generator.GenerateForInternalLocation([]policies.Policy{policy}),
+				generator.GenerateForInternalLocation([]policies.Policy{policy}, http.Location{}),
 			} {
 				g.Expect(locFiles).To(HaveLen(1))
 				content := string(locFiles[0].Content)

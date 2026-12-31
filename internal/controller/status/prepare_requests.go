@@ -753,16 +753,13 @@ func ancestorConflicted(ancestor graph.PolicyAncestor, policyConds []conditions.
 }
 
 // settingsPolicyProgrammedCondition returns the GEP-713 "Programmed" condition for an NGF settings policy on the
-// given ancestor: Programmed when the policy is valid and accepted, Overridden when it lost conflict resolution
-// to a higher-precedence policy, and not programmed (Reconciling) otherwise.
+// given ancestor: Programmed when the policy is valid and accepted, PartiallyProgrammed when the policy enables
+// caching on an MCPRoute, Overridden when it lost conflict resolution to a higher-precedence policy, and not
+// programmed (Reconciling) otherwise.
 func settingsPolicyProgrammedCondition(pol *graph.Policy, ancestor graph.PolicyAncestor) conditions.Condition {
 	if pol.Valid && ancestorAccepted(ancestor, pol.Conditions) {
-		for _, cond := range ancestor.Conditions {
-			if cond.Type == string(conditions.PolicyConditionProgrammed) &&
-				(cond.Reason == string(conditions.PolicyReasonPartiallyProgrammed) ||
-					cond.Reason == string(conditions.PolicyReasonOverridden)) {
-				return cond
-			}
+		if mcpRouteCachingIgnored(pol, ancestor) {
+			return conditions.NewSettingsPolicyPartiallyProgrammed(conditions.PolicyMessageMCPRouteCachingIgnored)
 		}
 		return conditions.NewSettingsPolicyProgrammed()
 	}
@@ -770,6 +767,18 @@ func settingsPolicyProgrammedCondition(pol *graph.Policy, ancestor graph.PolicyA
 		return conditions.NewSettingsPolicyOverridden()
 	}
 	return conditions.NewSettingsPolicyNotProgrammed()
+}
+
+// mcpRouteCachingIgnored reports whether the policy is a ProxySettingsPolicy that enables caching and the ancestor
+// is an MCPRoute, which doesn't support caching.
+func mcpRouteCachingIgnored(pol *graph.Policy, ancestor graph.PolicyAncestor) bool {
+	if ancestor.Ancestor.Kind == nil || *ancestor.Ancestor.Kind != kinds.MCPRoute {
+		return false
+	}
+
+	psp, ok := pol.Source.(*ngfAPI.ProxySettingsPolicy)
+
+	return ok && psp.Spec.Caching != nil && psp.Spec.Caching.Enable != nil && *psp.Spec.Caching.Enable
 }
 
 func PrepareActiveNGFPolicyRequests(

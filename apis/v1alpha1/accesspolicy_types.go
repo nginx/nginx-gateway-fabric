@@ -64,14 +64,14 @@ type AccessPolicySpec struct {
 	// Objects must be in the same namespace as the policy.
 	// A single policy may not target both Gateway and Route kinds simultaneously.
 	//
-	// Support: Gateway, HTTPRoute, GRPCRoute
+	// Support: Gateway, HTTPRoute, GRPCRoute, MCPRoute
 	//
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=10
-	// +kubebuilder:validation:XValidation:message="TargetRef Kind must be one of: Gateway, HTTPRoute, or GRPCRoute",rule="self.all(t, t.kind == 'Gateway' || t.kind == 'HTTPRoute' || t.kind == 'GRPCRoute')"
-	// +kubebuilder:validation:XValidation:message="TargetRef Group must be gateway.networking.k8s.io",rule="self.all(t, t.group == 'gateway.networking.k8s.io')"
+	// +kubebuilder:validation:XValidation:message="TargetRef Kind must be one of: Gateway, HTTPRoute, GRPCRoute, or MCPRoute",rule="self.all(t, t.kind == 'Gateway' || t.kind == 'HTTPRoute' || t.kind == 'GRPCRoute' || t.kind == 'MCPRoute')"
+	// +kubebuilder:validation:XValidation:message="TargetRef Group must be gateway.networking.k8s.io, or gateway.nginx.org for MCPRoute",rule="self.all(t, t.kind == 'MCPRoute' ? t.group == 'gateway.nginx.org' : t.group == 'gateway.networking.k8s.io')"
 	// +kubebuilder:validation:XValidation:message="TargetRef Kind and Name combination must be unique",rule="self.all(t1, self.exists_one(t2, t1.group == t2.group && t1.kind == t2.kind && t1.name == t2.name))"
-	// +kubebuilder:validation:XValidation:message="Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds in targetRefs",rule="!(self.exists(t, t.kind == 'Gateway') && self.exists(t, t.kind == 'HTTPRoute' || t.kind == 'GRPCRoute'))"
+	// +kubebuilder:validation:XValidation:message="Cannot mix Gateway kind with HTTPRoute, GRPCRoute, or MCPRoute kinds in targetRefs",rule="!(self.exists(t, t.kind == 'Gateway') && self.exists(t, t.kind == 'HTTPRoute' || t.kind == 'GRPCRoute' || t.kind == 'MCPRoute'))"
 	//nolint:lll
 	TargetRefs []gatewayv1.LocalPolicyTargetReference `json:"targetRefs"`
 }

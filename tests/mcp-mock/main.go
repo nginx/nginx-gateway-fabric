@@ -12,6 +12,8 @@
 //   - subscriptions/listen answers with an SSE stream that sends one event and stays open, idle,
 //     until the client goes away.
 //
+// When TLS_CERT_FILE and TLS_KEY_FILE are both set, the MCP port serves HTTPS; the admin port stays HTTP.
+//
 // Admin port (ADMIN_ADDR, default :9090), not meant to be routed through an MCPRoute:
 //   - GET /requests returns {"count":<requests seen on the MCP port>,"requests":[<last records>]}.
 //   - GET /healthz for probes.
@@ -153,6 +155,11 @@ func main() {
 	}()
 
 	addr := envOr("LISTEN_ADDR", ":8080")
+	certFile, keyFile := os.Getenv("TLS_CERT_FILE"), os.Getenv("TLS_KEY_FILE")
+	if certFile != "" && keyFile != "" {
+		log.Printf("mcp-mock %q MCP listening on %s over TLS", name, addr)
+		log.Fatal(http.ListenAndServeTLS(addr, certFile, keyFile, mcp)) //nolint:gosec // test fixture
+	}
 	log.Printf("mcp-mock %q MCP listening on %s", name, addr)
 	log.Fatal(http.ListenAndServe(addr, mcp)) //nolint:gosec // test fixture
 }

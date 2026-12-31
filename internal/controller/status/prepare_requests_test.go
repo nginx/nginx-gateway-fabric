@@ -3435,6 +3435,7 @@ func TestBuildNGFPolicyStatusesProgrammedCondition(t *testing.T) {
 		kinds.RateLimitPolicy,
 		kinds.SnippetsPolicy,
 		kinds.PayloadProcessor,
+		kinds.AccessPolicy,
 	}
 
 	programmedCond := metav1.Condition{
@@ -3455,16 +3456,29 @@ func TestBuildNGFPolicyStatusesProgrammedCondition(t *testing.T) {
 	overriddenCond.Reason = string(conditions.PolicyReasonOverridden)
 	overriddenCond.Message = "Policy is overridden by a conflicting policy of greater precedence"
 
+	// An AccessPolicy on a route reports the clipping of its Allow range by the Gateway's range on the ancestor.
+	clippedCond := programmedCond
+	clippedCond.Reason = string(conditions.PolicyReasonPartiallyProgrammed)
+	clippedCond.Message = "clipped"
+
+	emptyCond := programmedCond
+	emptyCond.Status = metav1.ConditionFalse
+	emptyCond.Reason = string(conditions.PolicyReasonOverridden)
+	emptyCond.Message = "empty"
+
+	type programmedTest struct {
+		expected      metav1.Condition
+		name          string
+		policyConds   []conditions.Condition
+		ancestorConds []conditions.Condition
+		valid         bool
+	}
+
 	for _, kind := range policyKinds {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 
-			tests := []struct {
-				expected    metav1.Condition
-				name        string
-				policyConds []conditions.Condition
-				valid       bool
-			}{
+			tests := []programmedTest{
 				{name: "valid policy is programmed", valid: true, expected: programmedCond},
 				{name: "invalid policy is not programmed", valid: false, expected: notProgrammedCond},
 				{
@@ -3475,6 +3489,22 @@ func TestBuildNGFPolicyStatusesProgrammedCondition(t *testing.T) {
 					},
 					expected: overriddenCond,
 				},
+			}
+			if kind == kinds.AccessPolicy {
+				tests = append(tests,
+					programmedTest{
+						name:          "policy clipped by the gateway range is partially programmed",
+						valid:         true,
+						ancestorConds: []conditions.Condition{conditions.NewAccessPolicyPartiallyProgrammed("clipped")},
+						expected:      clippedCond,
+					},
+					programmedTest{
+						name:          "policy with no range left after clipping is overridden",
+						valid:         true,
+						ancestorConds: []conditions.Condition{conditions.NewAccessPolicyNotProgrammed("empty")},
+						expected:      emptyCond,
+					},
+				)
 			}
 
 			for _, test := range tests {
@@ -3494,7 +3524,7 @@ func TestBuildNGFPolicyStatusesProgrammedCondition(t *testing.T) {
 							Valid:      test.valid,
 							Conditions: test.policyConds,
 							Ancestors: []graph.PolicyAncestor{
-								{Ancestor: v1.ParentReference{Name: "ancestor1"}},
+								{Ancestor: v1.ParentReference{Name: "ancestor1"}, Conditions: test.ancestorConds},
 							},
 						},
 					}
@@ -3530,6 +3560,81 @@ func TestBuildNGFPolicyStatusesProgrammedCondition(t *testing.T) {
 					}).Should(BeTrue())
 				})
 			}
+		})
+	}
+}
+
+func TestSettingsPolicyProgrammedCondition_MCPRouteCaching(t *testing.T) {
+	t.Parallel()
+
+	psp := func(caching *ngfAPI.ProxyCache) *ngfAPI.ProxySettingsPolicy {
+		return &ngfAPI.ProxySettingsPolicy{Spec: ngfAPI.ProxySettingsPolicySpec{Caching: caching}}
+	}
+	ancestor := func(group v1.Group, kind v1.Kind) graph.PolicyAncestor {
+		return graph.PolicyAncestor{Ancestor: v1.ParentReference{Group: &group, Kind: &kind, Name: "route"}}
+	}
+	mcpAncestor := ancestor(ngfAPI.GroupName, kinds.MCPRoute)
+	cachingOn := &ngfAPI.ProxyCache{Enable: helpers.GetPointer(true)}
+	partiallyProgrammed := conditions.NewSettingsPolicyPartiallyProgrammed(
+		conditions.PolicyMessageMCPRouteCachingIgnored,
+	)
+
+	tests := []struct {
+		policy   *graph.Policy
+		name     string
+		expected conditions.Condition
+		ancestor graph.PolicyAncestor
+	}{
+		{
+			name:     "caching enabled on an MCPRoute is partially programmed",
+			policy:   &graph.Policy{Source: psp(cachingOn), Valid: true},
+			ancestor: mcpAncestor,
+			expected: partiallyProgrammed,
+		},
+		{
+			name: "caching disabled on an MCPRoute is programmed",
+			policy: &graph.Policy{
+				Source: psp(&ngfAPI.ProxyCache{Enable: helpers.GetPointer(false)}),
+				Valid:  true,
+			},
+			ancestor: mcpAncestor,
+			expected: conditions.NewSettingsPolicyProgrammed(),
+		},
+		{
+			name:     "no caching on an MCPRoute is programmed",
+			policy:   &graph.Policy{Source: psp(nil), Valid: true},
+			ancestor: mcpAncestor,
+			expected: conditions.NewSettingsPolicyProgrammed(),
+		},
+		{
+			name:     "caching enabled on an HTTPRoute is programmed",
+			policy:   &graph.Policy{Source: psp(cachingOn), Valid: true},
+			ancestor: ancestor(v1.GroupName, kinds.HTTPRoute),
+			expected: conditions.NewSettingsPolicyProgrammed(),
+		},
+		{
+			name:     "invalid policy with caching on an MCPRoute is not programmed",
+			policy:   &graph.Policy{Source: psp(cachingOn), Valid: false},
+			ancestor: mcpAncestor,
+			expected: conditions.NewSettingsPolicyNotProgrammed(),
+		},
+		{
+			name:   "policy with caching not accepted for an MCPRoute is not programmed",
+			policy: &graph.Policy{Source: psp(cachingOn), Valid: true},
+			ancestor: graph.PolicyAncestor{
+				Ancestor:   mcpAncestor.Ancestor,
+				Conditions: []conditions.Condition{conditions.NewPolicyNotAcceptedNginxProxyNotSet("not set")},
+			},
+			expected: conditions.NewSettingsPolicyNotProgrammed(),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			g.Expect(settingsPolicyProgrammedCondition(test.policy, test.ancestor)).To(Equal(test.expected))
 		})
 	}
 }

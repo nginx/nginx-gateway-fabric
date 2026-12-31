@@ -13313,6 +13313,18 @@ func TestCachingEnabledInPolicies(t *testing.T) {
 			),
 			expected: false,
 		},
+		{
+			name:    "mcp route policy enables caching",
+			gateway: gateway,
+			routes: func() map[graph.RouteKey]*graph.L7Route {
+				routes := routeWithPolicies(cachingPolicy("route", helpers.GetPointer(true)))
+				for _, r := range routes {
+					r.RouteType = graph.RouteTypeMCP
+				}
+				return routes
+			}(),
+			expected: false,
+		},
 	}
 
 	for _, test := range tests {
@@ -13465,6 +13477,14 @@ func TestBuildCachePurgeShadowPolicies(t *testing.T) {
 		{NamespacedName: types.NamespacedName{Namespace: "test", Name: "unattached"}}: route(
 			gwNsName, true, false, purgePolicy("unattached"),
 		),
+		{
+			NamespacedName: types.NamespacedName{Namespace: "test", Name: "mcp"},
+			RouteType:      graph.RouteTypeMCP,
+		}: func() *graph.L7Route {
+			r := route(gwNsName, true, true, purgePolicy("mcp"))
+			r.RouteType = graph.RouteTypeMCP
+			return r
+		}(),
 	}
 
 	g := NewWithT(t)
@@ -15373,4 +15393,29 @@ func TestBuildServers_MCPExactPathWithCoveringRoutes(t *testing.T) {
 			g.Expect(pr.MatchRules[0].MCP).To(BeNil())
 		}
 	}
+}
+
+func TestUpsertRoute_MCPRouteProxySettingsPolicy(t *testing.T) {
+	t.Parallel()
+	g := NewWithT(t)
+
+	policy := &graph.Policy{
+		Valid: true,
+		Source: &ngfAPIv1alpha1.ProxySettingsPolicy{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "psp"},
+			Spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
+				Caching: &ngfAPIv1alpha1.ProxyCache{Enable: helpers.GetPointer(true)},
+			},
+		},
+	}
+
+	route := newTestRoute(graph.RouteTypeMCP, "route", "foo.example.com", validBackendRef)
+	route.Policies = []*graph.Policy{policy}
+
+	pathRules := pathRulesForHost(upsertTestRoutes(nil, route))
+	g.Expect(pathRules).To(HaveLen(1))
+	g.Expect(pathRules[0].MatchRules).To(HaveLen(1))
+	g.Expect(pathRules[0].MatchRules[0].MCP).ToNot(BeNil())
+	g.Expect(pathRules[0].Policies).To(HaveLen(1))
+	g.Expect(pathRules[0].Policies[0]).To(BeIdenticalTo(policy.Source))
 }

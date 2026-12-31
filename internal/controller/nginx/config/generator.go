@@ -145,6 +145,19 @@ type executeResult struct {
 	data []byte
 }
 
+// newPolicyGenerator returns the generator of the policy include files of the configuration.
+func newPolicyGenerator(conf dataplane.Configuration, plus bool) *policies.CompositeGenerator {
+	return policies.NewCompositeGenerator(
+		clientsettings.NewGenerator(),
+		observability.NewGenerator(conf.Telemetry),
+		snippetspolicy.NewGenerator(),
+		proxysettings.NewGenerator(plus, proxyCacheZoneName(conf)),
+		ratelimit.NewGenerator(),
+		waf.NewGenerator(),
+		accesspolicy.NewGenerator(),
+	)
+}
+
 // proxyCacheZoneName returns the name of the proxy cache zone that ProxySettingsPolicies reference.
 func proxyCacheZoneName(conf dataplane.Configuration) string {
 	if conf.BaseHTTPConfig.Cache != nil {
@@ -179,15 +192,7 @@ func (g GeneratorImpl) Generate(
 		}
 	}
 
-	policyGenerator := policies.NewCompositeGenerator(
-		clientsettings.NewGenerator(),
-		observability.NewGenerator(conf.Telemetry),
-		snippetspolicy.NewGenerator(),
-		proxysettings.NewGenerator(g.plus, proxyCacheZoneName(conf)),
-		ratelimit.NewGenerator(),
-		waf.NewGenerator(),
-		accesspolicy.NewGenerator(),
-	)
+	policyGenerator := newPolicyGenerator(conf, g.plus)
 
 	configApplyFiles := g.executeConfigTemplates(logger, conf, policyGenerator, overrides)
 	result.ConfigApplyFiles = append(result.ConfigApplyFiles, configApplyFiles...)

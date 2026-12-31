@@ -1,0 +1,44 @@
+# Replaces the MCP proxy_buffering and proxy_read_timeout defaults on mcp-timeout.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ProxySettingsPolicy
+metadata:
+  name: mcp-timeout
+spec:
+  targetRefs:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp-timeout
+  buffering:
+    disable: true
+  timeout:
+    read: 5s
+---
+# Caching is not supported for MCPRoute: the policy is programmed without it.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ProxySettingsPolicy
+metadata:
+  name: mcp-caching
+spec:
+  targetRefs:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp-caching
+  caching:
+    enable: true
+---
+# Applies to the member call locations of mcp-members. The member list locations keep their fixed timeouts.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ProxySettingsPolicy
+metadata:
+  name: mcp-members
+spec:
+  targetRefs:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp-members
+  buffering:
+    disable: false
+  timeout:
+    connect: 3s
+    read: 30s
+    send: 4s

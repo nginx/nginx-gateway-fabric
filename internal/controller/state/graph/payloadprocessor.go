@@ -297,7 +297,8 @@ func payloadProcessorGateways(
 		case kinds.Gateway:
 			add(ref.Nsname)
 		case kinds.HTTPRoute, kinds.GRPCRoute:
-			route, exists := routes[routeKeyForKind(ref.Kind, ref.Nsname)]
+			routeKey, _ := RouteKeyForKind(ref.Kind, ref.Nsname)
+			route, exists := routes[routeKey]
 			if !exists {
 				continue
 			}

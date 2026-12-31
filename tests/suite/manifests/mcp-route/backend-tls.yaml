@@ -1,0 +1,100 @@
+# mcp-tls serves MCP over HTTPS with the certificate in the mcp-tls-cert Secret, and an MCPRoute whose member is
+# mcp-tls. The BackendTLSPolicy verifies the member against the CA in the mcp-tls-ca ConfigMap. The test creates
+# the Secret and the ConfigMap, because the CA is generated when it runs.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-tls
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-tls
+  template:
+    metadata:
+      labels:
+        app: mcp-tls
+    spec:
+      containers:
+      - name: mcp
+        image: mcp-mock:latest
+        imagePullPolicy: Never
+        env:
+        - name: SERVER_NAME
+          value: mcp-tls
+        - name: LISTEN_ADDR
+          value: ":8443"
+        - name: TLS_CERT_FILE
+          value: /etc/tls/tls.crt
+        - name: TLS_KEY_FILE
+          value: /etc/tls/tls.key
+        ports:
+        - name: mcp
+          containerPort: 8443
+        - name: admin
+          containerPort: 9090
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 9090
+        volumeMounts:
+        - name: tls
+          mountPath: /etc/tls
+          readOnly: true
+      volumes:
+      - name: tls
+        secret:
+          secretName: mcp-tls-cert
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-tls
+spec:
+  selector:
+    app: mcp-tls
+  ports:
+  - name: https
+    port: 443
+    targetPort: 8443
+    protocol: TCP
+  - name: admin
+    port: 9090
+    targetPort: 9090
+    protocol: TCP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: mcp-tls
+spec:
+  targetRefs:
+  - group: ""
+    kind: Service
+    name: mcp-tls
+  validation:
+    caCertificateRefs:
+    - group: ""
+      kind: ConfigMap
+      name: mcp-tls-ca
+    hostname: mcp-tls.example.com
+---
+apiVersion: gateway.nginx.org/v1alpha1
+kind: MCPRoute
+metadata:
+  name: backend-tls
+spec:
+  parentRefs:
+  - name: gateway
+    sectionName: http
+  hostnames:
+  - backend-tls.example.com
+  rules:
+  - name: default
+    matches:
+    - path:
+        type: Exact
+        value: /mcp
+    backendRefs:
+    - name: mcp-tls
+      port: 443

@@ -3115,6 +3115,7 @@ func TestIsNGFPolicyRelevant(t *testing.T) {
 
 	hrKey := RouteKey{RouteType: RouteTypeHTTP, NamespacedName: types.NamespacedName{Namespace: "test", Name: "hr"}}
 	grKey := RouteKey{RouteType: RouteTypeGRPC, NamespacedName: types.NamespacedName{Namespace: "test", Name: "gr"}}
+	mcpKey := RouteKey{RouteType: RouteTypeMCP, NamespacedName: types.NamespacedName{Namespace: "test", Name: "mcp"}}
 
 	getGraph := func() *Graph {
 		return &Graph{
@@ -3129,8 +3130,9 @@ func TestIsNGFPolicyRelevant(t *testing.T) {
 				},
 			},
 			Routes: map[RouteKey]*L7Route{
-				hrKey: {},
-				grKey: {},
+				hrKey:  {},
+				grKey:  {},
+				mcpKey: {},
 			},
 			NGFPolicies: map[PolicyKey]*Policy{
 				{GVK: policyGVK, NsName: existingPolicyNsName}: {
@@ -3203,6 +3205,27 @@ func TestIsNGFPolicyRelevant(t *testing.T) {
 			policy:      getPolicy(createTestRef(kinds.GRPCRoute, gatewayv1.GroupName, "gr")),
 			nsname:      types.NamespacedName{Namespace: "test", Name: "ref-gr"},
 			expRelevant: true,
+		},
+		{
+			name:        "relevant; policy references an mcproute in the graph",
+			graph:       getGraph(),
+			policy:      getPolicy(createTestRef(kinds.MCPRoute, ngfAPIv1alpha1.GroupName, "mcp")),
+			nsname:      types.NamespacedName{Namespace: "test", Name: "ref-mcp"},
+			expRelevant: true,
+		},
+		{
+			name:        "irrelevant; policy references an mcproute that is not in the graph",
+			graph:       getGraph(),
+			policy:      getPolicy(createTestRef(kinds.MCPRoute, ngfAPIv1alpha1.GroupName, "dne")),
+			nsname:      types.NamespacedName{Namespace: "test", Name: "ref-mcp-dne"},
+			expRelevant: false,
+		},
+		{
+			name:        "irrelevant; policy references an mcproute with the gateway API group",
+			graph:       getGraph(),
+			policy:      getPolicy(createTestRef(kinds.MCPRoute, gatewayv1.GroupName, "mcp")),
+			nsname:      types.NamespacedName{Namespace: "test", Name: "ref-mcp-wrong-group"},
+			expRelevant: false,
 		},
 		{
 			name:        "irrelevant; policy does not reference a relevant gw or route in the graph",

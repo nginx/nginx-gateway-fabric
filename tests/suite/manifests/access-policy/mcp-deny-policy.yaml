@@ -1,0 +1,17 @@
+# Denies one client IP on the MCPRoute; nginx-proxy.yaml trusts X-Forwarded-For, so the test chooses the client IP.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: mcp-deny
+spec:
+  action: Deny
+  targetRefs:
+  - group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp
+  rules:
+  - name: test-net-3
+    source:
+      type: IPAddress
+      ipAddress:
+        address: "203.0.113.10"

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ngfAPIv1alpha1 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha1"
 	ngfAPIv1alpha2 "github.com/nginx/nginx-gateway-fabric/v2/apis/v1alpha2"
@@ -204,8 +205,79 @@ func TestGenerate(t *testing.T) {
 			resFiles = generator.GenerateForLocation([]policies.Policy{test.policy}, http.Location{})
 			checkResults(t, resFiles, test.expStrings)
 
-			resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy})
+			resFiles = generator.GenerateForInternalLocation([]policies.Policy{test.policy}, http.Location{})
 			checkResults(t, resFiles, test.expStrings)
+		})
+	}
+}
+
+func TestGenerateForMCPAggregatorLocation(t *testing.T) {
+	t.Parallel()
+
+	withBufferSize := &ngfAPIv1alpha1.ClientSettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "buffer"},
+		Spec: ngfAPIv1alpha1.ClientSettingsPolicySpec{
+			Body: &ngfAPIv1alpha1.ClientBody{
+				MaxSize:    helpers.GetPointer[ngfAPIv1alpha1.Size]("10m"),
+				BufferSize: helpers.GetPointer[ngfAPIv1alpha1.Size]("8k"),
+			},
+		},
+	}
+	withoutBufferSize := &ngfAPIv1alpha1.ClientSettingsPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "no-buffer"},
+		Spec: ngfAPIv1alpha1.ClientSettingsPolicySpec{
+			Body: &ngfAPIv1alpha1.ClientBody{
+				MaxSize: helpers.GetPointer[ngfAPIv1alpha1.Size]("10m"),
+			},
+		},
+	}
+	pols := []policies.Policy{withBufferSize, withoutBufferSize}
+
+	tests := []struct {
+		expFiles policies.GenerateResultFiles
+		name     string
+		location http.Location
+	}{
+		{
+			name:     "aggregator location drops the body buffer size",
+			location: http.Location{MCPLocation: http.MCPLocationAggregator},
+			expFiles: policies.GenerateResultFiles{
+				{
+					Name:    "ClientSettingsPolicy_test_buffer_mcp_aggregator.conf",
+					Content: []byte("\nclient_max_body_size 10m;\n"),
+				},
+				{
+					Name:    "ClientSettingsPolicy_test_no-buffer.conf",
+					Content: []byte("\nclient_max_body_size 10m;\n"),
+				},
+			},
+		},
+		{
+			name:     "MCP proxy location keeps the body buffer size",
+			location: http.Location{MCPLocation: http.MCPLocationProxy},
+			expFiles: policies.GenerateResultFiles{
+				{
+					Name:    "ClientSettingsPolicy_test_buffer.conf",
+					Content: []byte("\nclient_max_body_size 10m;\nclient_body_buffer_size 8k;\n"),
+				},
+				{
+					Name:    "ClientSettingsPolicy_test_no-buffer.conf",
+					Content: []byte("\nclient_max_body_size 10m;\n"),
+				},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewWithT(t)
+
+			generator := clientsettings.NewGenerator()
+
+			g.Expect(generator.GenerateForLocation(pols, test.location)).To(Equal(test.expFiles))
+			g.Expect(generator.GenerateForInternalLocation(pols, test.location)).To(Equal(test.expFiles))
+			g.Expect(withBufferSize.Spec.Body.BufferSize).ToNot(BeNil(), "the policy must not be changed")
 		})
 	}
 }
@@ -228,9 +300,12 @@ func TestGenerateNoPolicies(t *testing.T) {
 	resFiles = generator.GenerateForLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{})
+	resFiles = generator.GenerateForInternalLocation([]policies.Policy{}, http.Location{})
 	g.Expect(resFiles).To(BeEmpty())
 
-	resFiles = generator.GenerateForInternalLocation([]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}})
+	resFiles = generator.GenerateForInternalLocation(
+		[]policies.Policy{&ngfAPIv1alpha2.ObservabilityPolicy{}},
+		http.Location{},
+	)
 	g.Expect(resFiles).To(BeEmpty())
 }

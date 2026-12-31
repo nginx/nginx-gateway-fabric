@@ -275,6 +275,7 @@ const (
 	gatewayGroupKind = v1.GroupName + "/" + kinds.Gateway
 	hrGroupKind      = v1.GroupName + "/" + kinds.HTTPRoute
 	grpcGroupKind    = v1.GroupName + "/" + kinds.GRPCRoute
+	mcpGroupKind     = ngfAPIv1alpha1.GroupName + "/" + kinds.MCPRoute
 	serviceGroupKind = "core" + "/" + kinds.Service
 	// plmDefaultAccessKeyID is the fixed S3 access key ID configured by the SeaweedFS operator.
 	plmDefaultAccessKeyID = "adminKey"
@@ -333,17 +334,18 @@ func (g *Graph) attachPolicies(validator validation.PolicyValidator, ctlrName st
 
 	for _, policy := range g.NGFPolicies {
 		for _, ref := range policy.TargetRefs {
-			switch ref.Kind {
-			case kinds.Gateway:
+			routeKey, isRoute := RouteKeyForKind(ref.Kind, ref.Nsname)
+			switch {
+			case ref.Kind == kinds.Gateway:
 				attachPolicyToGateway(policy, ref, g.Gateways, g.Routes, ctlrName, logger, validator)
-			case kinds.HTTPRoute, kinds.GRPCRoute:
-				route, exists := g.Routes[routeKeyForKind(ref.Kind, ref.Nsname)]
+			case isRoute:
+				route, exists := g.Routes[routeKey]
 				if !exists {
 					continue
 				}
 
 				attachPolicyToRoute(policy, route, validator, ctlrName, logger)
-			case kinds.Service:
+			case ref.Kind == kinds.Service:
 				svc, exists := g.ReferencedServices[ref.Nsname]
 				if !exists {
 					continue
@@ -497,13 +499,8 @@ func attachPolicyToRoute(
 ) {
 	var effectiveGateways []types.NamespacedName
 
-	kind := v1.Kind(kinds.HTTPRoute)
-	if route.RouteType == RouteTypeGRPC {
-		kind = kinds.GRPCRoute
-	}
-
 	routeNsName := types.NamespacedName{Namespace: route.Source.GetNamespace(), Name: route.Source.GetName()}
-	ancestorRef := createParentReference(v1.GroupName, kind, routeNsName)
+	ancestorRef := createParentReference(routeGroup(route.RouteType), convertRouteType(route.RouteType), routeNsName)
 
 	// Check ancestor limit
 	isFull := ngfPolicyAncestorsFull(policy, ctlrName)
@@ -769,7 +766,7 @@ func processPolicies(
 		var conds []conditions.Condition
 
 		targetRefs := make([]PolicyTargetRef, 0, len(policy.GetTargetRefs()))
-		targetedRoutes := make(map[types.NamespacedName]*L7Route)
+		targetedRoutes := make(map[RouteKey]*L7Route)
 
 		for _, ref := range policy.GetTargetRefs() {
 			refNsName := types.NamespacedName{Name: string(ref.Name), Namespace: policy.GetNamespace()}
@@ -779,9 +776,10 @@ func processPolicies(
 				if !gatewayExists(refNsName, gws) {
 					continue
 				}
-			case hrGroupKind, grpcGroupKind:
-				if route, exists := routes[routeKeyForKind(ref.Kind, refNsName)]; exists {
-					targetedRoutes[client.ObjectKeyFromObject(route.Source)] = route
+			case hrGroupKind, grpcGroupKind, mcpGroupKind:
+				routeKey, _ := RouteKeyForKind(ref.Kind, refNsName)
+				if route, exists := routes[routeKey]; exists {
+					targetedRoutes[routeKey] = route
 				} else {
 					continue
 				}
@@ -873,7 +871,7 @@ func validatePayloadProcessorRefs(
 }
 
 func checkTargetRoutesForOverlap(
-	targetedRoutes map[types.NamespacedName]*L7Route,
+	targetedRoutes map[RouteKey]*L7Route,
 	graphRoutes map[RouteKey]*L7Route,
 ) []conditions.Condition {
 	var conds []conditions.Condition
@@ -884,12 +882,20 @@ func checkTargetRoutesForOverlap(
 		// If so, deny the policy.
 		gatewayHostPortPaths := buildGatewayHostPortPaths(targetedRoute)
 
-		for _, route := range graphRoutes {
-			if _, ok := targetedRoutes[client.ObjectKeyFromObject(route.Source)]; ok {
+		for routeKey, route := range graphRoutes {
+			if _, ok := targetedRoutes[routeKey]; ok {
 				continue
 			}
 
-			if cond := checkForRouteOverlap(route, gatewayHostPortPaths); cond != nil {
+			// Routes in different namespaces may share a path without a conflict, unless one is an MCPRoute:
+			// the MCP location on a shared path would get the other route's policies, such as a
+			// ProxySettingsPolicy that duplicates the MCP proxy directives.
+			lookupNamespace := route.Source.GetNamespace()
+			if route.RouteType == RouteTypeMCP || targetedRoute.RouteType == RouteTypeMCP {
+				lookupNamespace = targetedRoute.Source.GetNamespace()
+			}
+
+			if cond := checkForRouteOverlap(route, lookupNamespace, gatewayHostPortPaths); cond != nil {
 				conds = append(conds, *cond)
 			}
 		}
@@ -902,7 +908,13 @@ func checkTargetRoutesForOverlap(
 // namespace/gateway-name:hostname:port/path combination as a targeted route in the policy.
 // It only reads from the gatewayHostPortPaths map — it does not mutate it.
 // This prevents two unrelated non-targeted routes from triggering a false-positive conflict.
-func checkForRouteOverlap(route *L7Route, gatewayHostPortPaths gatewayHostPortPathIndex) *conditions.Condition {
+// The targeted route's entries are looked up in lookupNamespace, which is the namespace of the targeted route
+// when the route conflicts with it even if it is in another namespace.
+func checkForRouteOverlap(
+	route *L7Route,
+	lookupNamespace string,
+	gatewayHostPortPaths gatewayHostPortPathIndex,
+) *conditions.Condition {
 	currentRouteName := fmt.Sprintf("%s/%s", route.Source.GetNamespace(), route.Source.GetName())
 
 	for _, parentRef := range route.ParentRefs {
@@ -916,7 +928,7 @@ func checkForRouteOverlap(route *L7Route, gatewayHostPortPaths gatewayHostPortPa
 								// attached directly to a Gateway and those attached via ListenerSet.
 								if val, ok := findOverlappingGatewayHostPortPath(
 									gatewayHostPortPaths,
-									route.Source.GetNamespace(),
+									lookupNamespace,
 									parentRef.GatewayNsName,
 									hostname,
 									listenerAttachment.Port,
@@ -927,6 +939,14 @@ func checkForRouteOverlap(route *L7Route, gatewayHostPortPaths gatewayHostPortPa
 											"Route %q shares a namespace/gateway-name:hostname:port/path combination with this target",
 										val, currentRouteName,
 									)
+									if route.Source.GetNamespace() != lookupNamespace {
+										msg = fmt.Sprintf(
+											"Policy cannot be applied to target %q since %s %q in a different namespace "+
+												"shares a gateway-name:hostname:port/path combination with this target, "+
+												"and policies on a path shared with an MCPRoute apply to every route on that path",
+											val, convertRouteType(route.RouteType), currentRouteName,
+										)
+									}
 									cond := conditions.NewPolicyNotAcceptedTargetConflict(msg)
 
 									return &cond
@@ -1125,8 +1145,9 @@ func addPolicyAffectedStatusToTargetRefs(
 			continue
 		}
 		for _, ref := range policy.TargetRefs {
-			switch ref.Kind {
-			case kinds.Gateway:
+			routeKey, isRoute := RouteKeyForKind(ref.Kind, ref.Nsname)
+			switch {
+			case ref.Kind == kinds.Gateway:
 				if !gatewayExists(ref.Nsname, gws) {
 					continue
 				}
@@ -1138,8 +1159,7 @@ func addPolicyAffectedStatusToTargetRefs(
 				// set the policy status on the Gateway.
 				policyKind := policyKey.GVK.Kind
 				addStatusToTargetRefs(policyKind, &gw.Conditions)
-			case kinds.HTTPRoute, kinds.GRPCRoute:
-				routeKey := routeKeyForKind(ref.Kind, ref.Nsname)
+			case isRoute:
 				l7route, exists := routes[routeKey]
 				if !exists {
 					continue

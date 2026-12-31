@@ -128,7 +128,12 @@ type proxySettings struct {
 	Plus                    bool
 }
 
-func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool, cacheZoneName string) proxySettings {
+func getProxySettings(
+	psp *ngfAPI.ProxySettingsPolicy,
+	plus bool,
+	cacheZoneName string,
+	skipCaching bool,
+) proxySettings {
 	spec := psp.Spec
 	settings := proxySettings{Plus: plus}
 
@@ -140,7 +145,7 @@ func getProxySettings(psp *ngfAPI.ProxySettingsPolicy, plus bool, cacheZoneName 
 		settings = getTimeoutSettings(spec.Timeout, settings)
 	}
 
-	if spec.Caching != nil {
+	if spec.Caching != nil && !skipCaching {
 		settings = getCachingSettings(psp, spec.Caching, cacheZoneName, settings)
 	}
 
@@ -330,7 +335,7 @@ func (g Generator) GenerateForHTTP(pols []policies.Policy) policies.GenerateResu
 			normalPolicies = append(normalPolicies, pol)
 		}
 	}
-	files = append(files, generate(normalPolicies, g.plus, g.cacheZoneName)...)
+	files = append(files, generate(normalPolicies, g.plus, g.cacheZoneName, false)...)
 
 	return files
 }
@@ -341,19 +346,90 @@ func isHTTPContextOnly(psp *ngfAPI.ProxySettingsPolicy) bool {
 }
 
 // GenerateForLocation generates policy configuration for a normal location block.
-func (g Generator) GenerateForLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
-	return generate(pols, g.plus, g.cacheZoneName)
+func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Location) policies.GenerateResultFiles {
+	return g.generateForLocation(pols, location)
 }
 
 // GenerateForInternalLocation generates policy configuration for an internal location block.
-func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
-	return generate(pols, g.plus, g.cacheZoneName)
+func (g Generator) GenerateForInternalLocation(
+	pols []policies.Policy,
+	location http.Location,
+) policies.GenerateResultFiles {
+	return g.generateForLocation(pols, location)
 }
 
+func (g Generator) generateForLocation(pols []policies.Policy, location http.Location) policies.GenerateResultFiles {
+	switch location.MCPLocation {
+	case http.MCPLocationNone:
+		return generate(pols, g.plus, g.cacheZoneName, false)
+	case http.MCPLocationMemberList:
+		// The timeouts of a member list location are tied to the aggregator's list deadline, and the aggregator
+		// reads the list responses from memory, so ProxySettingsPolicies don't apply. The template sets its
+		// buffering and timeouts instead.
+		return nil
+	case http.MCPLocationProxy, http.MCPLocationMemberCall:
+		return append(generate(pols, g.plus, g.cacheZoneName, true), mcpDefaultsFiles(pols)...)
+	default:
+		// Aggregator and redirect locations don't proxy, so they don't need the MCP proxy defaults.
+		return generate(pols, g.plus, g.cacheZoneName, true)
+	}
+}
+
+// mcpDefaultsFiles returns an include file for each MCP proxy default that no ProxySettingsPolicy on the location
+// replaces. Each directive must be set only once in a location.
+func mcpDefaultsFiles(pols []policies.Policy) policies.GenerateResultFiles {
+	bufferingReplaced, readTimeoutReplaced := mcpDefaultsReplaced(pols)
+
+	var files policies.GenerateResultFiles
+	if !bufferingReplaced {
+		// Buffering is off so that streamed (SSE) responses aren't delayed.
+		files = append(files, policies.File{
+			Name:    "MCPProxyDefaults_buffering.conf",
+			Content: []byte("proxy_buffering off;\n"),
+		})
+	}
+	if !readTimeoutReplaced {
+		// The read timeout is long enough for idle streamed (SSE) responses.
+		files = append(files, policies.File{
+			Name:    "MCPProxyDefaults_read_timeout.conf",
+			Content: []byte("proxy_read_timeout " + mcpReadTimeout + ";\n"),
+		})
+	}
+
+	return files
+}
+
+// mcpReadTimeout is the default proxy_read_timeout of MCP locations.
+const mcpReadTimeout = "1h"
+
+// mcpDefaultsReplaced reports whether the ProxySettingsPolicies set proxy buffering or the read timeout. On an
+// MCP location these replace the MCP defaults.
+func mcpDefaultsReplaced(pols []policies.Policy) (buffering, readTimeout bool) {
+	for _, pol := range pols {
+		psp, ok := pol.(*ngfAPI.ProxySettingsPolicy)
+		if !ok {
+			continue
+		}
+
+		if psp.Spec.Buffering != nil && psp.Spec.Buffering.Disable != nil {
+			buffering = true
+		}
+
+		if psp.Spec.Timeout != nil && psp.Spec.Timeout.Read != nil {
+			readTimeout = true
+		}
+	}
+
+	return buffering, readTimeout
+}
+
+// generate generates the include files of the ProxySettingsPolicies. Caching is not supported for MCPRoute,
+// so an MCP location gets its own include file without the caching settings for a policy with caching.
 func generate(
 	pols []policies.Policy,
 	plus bool,
 	cacheZoneName string,
+	mcp bool,
 ) policies.GenerateResultFiles {
 	files := make(policies.GenerateResultFiles, 0, len(pols))
 
@@ -363,8 +439,11 @@ func generate(
 			continue
 		}
 
-		settings := getProxySettings(psp, plus, cacheZoneName)
+		settings := getProxySettings(psp, plus, cacheZoneName, mcp)
 		filename := fmt.Sprintf("ProxySettingsPolicy_%s_%s.conf", psp.Namespace, psp.Name)
+		if mcp && psp.Spec.Caching != nil {
+			filename = fmt.Sprintf("ProxySettingsPolicy_%s_%s_mcp.conf", psp.Namespace, psp.Name)
+		}
 
 		files = append(files, policies.File{
 			Name:    filename,

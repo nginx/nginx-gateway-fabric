@@ -39,6 +39,30 @@ type MisdirectedRequestVars struct {
 
 type LocationType string
 
+// MCPLocationKind is the kind of location that serves MCPRoute traffic.
+type MCPLocationKind string
+
+const (
+	// MCPLocationNone is a location that doesn't serve MCPRoute traffic.
+	MCPLocationNone MCPLocationKind = ""
+	// MCPLocationProxy is a location that proxies to the single member of an MCPRoute rule.
+	MCPLocationProxy MCPLocationKind = "proxy"
+	// MCPLocationAggregator is a location that serves the members of an MCPRoute rule through the mcp-aggregator
+	// module. It doesn't proxy.
+	MCPLocationAggregator MCPLocationKind = "aggregator"
+	// MCPLocationRedirect is an external location that redirects to the internal locations of a path that an
+	// MCPRoute shares. It doesn't proxy.
+	MCPLocationRedirect MCPLocationKind = "redirect"
+	// MCPLocationMemberCall is an internal location that the aggregator redirects the requests other than
+	// list requests of a member to.
+	MCPLocationMemberCall MCPLocationKind = "member-call"
+	// MCPLocationMemberList is an internal location that the aggregator sends the list requests of a member to.
+	// Its buffering and timeouts are tied to the aggregator's list deadline, so ProxySettingsPolicies don't apply
+	// to it. The other policies of the rule (AccessPolicy, ClientSettingsPolicy, ObservabilityPolicy and
+	// SnippetsPolicy) apply as they do to the member call locations.
+	MCPLocationMemberList MCPLocationKind = "member-list"
+)
+
 const (
 	// InternalLocationType defines an internal location that is only accessible within NGINX.
 	InternalLocationType LocationType = "internal"
@@ -118,6 +142,9 @@ type Location struct {
 	// guardrails backend attached to a Gateway without a resolver is rejected during policy
 	// resolution and never reaches config generation.
 	GuardrailsProxyPassVar string
+	// MCPLocation is the kind of MCPRoute location this is, if any. Policy generators use it, because they run
+	// before the MCP configuration of the location is set.
+	MCPLocation MCPLocationKind
 	// ResponseHeaders are custom response headers to be sent.
 	ResponseHeaders ResponseHeaders
 	// ProxySetHeaders are headers to set when proxying requests upstream.
@@ -402,10 +429,10 @@ type MCPConfig struct {
 	// CredentialVar is the name, without $, of the variable that holds the Authorization header value of the
 	// proxied request. When empty, the member has no credential.
 	CredentialVar string
-	// ReadTimeout renders proxy_read_timeout, which must be long enough for streamed (SSE) responses.
-	ReadTimeout string
-	// ConnectTimeout, when set, renders proxy_connect_timeout and proxy_send_timeout.
-	ConnectTimeout string
+	// ListTimeout, when set, renders proxy_buffering off and the connect, send and read timeouts of a member list
+	// location, which must not outlive the aggregator's list deadline. ProxySettingsPolicies don't apply to these.
+	// Other locations get proxy_buffering and proxy_read_timeout from their ProxySettingsPolicy includes.
+	ListTimeout string
 	// ClearAuthorization clears the Authorization header if it's not needed by MCP or JWT auth.
 	ClearAuthorization bool
 }

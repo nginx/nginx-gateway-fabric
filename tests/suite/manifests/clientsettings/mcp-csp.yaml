@@ -1,0 +1,24 @@
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ClientSettingsPolicy
+metadata:
+  name: mcp-csp
+spec:
+  targetRef:
+    group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp
+  body:
+    maxSize: "100"
+---
+# The aggregator location of mcp-members keeps its own client_body_buffer_size; the member call locations get 8k.
+apiVersion: gateway.nginx.org/v1alpha1
+kind: ClientSettingsPolicy
+metadata:
+  name: mcp-members-csp
+spec:
+  targetRef:
+    group: gateway.nginx.org
+    kind: MCPRoute
+    name: mcp-members
+  body:
+    bufferSize: 8k

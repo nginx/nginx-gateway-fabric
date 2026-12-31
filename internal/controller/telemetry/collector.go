@@ -237,10 +237,10 @@ func countPolicyTargetRefs(policy *graph.Policy) (gatewayTargetRefCount int64, r
 	}
 
 	for _, targetRef := range policy.TargetRefs {
-		switch targetRef.Kind {
-		case kinds.Gateway:
+		switch {
+		case targetRef.Kind == kinds.Gateway:
 			gatewayTargetRefCount++
-		case kinds.HTTPRoute, kinds.GRPCRoute:
+		case graph.IsRouteKind(targetRef.Kind):
 			routeTargetRefCount++
 		}
 	}

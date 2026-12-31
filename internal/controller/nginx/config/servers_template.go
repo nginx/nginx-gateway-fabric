@@ -398,11 +398,12 @@ server {
                 {{- else if $l.MCP.ClearAuthorization }}
         proxy_set_header Authorization "";
                 {{- end }}
+        proxy_cache off;
+                {{- if $l.MCP.ListTimeout }}
         proxy_buffering off;
-        proxy_read_timeout {{ $l.MCP.ReadTimeout }};
-                {{- if $l.MCP.ConnectTimeout }}
-        proxy_connect_timeout {{ $l.MCP.ConnectTimeout }};
-        proxy_send_timeout {{ $l.MCP.ConnectTimeout }};
+        proxy_read_timeout {{ $l.MCP.ListTimeout }};
+        proxy_connect_timeout {{ $l.MCP.ListTimeout }};
+        proxy_send_timeout {{ $l.MCP.ListTimeout }};
                 {{- end }}
                 {{- /* An internal redirect keeps $mcp_member, so the target location could read the credential. */}}
         proxy_ignore_headers X-Accel-Redirect;

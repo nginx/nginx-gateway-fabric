@@ -50,6 +50,7 @@ func TestResolveEffectivePayloadProcessors(t *testing.T) {
 		gwPolicy     *Policy
 		expEffective *Policy
 		name         string
+		routeType    RouteType
 	}{
 		{
 			name:         "route-attached processor wins over gateway-attached processor",
@@ -75,6 +76,20 @@ func TestResolveEffectivePayloadProcessors(t *testing.T) {
 			gwPolicy:     nil,
 			expEffective: nil,
 		},
+		{
+			name:         "mcp route; gateway-attached processor does not apply",
+			routeType:    RouteTypeMCP,
+			routePolicy:  nil,
+			gwPolicy:     gwPolicy,
+			expEffective: nil,
+		},
+		{
+			name:         "grpc route; no processor applies",
+			routeType:    RouteTypeGRPC,
+			routePolicy:  nil,
+			gwPolicy:     gwPolicy,
+			expEffective: nil,
+		},
 	}
 
 	for _, test := range tests {
@@ -88,8 +103,13 @@ func TestResolveEffectivePayloadProcessors(t *testing.T) {
 			}
 			gateways := map[types.NamespacedName]*Gateway{gwNsName: gateway}
 
+			routeType := test.routeType
+			if routeType == "" {
+				routeType = RouteTypeHTTP
+			}
+
 			route := &L7Route{
-				RouteType: RouteTypeHTTP,
+				RouteType: routeType,
 				ParentRefs: []ParentRef{
 					{GatewayNsName: gwNsName, Attachment: &ParentRefAttachmentStatus{Attached: true}},
 				},
@@ -99,7 +119,7 @@ func TestResolveEffectivePayloadProcessors(t *testing.T) {
 			}
 			routeKey := RouteKey{
 				NamespacedName: types.NamespacedName{Namespace: testNs, Name: "route"},
-				RouteType:      RouteTypeHTTP,
+				RouteType:      routeType,
 			}
 			routes := map[RouteKey]*L7Route{routeKey: route}
 
@@ -1461,8 +1481,8 @@ func TestPayloadProcessorGateways(t *testing.T) {
 	}
 
 	routes := map[RouteKey]*L7Route{
-		routeKeyForKind(kinds.HTTPRoute, httpRouteNsName): routeWithParents(gw1, gw2),
-		routeKeyForKind(kinds.GRPCRoute, grpcRouteNsName): routeWithParents(gw2, gw3),
+		{RouteType: RouteTypeHTTP, NamespacedName: httpRouteNsName}: routeWithParents(gw1, gw2),
+		{RouteType: RouteTypeGRPC, NamespacedName: grpcRouteNsName}: routeWithParents(gw2, gw3),
 	}
 
 	gatewayRef := func(gw types.NamespacedName) PolicyTargetRef {
@@ -1577,7 +1597,7 @@ func TestPayloadProcessorGatewaysUnattachedParentSkipped(t *testing.T) {
 		},
 	}
 	routes := map[RouteKey]*L7Route{
-		routeKeyForKind(kinds.HTTPRoute, routeNsName): route,
+		{RouteType: RouteTypeHTTP, NamespacedName: routeNsName}: route,
 	}
 
 	policy := &Policy{

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -405,6 +406,78 @@ var _ = Describe("ClientSettingsPolicy", Ordered, Label("functional", "cspolicy"
 				nsname := types.NamespacedName{Name: "target-conflict-csp", Namespace: namespace}
 				Expect(waitForCSPolicyStatus(nsname, framework.PolicyAccepted)).To(Succeed())
 			})
+		})
+	})
+
+	Context("MCPRoute: a ClientSettingsPolicy limiting the body size targets an MCPRoute", Label("mcp-route"), func() {
+		files := []string{
+			"clientsettings/mcp-route.yaml",
+			"clientsettings/mcp-csp.yaml",
+		}
+		var mcp mcpClient
+
+		BeforeAll(func() {
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+			Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+			mcp = mcpClient{port: helpers.BuildPortFwdPort(80, portFwdPort)}
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+		})
+
+		nsName := func(name string) types.NamespacedName {
+			return types.NamespacedName{Name: name, Namespace: namespace}
+		}
+
+		It("is Accepted with the MCPRoute as ancestor, and the MCPRoute reports ClientSettingsPolicyAffected", func() {
+			expectMCPPolicyAffected(&ngfAPI.ClientSettingsPolicy{}, nsName("mcp-csp"), nsName("mcp"),
+				"ClientSettingsPolicyAffected")
+		})
+
+		It("returns 413 to an MCP request with a body over the limit and serves a smaller one", func() {
+			const host = "mcp.example.com"
+			mcp.expectServedBy(host, "/mcp", "mcp-server", nil)
+
+			large := fmt.Appendf(nil, `{"jsonrpc":"2.0","id":"big","method":"tools/list","params":{"pad":%q}}`,
+				strings.Repeat("x", 200))
+			Eventually(func(g Gomega) {
+				resp := mcp.send(host, "/mcp", "tools/list", large, nil)
+				g.Expect(resp.err).ToNot(HaveOccurred())
+				g.Expect(resp.status).To(Equal(http.StatusRequestEntityTooLarge), "body: %s", resp.body)
+			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
+		})
+
+		It("keeps the aggregator's body buffer size on a rule with multiple members, and applies the policy's "+
+			"to the member call locations", func() {
+			const host = "mcp-members.example.com"
+
+			expectMCPPolicyAffected(&ngfAPI.ClientSettingsPolicy{}, nsName("mcp-members-csp"), nsName("mcp-members"),
+				"ClientSettingsPolicyAffected")
+
+			By("checking tools/list merges the tools of both members")
+			Eventually(func(g Gomega) {
+				resp := mcp.send(host, "/mcp", "tools/list", newJSONRPCBody("tools/list"), nil)
+				g.Expect(resp.err).ToNot(HaveOccurred())
+				g.Expect(resp.status).To(Equal(http.StatusOK))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"a__mcp-server_echo"`))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"b__mcp-server-b_echo"`))
+			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(time.Second).Should(Succeed())
+
+			By("checking the aggregator location sets client_body_buffer_size once, to its own value, and each " +
+				"member call location has the policy's")
+			// The route can be served before the policy is in the config, so poll until it is.
+			Eventually(func(g Gomega) {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				g.Expect(directiveValues(mcpLocationDirectives(g, conf, host), "client_body_buffer_size")).
+					To(Equal([]string{"1m"}))
+
+				for _, member := range []string{"-member0-call", "-member1-call"} {
+					directives := mcpMemberLocationDirectives(g, conf, host, member)
+					g.Expect(directiveValues(directives, "client_body_buffer_size")).To(Equal([]string{"8k"}), member)
+				}
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
 		})
 	})
 })

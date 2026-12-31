@@ -85,10 +85,8 @@ const (
 
 	// mcpProtocolVersion is the only MCP-Protocol-Version that MCPRoute locations accept.
 	mcpProtocolVersion = "2026-07-28"
-	// mcpReadTimeout is the proxy_read_timeout of MCPRoute members. It is long enough for streamed (SSE) responses.
-	mcpReadTimeout = "1h"
-	// mcpListReadTimeout is the proxy_read_timeout of the list requests that the aggregator sends to members.
-	mcpListReadTimeout = "10s"
+	// mcpListTimeout is the connect, send and read timeout of the list requests that the aggregator sends to members.
+	mcpListTimeout = "10s"
 	// mcpListSuffix and mcpCallSuffix name the internal list and call locations of a member.
 	mcpListSuffix = "list"
 	mcpCallSuffix = "call"
@@ -634,7 +632,7 @@ func createLocations(
 			)
 		}
 
-		locs = append(locs, createMCPMemberLocations(rule, keepAliveCheck, disableBaseProxySetHeaders)...)
+		locs = append(locs, createMCPMemberLocations(rule, generator, keepAliveCheck, disableBaseProxySetHeaders)...)
 	}
 
 	locs = append(locs, createOIDCLocations(server.PathRules)...)
@@ -720,8 +718,9 @@ func createInternalLocationsForRule(
 
 		if !r.Inference {
 			intLocation, match = initializeInternalMatchLocation(pathRuleIdx, matchRuleIdx, r.Match, r.GRPC)
+			intLocation.MCPLocation = mcpMatchLocationKind(r)
 			intLocation.Includes = createIncludesFromPolicyGenerateResult(
-				generator.GenerateForInternalLocation(rule.Policies),
+				generator.GenerateForInternalLocation(rule.Policies, intLocation),
 			)
 			intLocation = updateLocation(
 				r,
@@ -773,7 +772,7 @@ func createInternalLocationsForRule(
 				if multipleBackends {
 					intSplitClientsLocation := initializeInternalInferenceSplitClientsLocation(bgName)
 					intSplitClientsLocation.Includes = createIncludesFromPolicyGenerateResult(
-						generator.GenerateForInternalLocation(rule.Policies),
+						generator.GenerateForInternalLocation(rule.Policies, intSplitClientsLocation),
 					)
 					intSplitClientsLocation.Rewrites = append(
 						intSplitClientsLocation.Rewrites,
@@ -895,10 +894,10 @@ func appendInferenceBackendLocations(
 		intLoc := http.Location{
 			Path: createInternalInferenceBackendPath(bgName, backendIdx),
 			Type: http.InternalLocationType,
-			Includes: createIncludesFromPolicyGenerateResult(
-				generator.GenerateForInternalLocation(rule.Policies),
-			),
 		}
+		intLoc.Includes = createIncludesFromPolicyGenerateResult(
+			generator.GenerateForInternalLocation(rule.Policies, intLoc),
+		)
 
 		singleBackendRule := r
 		singleBackendRule.BackendGroup.Backends = []dataplane.Backend{b}
@@ -1055,6 +1054,40 @@ func ruleHasGRPC(rule dataplane.PathRule) bool {
 	})
 }
 
+// ruleHasMCP reports whether any match rule proxies to a member of an MCPRoute.
+func ruleHasMCP(rule dataplane.PathRule) bool {
+	return slices.ContainsFunc(rule.MatchRules, func(mr dataplane.MatchRule) bool {
+		return mr.MCP != nil
+	})
+}
+
+// mcpExternalLocationKind returns the MCP location kind of the external locations of a path rule. A redirect location
+// is marked if any match on the path is an MCPRoute. Caching is not configured for MCPRoutes, so the cache zone may
+// not exist, and the redirect location must not get the caching settings of a ProxySettingsPolicy on the MCPRoute.
+func mcpExternalLocationKind(rule dataplane.PathRule, locType http.LocationType) http.MCPLocationKind {
+	if !ruleHasMCP(rule) {
+		return http.MCPLocationNone
+	}
+
+	if locType == http.RedirectLocationType || len(rule.MatchRules) != 1 {
+		return http.MCPLocationRedirect
+	}
+
+	return mcpMatchLocationKind(rule.MatchRules[0])
+}
+
+// mcpMatchLocationKind returns the MCP location kind of the location that serves a match rule.
+func mcpMatchLocationKind(matchRule dataplane.MatchRule) http.MCPLocationKind {
+	switch {
+	case matchRule.MCP == nil:
+		return http.MCPLocationNone
+	case len(matchRule.MCP.Members) > 1:
+		return http.MCPLocationAggregator
+	default:
+		return http.MCPLocationProxy
+	}
+}
+
 // ruleHasInference reports whether any match rule routes to an inference backend.
 func ruleHasInference(rule dataplane.PathRule) bool {
 	return slices.ContainsFunc(rule.MatchRules, func(mr dataplane.MatchRule) bool {
@@ -1154,6 +1187,7 @@ func initializeExternalLocations(
 	extLocations := make([]http.Location, 0, 2)
 	locType := getLocationTypeForPathRule(rule)
 	externalLocPath := createPath(rule)
+	mcpKind := mcpExternalLocationKind(rule, locType)
 
 	// If the path type is Prefix and doesn't contain a trailing slash, then we need a second location
 	// that handles the Exact prefix case (if it doesn't already exist), and the first location is updated
@@ -1174,22 +1208,25 @@ func initializeExternalLocations(
 
 		if !trailingSlashPrefixPathExists {
 			externalLocTrailing := http.Location{
-				Path: externalLocPath + "/",
-				Type: locType,
+				Path:        externalLocPath + "/",
+				Type:        locType,
+				MCPLocation: mcpKind,
 			}
 			extLocations = append(extLocations, externalLocTrailing)
 		}
 		if !exactPathExists {
 			externalLocExact := http.Location{
-				Path: exactPath(rule.Path),
-				Type: locType,
+				Path:        exactPath(rule.Path),
+				Type:        locType,
+				MCPLocation: mcpKind,
 			}
 			extLocations = append(extLocations, externalLocExact)
 		}
 	} else {
 		externalLoc := http.Location{
-			Path: externalLocPath,
-			Type: locType,
+			Path:        externalLocPath,
+			Type:        locType,
+			MCPLocation: mcpKind,
 		}
 		extLocations = []http.Location{externalLoc}
 	}
@@ -1387,6 +1424,8 @@ func updateLocationGuardrails(
 }
 
 // updateLocationMCP applies the settings for the MCP traffic of an MCPRoute rule, if present.
+// The proxy buffering and read timeout defaults of a location that proxies to a member are set by the
+// ProxySettingsPolicy generator, because a ProxySettingsPolicy on the MCPRoute can replace them.
 func updateLocationMCP(location http.Location, matchRule dataplane.MatchRule) http.Location {
 	mcp := matchRule.MCP
 	if mcp == nil {
@@ -1405,7 +1444,7 @@ func updateLocationMCP(location http.Location, matchRule dataplane.MatchRule) ht
 		member = mcp.Members[0]
 	}
 
-	location.MCP = createMCPMemberConfig(member, mcpReadTimeout, !claimSetsAuthorization(location))
+	location.MCP = createMCPMemberConfig(member, !claimSetsAuthorization(location))
 	if location.MCP.CredentialVar != "" {
 		// The credential is the only Authorization header the member receives.
 		for _, authZ := range authZConfigs(location) {
@@ -1418,8 +1457,8 @@ func updateLocationMCP(location http.Location, matchRule dataplane.MatchRule) ht
 
 // createMCPMemberConfig returns the settings for proxying to a member. A member without a credential gets no
 // Authorization header if clearAuthorization is set.
-func createMCPMemberConfig(member dataplane.MCPMember, readTimeout string, clearAuthorization bool) *http.MCPConfig {
-	cfg := &http.MCPConfig{ReadTimeout: readTimeout}
+func createMCPMemberConfig(member dataplane.MCPMember, clearAuthorization bool) *http.MCPConfig {
+	cfg := &http.MCPConfig{}
 	if member.CredentialFileID == "" {
 		cfg.ClearAuthorization = clearAuthorization
 		return cfg
@@ -1458,9 +1497,12 @@ func createMCPAggregator(location http.Location, matchRule dataplane.MatchRule) 
 }
 
 // createMCPMemberLocations creates the internal locations that the aggregator sends the list requests and redirects
-// the other requests of each member to, for the rules with multiple members.
+// the other requests of each member to, for the rules with multiple members. The member locations get the rule's
+// policies like other internal locations. ProxySettingsPolicies apply only to the call locations, because the
+// timeouts of the list locations are tied to the aggregator's list deadline.
 func createMCPMemberLocations(
 	rule dataplane.PathRule,
+	generator policies.Generator,
 	keepAliveCheck keepAliveChecker,
 	disableBaseProxySetHeaders []string,
 ) []http.Location {
@@ -1490,18 +1532,27 @@ func createMCPMemberLocations(
 			member.BackendGroup.Backends = []dataplane.Backend{r.BackendGroup.Backends[i]}
 
 			for _, suffix := range []string{mcpListSuffix, mcpCallSuffix} {
-				loc := http.Location{Path: createInternalMCPMemberPath(group, i, suffix), Type: http.InternalLocationType}
+				loc := http.Location{
+					Path:        createInternalMCPMemberPath(group, i, suffix),
+					Type:        http.InternalLocationType,
+					MCPLocation: http.MCPLocationMemberCall,
+				}
+				if suffix == mcpListSuffix {
+					loc.MCPLocation = http.MCPLocationMemberList
+				}
+				loc.Includes = createIncludesFromPolicyGenerateResult(
+					generator.GenerateForInternalLocation(rule.Policies, loc),
+				)
 				loc = updateLocationRewriteFilter(loc, member.Filters.RequestURLRewrite, rule)
 				loc = updateLocationProxySettings(loc, member, false, false, keepAliveCheck, disableBaseProxySetHeaders)
 				// The member locations proxy for the aggregator, so the location snippets apply to them as well.
-				loc.Includes = createIncludesFromLocationSnippetsFilters(r.Filters.SnippetsFilters)
-				loc.MCP = createMCPMemberConfig(m, mcpReadTimeout, clearAuthorization)
+				loc.Includes = append(loc.Includes, createIncludesFromLocationSnippetsFilters(r.Filters.SnippetsFilters)...)
+				loc.MCP = createMCPMemberConfig(m, clearAuthorization)
 				if suffix == mcpListSuffix {
 					// The aggregator parses list responses, so they must not be compressed.
 					loc.ProxySetHeaders = forceStripAcceptEncoding(loc.ProxySetHeaders)
 					// The member request must not outlive the aggregator's list deadline.
-					loc.MCP.ReadTimeout = mcpListReadTimeout
-					loc.MCP.ConnectTimeout = mcpListReadTimeout
+					loc.MCP.ListTimeout = mcpListTimeout
 				}
 
 				locs = append(locs, loc)

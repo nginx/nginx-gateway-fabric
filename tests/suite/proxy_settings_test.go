@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	core "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -890,6 +895,138 @@ var _ = Describe("ProxySettingsPolicy", Ordered, Label("functional", "proxy-sett
 				ValueSubstringAllowed: true,
 				File:                  fmt.Sprintf("%s_caching-proxy-settings_cache_purge_geo.conf", filePrefix),
 			})).To(Succeed())
+		})
+	})
+
+	Context("MCPRoute: ProxySettingsPolicies target MCPRoutes", Label("mcp-route"), func() {
+		files := []string{
+			"proxy-settings-policy/mcp-route.yaml",
+			"proxy-settings-policy/mcp-proxy-settings.yaml",
+		}
+		var mcp mcpClient
+
+		BeforeAll(func() {
+			Expect(resourceManager.ApplyFromFiles(files, namespace)).To(Succeed())
+			Expect(resourceManager.WaitForAppsToBeReady(namespace)).To(Succeed())
+			mcp = mcpClient{port: helpers.BuildPortFwdPort(80, portFwdPort)}
+		})
+
+		AfterAll(func() {
+			Expect(resourceManager.DeleteFromFiles(files, namespace)).To(Succeed())
+		})
+
+		nsName := func(name string) types.NamespacedName {
+			return types.NamespacedName{Name: name, Namespace: namespace}
+		}
+
+		It("are Accepted with the MCPRoute as ancestor, and each MCPRoute reports ProxySettingsPolicyAffected", func() {
+			expectMCPPolicyAffected(&ngfAPI.ProxySettingsPolicy{}, nsName("mcp-timeout"), nsName("mcp-timeout"),
+				"ProxySettingsPolicyAffected")
+			expectMCPPolicyAffected(&ngfAPI.ProxySettingsPolicy{}, nsName("mcp-caching"), nsName("mcp-caching"),
+				"ProxySettingsPolicyAffected")
+			expectMCPPolicyAffected(&ngfAPI.ProxySettingsPolicy{}, nsName("mcp-members"), nsName("mcp-members"),
+				"ProxySettingsPolicyAffected")
+		})
+
+		It("applies to the member call locations of a rule with multiple members, while the member list "+
+			"locations keep their fixed timeouts", func() {
+			const host = "mcp-members.example.com"
+
+			By("checking tools/list merges the tools of both members")
+			Eventually(func(g Gomega) {
+				resp := mcp.send(host, "/mcp", "tools/list", newJSONRPCBody("tools/list"), nil)
+				g.Expect(resp.err).ToNot(HaveOccurred())
+				g.Expect(resp.status).To(Equal(http.StatusOK))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"a__mcp-server_echo"`))
+				g.Expect(string(resp.body)).To(ContainSubstring(`"name":"b__mcp-server-b_echo"`))
+			}).WithTimeout(timeoutConfig.RequestTimeout).WithPolling(time.Second).Should(Succeed())
+
+			By("checking each member call location has the policy's values, each once, and no caching, and each " +
+				"member list location keeps buffering off and the 10s list timeouts")
+			// The route can be served before the policy is in the config, so poll until it is.
+			Eventually(func(g Gomega) {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+
+				for _, member := range []string{"-member0-call", "-member1-call"} {
+					directives := mcpMemberLocationDirectives(g, conf, host, member)
+					g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"on"}), member)
+					g.Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"3s"}), member)
+					g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"30s"}), member)
+					g.Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"4s"}), member)
+					g.Expect(directiveValues(directives, "proxy_cache")).To(Equal([]string{"off"}), member)
+				}
+
+				for _, member := range []string{"-member0-list", "-member1-list"} {
+					directives := mcpMemberLocationDirectives(g, conf, host, member)
+					g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}), member)
+					g.Expect(directiveValues(directives, "proxy_connect_timeout")).To(Equal([]string{"10s"}), member)
+					g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"10s"}), member)
+					g.Expect(directiveValues(directives, "proxy_send_timeout")).To(Equal([]string{"10s"}), member)
+				}
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
+		})
+
+		It("replaces the MCP buffering and read timeout defaults, each directive once, and closes an idle "+
+			"subscriptions/listen stream after the policy's read timeout", func() {
+			const host = "mcp-timeout.example.com"
+			mcp.expectServedBy(host, "/mcp", "mcp-server", nil)
+
+			By("checking the location has proxy_buffering off and proxy_read_timeout 5s, each once")
+			Eventually(func(g Gomega) {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				directives := mcpLocationDirectives(g, conf, host)
+				g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}))
+				g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{"5s"}))
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
+
+			By("opening an idle subscriptions/listen stream")
+			ctx, cancel := context.WithTimeout(context.Background(), timeoutConfig.RequestTimeout+30*time.Second)
+			defer cancel()
+			resp := mcp.openStream(ctx, host, "/mcp", "subscriptions/listen")
+			defer resp.Body.Close()
+
+			By("checking NGINX closes the stream after the 5s read timeout, well before the 1h MCP default")
+			start := time.Now()
+			closed := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				close(closed)
+			}()
+			Eventually(closed).WithTimeout(20 * time.Second).Should(BeClosed())
+			Expect(time.Since(start)).To(BeNumerically(">=", 4*time.Second))
+		})
+
+		It("ignores caching on an MCPRoute: the policy is PartiallyProgrammed, no cache is configured "+
+			"and the MCP defaults stay", func() {
+			const host = "mcp-caching.example.com"
+
+			By("checking the policy reports Programmed=True with reason PartiallyProgrammed")
+			Eventually(func(g Gomega) {
+				var psp ngfAPI.ProxySettingsPolicy
+				g.Expect(resourceManager.Get(context.Background(), nsName("mcp-caching"), &psp)).To(Succeed())
+				g.Expect(psp.Status.Ancestors).To(HaveLen(1))
+				cond := meta.FindStatusCondition(psp.Status.Ancestors[0].Conditions,
+					string(conditions.PolicyConditionProgrammed))
+				g.Expect(cond).ToNot(BeNil())
+				g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(cond.Reason).To(Equal(string(conditions.PolicyReasonPartiallyProgrammed)))
+				g.Expect(cond.Message).To(Equal(conditions.PolicyMessageMCPRouteCachingIgnored))
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(500 * time.Millisecond).Should(Succeed())
+
+			mcp.expectServedBy(host, "/mcp", "mcp-server", nil)
+
+			By("checking the location has proxy_cache off only, and the MCP buffering and read timeout defaults")
+			Eventually(func(g Gomega) {
+				conf, err := resourceManager.GetNginxConfig(nginxPodName, namespace, "")
+				g.Expect(err).ToNot(HaveOccurred())
+				directives := mcpLocationDirectives(g, conf, host)
+				g.Expect(directiveValues(directives, "proxy_cache")).To(Equal([]string{"off"}))
+				g.Expect(directiveValues(directives, "proxy_cache_valid")).To(BeEmpty())
+				g.Expect(directiveValues(directives, "proxy_buffering")).To(Equal([]string{"off"}))
+				g.Expect(directiveValues(directives, "proxy_read_timeout")).To(Equal([]string{mcpReadTimeout}))
+			}).WithTimeout(timeoutConfig.GetStatusTimeout).WithPolling(time.Second).Should(Succeed())
 		})
 	})
 })

@@ -3207,7 +3207,7 @@ func buildCachePurgeShadowPolicies(gateway *graph.Gateway, routes map[graph.Rout
 
 	var result []policies.Policy
 	for _, route := range routes {
-		if !routeAttachedToGateway(route, gwNsName) {
+		if !routeAttachedToGateway(route, gwNsName) || route.RouteType == graph.RouteTypeMCP {
 			continue
 		}
 
@@ -3276,6 +3276,10 @@ func cachingEnabledInPolicies(gateway *graph.Gateway, routes map[graph.RouteKey]
 	gwNsName := client.ObjectKeyFromObject(gateway.Source)
 
 	for _, route := range routes {
+		if route.RouteType == graph.RouteTypeMCP {
+			continue
+		}
+
 		if routeAttachedToGateway(route, gwNsName) && cachingEnabled(route.Policies) {
 			return true
 		}

@@ -69,7 +69,7 @@ func TestProxySettingsPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "Validate TargetRefs of kind Gateway and HTTPRoute are not allowed",
-			wantErrors: []string{"Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds in targetRefs"},
+			wantErrors: []string{expectedTargetRefMixedKindsError},
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -85,7 +85,7 @@ func TestProxySettingsPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "Validate TargetRefs of kind Gateway and GRPCRoute are not allowed",
-			wantErrors: []string{"Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds in targetRefs"},
+			wantErrors: []string{expectedTargetRefMixedKindsError},
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -101,7 +101,7 @@ func TestProxySettingsPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "Validate TargetRefs with Gateway, HTTPRoute, and GRPCRoute are not allowed",
-			wantErrors: []string{"Cannot mix Gateway kind with HTTPRoute or GRPCRoute kinds in targetRefs"},
+			wantErrors: []string{expectedTargetRefMixedKindsError},
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -121,7 +121,7 @@ func TestProxySettingsPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "Validate invalid TargetRef Kind is not allowed",
-			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError},
+			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrL7RouteError},
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -133,7 +133,7 @@ func TestProxySettingsPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "Validate TCPRoute TargetRef Kind is not allowed",
-			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError},
+			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrL7RouteError},
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -145,7 +145,7 @@ func TestProxySettingsPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "Validate valid and invalid TargetRefs Kinds is not allowed",
-			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError},
+			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrL7RouteError},
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{
@@ -161,7 +161,7 @@ func TestProxySettingsPolicyTargetRefsKind(t *testing.T) {
 		},
 		{
 			name:       "Validate more than one invalid TargetRefs Kinds are not allowed",
-			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrHTTPRouteOrGrpcRouteError},
+			wantErrors: []string{expectedTargetRefKindMustBeGatewayOrL7RouteError},
 			spec: ngfAPIv1alpha1.ProxySettingsPolicySpec{
 				TargetRefs: []gatewayv1.LocalPolicyTargetReference{
 					{

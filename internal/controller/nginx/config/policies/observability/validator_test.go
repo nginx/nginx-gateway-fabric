@@ -77,8 +77,28 @@ func TestValidator_Validate(t *testing.T) {
 			}),
 			expConditions: []conditions.Condition{
 				conditions.NewPolicyInvalid("spec.targetRefs.kind: Unsupported value: \"Unsupported\": " +
-					"supported values: \"HTTPRoute\", \"GRPCRoute\""),
+					"supported values: \"HTTPRoute\", \"GRPCRoute\", \"MCPRoute\""),
 			},
+		},
+		{
+			name: "invalid target ref; MCPRoute with gateway API group",
+			policy: createModifiedPolicy(func(p *ngfAPIv1alpha2.ObservabilityPolicy) *ngfAPIv1alpha2.ObservabilityPolicy {
+				p.Spec.TargetRefs[0].Kind = kinds.MCPRoute
+				return p
+			}),
+			expConditions: []conditions.Condition{
+				conditions.NewPolicyInvalid("spec.targetRefs.group: Unsupported value: \"gateway.networking.k8s.io\": " +
+					"supported values: \"gateway.nginx.org\""),
+			},
+		},
+		{
+			name: "valid; MCPRoute target",
+			policy: createModifiedPolicy(func(p *ngfAPIv1alpha2.ObservabilityPolicy) *ngfAPIv1alpha2.ObservabilityPolicy {
+				p.Spec.TargetRefs[0].Kind = kinds.MCPRoute
+				p.Spec.TargetRefs[0].Group = ngfAPIv1alpha1.GroupName
+				return p
+			}),
+			expConditions: nil,
 		},
 		{
 			name: "invalid strategy",

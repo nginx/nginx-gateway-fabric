@@ -106,7 +106,7 @@ func (g Generator) GenerateForLocation(pols []policies.Policy, location http.Loc
 }
 
 // GenerateForInternalLocation generates include files for an internal location block.
-func (g Generator) GenerateForInternalLocation(pols []policies.Policy) policies.GenerateResultFiles {
+func (g Generator) GenerateForInternalLocation(pols []policies.Policy, _ http.Location) policies.GenerateResultFiles {
 	return generateForLocationContext(pols, fileNameSuffixInternal)
 }
 
