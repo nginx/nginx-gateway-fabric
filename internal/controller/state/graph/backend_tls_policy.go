@@ -2,7 +2,6 @@ package graph
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -72,111 +71,60 @@ func validateBackendTLSPolicy(
 	valid = true
 	ignored = false
 
-	if err := validateBackendTLSHostname(backendTLSPolicy); err != nil {
+	basePath := field.NewPath("validation")
+	v := backendTLSPolicy.Spec.Validation
+	_, errs := validateTLSValidation(
+		string(v.Hostname),
+		v.CACertificateRefs,
+		v.WellKnownCACertificates,
+		backendTLSPolicy.Namespace,
+		resourceResolver,
+		basePath,
+	)
+
+	if len(errs) > 0 {
 		valid = false
-		conds = append(conds, conditions.NewPolicyInvalid(fmt.Sprintf("Invalid hostname: %s", err.Error())))
-	}
-
-	caCertRefs := backendTLSPolicy.Spec.Validation.CACertificateRefs
-	wellKnownCerts := backendTLSPolicy.Spec.Validation.WellKnownCACertificates
-
-	switch {
-	case len(caCertRefs) > 0:
-		certConds := validateBackendTLSCACertRef(backendTLSPolicy, resourceResolver)
-		if len(certConds) > 0 {
-			valid = false
-			conds = append(conds, certConds...)
-		} else if valid {
-			// Only set ResolvedRefs to true if CACertificateRefs are valid AND overall policy is valid
-			conds = append(conds, conditions.NewBackendTLSPolicyResolvedRefs())
-		}
-
-	case wellKnownCerts != nil:
-		if err := validateBackendTLSWellKnownCACerts(backendTLSPolicy); err != nil {
-			valid = false
-			conds = append(conds, conditions.NewPolicyInvalid(
-				fmt.Sprintf("invalid WellKnownCACertificates: %s", err.Error())))
-		}
-
-	default:
-		valid = false
-		conds = append(
-			conds,
-			conditions.NewPolicyInvalid("Either CACertificateRefs or WellKnownCACertificates must be specified"),
-		)
+		conds = append(conds, getBackendTLSPolicyCondsFromFieldErrors(errs, basePath)...)
+	} else if len(backendTLSPolicy.Spec.Validation.CACertificateRefs) > 0 {
+		// Only set ResolvedRefs to true if CACertificateRefs are valid AND overall policy is valid
+		conds = append(conds, conditions.NewBackendTLSPolicyResolvedRefs())
 	}
 
 	return valid, ignored, conds
 }
 
-func validateBackendTLSHostname(btp *v1.BackendTLSPolicy) error {
-	h := string(btp.Spec.Validation.Hostname)
-
-	if err := validateHostname(h); err != nil {
-		path := field.NewPath("validation", "hostname")
-		valErr := field.Invalid(path, btp.Spec.Validation.Hostname, err.Error())
-		return valErr
+// getBackendTLSPolicyCondsFromFieldErrors maps field.ErrorList
+// from the shared TLS validation helper into the BackendTLSPolicy-specific conditions.
+// The mapping preserves the existing condition types for BackendTLSPolicy.
+func getBackendTLSPolicyCondsFromFieldErrors(errs field.ErrorList, basePath *field.Path) []conditions.Condition {
+	var conds []conditions.Condition
+	for _, e := range errs {
+		conds = append(conds, backendTLSPolicyFieldErrorToCond(e, basePath)...)
 	}
-	return nil
+	return conds
 }
 
-func validateBackendTLSCACertRef(
-	btp *v1.BackendTLSPolicy,
-	resourceResolver resolver.Resolver,
-) []conditions.Condition {
-	if len(btp.Spec.Validation.CACertificateRefs) != 1 {
-		path := field.NewPath("validation.caCertificateRefs")
-		valErr := field.TooMany(path, len(btp.Spec.Validation.CACertificateRefs), 1)
-		return []conditions.Condition{conditions.NewPolicyInvalid(valErr.Error())}
-	}
+func backendTLSPolicyFieldErrorToCond(e *field.Error, basePath *field.Path) []conditions.Condition {
+	kindPath := basePath.Child("caCertificateRefs").Index(0).Child("kind").String()
+	groupPath := basePath.Child("caCertificateRefs").Index(0).Child("group").String()
+	refPath := basePath.Child("caCertificateRefs").Index(0).String()
 
-	selectedCertRef := btp.Spec.Validation.CACertificateRefs[0]
-	allowedCaCertKinds := []v1.Kind{"ConfigMap", "Secret"}
-
-	if !slices.Contains(allowedCaCertKinds, selectedCertRef.Kind) {
-		path := field.NewPath("validation.caCertificateRefs[0].kind")
-		valErr := field.NotSupported(path, btp.Spec.Validation.CACertificateRefs[0].Kind, allowedCaCertKinds)
+	switch e.Field {
+	case kindPath, groupPath:
 		return []conditions.Condition{
-			conditions.NewBackendTLSPolicyInvalidKind(valErr.Error()),
+			conditions.NewBackendTLSPolicyInvalidKind(e.Error()),
 			conditions.NewBackendTLSPolicyNoValidCACertificate("No valid CACertificateRef found"),
 		}
-	}
-	if selectedCertRef.Group != "" &&
-		selectedCertRef.Group != "core" {
-		path := field.NewPath("validation.caCertificateRefs[0].group")
-		valErr := field.NotSupported(path, selectedCertRef.Group, []string{"", "core"})
+	case refPath:
 		return []conditions.Condition{
-			conditions.NewBackendTLSPolicyInvalidKind(valErr.Error()),
+			conditions.NewBackendTLSPolicyInvalidCACertificateRef(e.Error()),
 			conditions.NewBackendTLSPolicyNoValidCACertificate("No valid CACertificateRef found"),
 		}
-	}
-	nsName := types.NamespacedName{
-		Namespace: btp.Namespace,
-		Name:      string(selectedCertRef.Name),
-	}
-
-	if err := resourceResolver.Resolve(resolver.ResourceType(selectedCertRef.Kind), nsName); err != nil {
-		path := field.NewPath("validation.caCertificateRefs[0]")
-		valErr := field.Invalid(path, selectedCertRef, err.Error())
+	default:
 		return []conditions.Condition{
-			conditions.NewBackendTLSPolicyInvalidCACertificateRef(valErr.Error()),
-			conditions.NewBackendTLSPolicyNoValidCACertificate("No valid CACertificateRef found"),
+			conditions.NewPolicyInvalid(e.Error()),
 		}
 	}
-
-	return nil
-}
-
-func validateBackendTLSWellKnownCACerts(btp *v1.BackendTLSPolicy) error {
-	if *btp.Spec.Validation.WellKnownCACertificates != v1.WellKnownCACertificatesSystem {
-		path := field.NewPath("tls.wellknowncacertificates")
-		return field.NotSupported(
-			path,
-			btp.Spec.Validation.WellKnownCACertificates,
-			[]string{string(v1.WellKnownCACertificatesSystem)},
-		)
-	}
-	return nil
 }
 
 // countNonNGFAncestors counts the number of non-NGF ancestors in policy status.

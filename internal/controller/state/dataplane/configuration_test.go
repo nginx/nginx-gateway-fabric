@@ -4762,10 +4762,10 @@ func TestVerifyTLSForBackendRef(t *testing.T) {
 	}
 
 	tests := []struct {
-		ref      graph.BackendRef
-		gwNsName types.NamespacedName
 		expected *VerifyTLS
+		gwNsName types.NamespacedName
 		msg      string
+		ref      graph.BackendRef
 	}{
 		{
 			msg:      "both nil returns nil",

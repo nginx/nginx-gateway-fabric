@@ -2,7 +2,6 @@ package graph
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -15,7 +14,6 @@ import (
 	apisx "sigs.k8s.io/gateway-api/apisx/v1alpha1"
 
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/conditions"
-	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/graph/shared/secrets"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/resolver"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/controller/state/validation"
 	"github.com/nginx/nginx-gateway-fabric/v2/internal/framework/kinds"
@@ -300,19 +298,23 @@ func validateBackendTLS(
 		return nil, "spec.tls.validation must be set when TLS mode is ServerOnly or ClientAndServer"
 	}
 
-	hostname := string(tls.Validation.Hostname)
-	if err := validateHostname(hostname); err != nil {
-		path := field.NewPath("spec", "tls", "validation", "hostname")
-		valErr := field.Invalid(path, tls.Validation.Hostname, err.Error())
-		return nil, fmt.Sprintf("Invalid Backend TLS hostname: %s", valErr.Error())
+	basePath := field.NewPath("spec", "tls", "validation")
+	result, errs := validateTLSValidation(
+		string(tls.Validation.Hostname),
+		tls.Validation.CACertificateRefs,
+		tls.Validation.WellKnownCACertificates,
+		backend.Namespace,
+		resourceResolver,
+		basePath,
+	)
+	if len(errs) > 0 {
+		return nil, tlsValidationErrorMessage("Invalid Backend TLS config", errs)
 	}
 
 	cfg := &BackendTLSConfig{
-		Hostname: hostname,
-	}
-
-	if errMsg := validateBackendCACerts(tls.Validation, backend.Namespace, resourceResolver, cfg); errMsg != "" {
-		return nil, errMsg
+		Hostname:         string(tls.Validation.Hostname),
+		CaCertRef:        result.CaCertRef,
+		WellKnownCACerts: result.WellKnownCACerts,
 	}
 
 	if errMsg := validateBackendClientCert(tls, backend.Namespace, resourceResolver, cfg); errMsg != "" {
@@ -320,86 +322,6 @@ func validateBackendTLS(
 	}
 
 	return cfg, ""
-}
-
-// validateBackendCACerts validates the CA certificate configuration and populates cfg accordingly.
-func validateBackendCACerts(
-	policyValidation *apiv1.BackendTLSPolicyValidation,
-	namespace string,
-	resourceResolver resolver.Resolver,
-	cfg *BackendTLSConfig,
-) string {
-	caCertRefs := policyValidation.CACertificateRefs
-	wellKnownCerts := policyValidation.WellKnownCACertificates
-
-	switch {
-	case len(caCertRefs) > 0:
-		return validateCACertificateRefs(caCertRefs, namespace, resourceResolver, cfg)
-
-	case wellKnownCerts != nil:
-		if *wellKnownCerts != apiv1.WellKnownCACertificatesSystem {
-			path := field.NewPath("spec", "tls", "validation", "wellKnownCACertificates")
-			valErr := field.NotSupported(
-				path,
-				*wellKnownCerts,
-				[]string{string(apiv1.WellKnownCACertificatesSystem)},
-			)
-			return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
-		}
-		cfg.WellKnownCACerts = true
-
-	default:
-		return "spec.tls.validation: Either CACertificateRefs or WellKnownCACertificates must be specified"
-	}
-
-	return ""
-}
-
-// validateCACertificateRefs validates the CA certificate references and populates cfg.CaCertRef.
-func validateCACertificateRefs(
-	caCertRefs []apiv1.LocalObjectReference,
-	namespace string,
-	resourceResolver resolver.Resolver,
-	cfg *BackendTLSConfig,
-) string {
-	if len(caCertRefs) != 1 {
-		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs")
-		valErr := field.TooMany(path, len(caCertRefs), 1)
-		return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
-	}
-
-	certRef := caCertRefs[0]
-	allowedKinds := []apiv1.Kind{"ConfigMap", "Secret"}
-	if !slices.Contains(allowedKinds, certRef.Kind) {
-		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs[0]", "kind")
-		valErr := field.NotSupported(path, certRef.Kind, allowedKinds)
-		return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
-	}
-	if certRef.Group != "" && certRef.Group != "core" {
-		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs[0]", "group")
-		valErr := field.NotSupported(path, certRef.Group, []string{"", "core"})
-		return fmt.Sprintf("Invalid Backend TLS config: %s", valErr.Error())
-	}
-
-	nsName := types.NamespacedName{
-		Namespace: namespace,
-		Name:      string(certRef.Name),
-	}
-
-	var resolveOpts []resolver.ResolveOption
-	if certRef.Kind == "Secret" {
-		resolveOpts = append(resolveOpts, resolver.WithExpectedSecretKey(secrets.CAKey))
-	}
-
-	if err := resourceResolver.Resolve(resolver.ResourceType(certRef.Kind), nsName, resolveOpts...); err != nil {
-		path := field.NewPath("spec", "tls", "validation", "caCertificateRefs[0]")
-		valErr := field.Invalid(path, certRef, err.Error())
-		return fmt.Sprintf("Invalid Backend TLS CA certificate: %s", valErr.Error())
-	}
-
-	cfg.CaCertRef = nsName
-
-	return ""
 }
 
 // validateBackendClientCert validates the client certificate reference for ClientAndServer mode.

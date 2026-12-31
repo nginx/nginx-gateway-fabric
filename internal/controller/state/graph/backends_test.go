@@ -1605,7 +1605,7 @@ yRE=
 				return b
 			}(),
 			res:              resolver.NewResourceResolver(caResources),
-			expectErrContain: "Invalid Backend TLS hostname",
+			expectErrContain: "Invalid Backend TLS config",
 		},
 		{
 			name: "ServerOnly with valid CA ConfigMap ref",
@@ -1659,7 +1659,7 @@ yRE=
 				return b
 			}(),
 			res:              resolver.NewResourceResolver(nil),
-			expectErrContain: "Invalid Backend TLS CA certificate",
+			expectErrContain: "Invalid Backend TLS config",
 		},
 		{
 			name: "ServerOnly with wellKnownCACertificates System",
@@ -1691,8 +1691,8 @@ yRE=
 				}
 				return b
 			}(),
-			res:          resolver.NewResourceResolver(nil),
-			expectErrMsg: "spec.tls.validation: Either CACertificateRefs or WellKnownCACertificates must be specified",
+			res:              resolver.NewResourceResolver(nil),
+			expectErrContain: "Either CACertificateRefs or WellKnownCACertificates must be specified",
 		},
 		{
 			name: "ServerOnly with missing CA ConfigMap",
@@ -1708,7 +1708,7 @@ yRE=
 				return b
 			}(),
 			res:              resolver.NewResourceResolver(nil),
-			expectErrContain: "Invalid Backend TLS CA certificate",
+			expectErrContain: "Invalid Backend TLS config",
 		},
 		{
 			name: "ClientAndServer with valid config",
