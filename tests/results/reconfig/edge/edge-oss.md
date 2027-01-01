@@ -6,16 +6,16 @@ NGINX Plus: false
 
 NGINX Gateway Fabric:
 
-- Commit: ea67c576e39284e758352dda72242024cc98fa7f
-- Date: 2026-10-01T15:28:08Z
+- Commit: f1e2ae8d8e3260d9dccb1489d9de1140f2a0e607
+- Date: 2026-12-30T11:31:06Z
 - Dirty: false
 
 GKE Cluster:
 
 - Node count: 12
-- k8s version: v1.35.8-gke.1225000
+- k8s version: v1.36.6-gke.1146000
 - vCPUs per node: 16
-- RAM per node: 65848288Ki
+- RAM per node: 65848224Ki
 - Max pods per node: 110
 - Zone: us-west1-b
 - Instance Type: n2d-standard-16
@@ -25,19 +25,19 @@ GKE Cluster:
 ### Time to Ready
 
 Time To Ready Description: From when NGF starts to when the NGINX configuration is fully configured
-- TimeToReadyTotal: 7s
+- TimeToReadyTotal: 48s
 
 ### Event Batch Processing
 
-- Event Batch Total: 17
-- Event Batch Processing Average Time: 2ms
+- Event Batch Total: 25
+- Event Batch Processing Average Time: 1ms
 - Event Batch Processing distribution:
-	- 500.0ms: 17
-	- 1000.0ms: 17
-	- 5000.0ms: 17
-	- 10000.0ms: 17
-	- 30000.0ms: 17
-	- +Infms: 17
+	- 500.0ms: 25
+	- 1000.0ms: 25
+	- 5000.0ms: 25
+	- 10000.0ms: 25
+	- 30000.0ms: 25
+	- +Infms: 25
 
 ### NGINX Error Logs
 
@@ -46,19 +46,19 @@ Time To Ready Description: From when NGF starts to when the NGINX configuration 
 ### Time to Ready
 
 Time To Ready Description: From when NGF starts to when the NGINX configuration is fully configured
-- TimeToReadyTotal: 33s
+- TimeToReadyTotal: 48s
 
 ### Event Batch Processing
 
-- Event Batch Total: 22
-- Event Batch Processing Average Time: 3ms
+- Event Batch Total: 26
+- Event Batch Processing Average Time: 4ms
 - Event Batch Processing distribution:
-	- 500.0ms: 22
-	- 1000.0ms: 22
-	- 5000.0ms: 22
-	- 10000.0ms: 22
-	- 30000.0ms: 22
-	- +Infms: 22
+	- 500.0ms: 26
+	- 1000.0ms: 26
+	- 5000.0ms: 26
+	- 10000.0ms: 26
+	- 30000.0ms: 26
+	- +Infms: 26
 
 ### NGINX Error Logs
 
@@ -71,15 +71,15 @@ Time To Ready Description: From when NGINX receives the first configuration crea
 
 ### Event Batch Processing
 
-- Event Batch Total: 410
-- Event Batch Processing Average Time: 13ms
+- Event Batch Total: 406
+- Event Batch Processing Average Time: 17ms
 - Event Batch Processing distribution:
-	- 500.0ms: 410
-	- 1000.0ms: 410
-	- 5000.0ms: 410
-	- 10000.0ms: 410
-	- 30000.0ms: 410
-	- +Infms: 410
+	- 500.0ms: 402
+	- 1000.0ms: 406
+	- 5000.0ms: 406
+	- 10000.0ms: 406
+	- 30000.0ms: 406
+	- +Infms: 406
 
 ### NGINX Error Logs
 
@@ -88,18 +88,18 @@ Time To Ready Description: From when NGINX receives the first configuration crea
 ### Time to Ready
 
 Time To Ready Description: From when NGINX receives the first configuration created by NGF to when the NGINX configuration is fully configured
-- TimeToReadyTotal: 106s
+- TimeToReadyTotal: 117s
 
 ### Event Batch Processing
 
-- Event Batch Total: 1690
-- Event Batch Processing Average Time: 17ms
+- Event Batch Total: 1830
+- Event Batch Processing Average Time: 14ms
 - Event Batch Processing distribution:
-	- 500.0ms: 1690
-	- 1000.0ms: 1690
-	- 5000.0ms: 1690
-	- 10000.0ms: 1690
-	- 30000.0ms: 1690
-	- +Infms: 1690
+	- 500.0ms: 1829
+	- 1000.0ms: 1830
+	- 5000.0ms: 1830
+	- 10000.0ms: 1830
+	- 30000.0ms: 1830
+	- +Infms: 1830
 
 ### NGINX Error Logs

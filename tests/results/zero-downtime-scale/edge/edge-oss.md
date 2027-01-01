@@ -6,16 +6,16 @@ NGINX Plus: false
 
 NGINX Gateway Fabric:
 
-- Commit: ea67c576e39284e758352dda72242024cc98fa7f
-- Date: 2026-10-01T15:28:08Z
+- Commit: f1e2ae8d8e3260d9dccb1489d9de1140f2a0e607
+- Date: 2026-12-30T11:31:06Z
 - Dirty: false
 
 GKE Cluster:
 
 - Node count: 12
-- k8s version: v1.35.8-gke.1225000
+- k8s version: v1.36.6-gke.1146000
 - vCPUs per node: 16
-- RAM per node: 65848288Ki
+- RAM per node: 65848224Ki
 - Max pods per node: 110
 - Zone: us-west1-b
 - Instance Type: n2d-standard-16
@@ -28,9 +28,9 @@ GKE Cluster:
 
 ```text
 Requests      [total, rate, throughput]         30000, 100.00, 100.00
-Duration      [total, attack, wait]             5m0s, 5m0s, 965.327µs
-Latencies     [min, mean, 50, 90, 95, 99, max]  631.322µs, 1.098ms, 1.077ms, 1.259ms, 1.325ms, 1.715ms, 21.39ms
-Bytes In      [total, mean]                     4653002, 155.10
+Duration      [total, attack, wait]             5m0s, 5m0s, 1.471ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  648.039µs, 1.036ms, 1.018ms, 1.164ms, 1.222ms, 1.589ms, 23.406ms
+Bytes In      [total, mean]                     4656038, 155.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:30000  
@@ -43,9 +43,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         30000, 100.00, 100.00
-Duration      [total, attack, wait]             5m0s, 5m0s, 1.265ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  597.469µs, 1.046ms, 1.031ms, 1.207ms, 1.265ms, 1.648ms, 21.58ms
-Bytes In      [total, mean]                     4832964, 161.10
+Duration      [total, attack, wait]             5m0s, 5m0s, 1.041ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  624.937µs, 997.05µs, 984.826µs, 1.126ms, 1.175ms, 1.58ms, 23.248ms
+Bytes In      [total, mean]                     4835938, 161.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:30000  
@@ -60,9 +60,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         48000, 100.00, 100.00
-Duration      [total, attack, wait]             8m0s, 8m0s, 1.364ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  642.507µs, 1.139ms, 1.119ms, 1.305ms, 1.365ms, 1.598ms, 55.518ms
-Bytes In      [total, mean]                     7444754, 155.10
+Duration      [total, attack, wait]             8m0s, 8m0s, 1.488ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  628.54µs, 1.136ms, 1.077ms, 1.429ms, 1.58ms, 1.915ms, 49.244ms
+Bytes In      [total, mean]                     7449590, 155.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:48000  
@@ -75,9 +75,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         48000, 100.00, 100.00
-Duration      [total, attack, wait]             8m0s, 8m0s, 1.192ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  609.998µs, 1.081ms, 1.067ms, 1.259ms, 1.319ms, 1.522ms, 54.237ms
-Bytes In      [total, mean]                     7732712, 161.10
+Duration      [total, attack, wait]             8m0s, 8m0s, 1.379ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  606.914µs, 1.048ms, 1.008ms, 1.286ms, 1.416ms, 1.775ms, 49.326ms
+Bytes In      [total, mean]                     7737568, 161.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:48000  
@@ -92,9 +92,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 1.052ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  692.868µs, 1.123ms, 1.105ms, 1.292ms, 1.351ms, 1.498ms, 12.752ms
-Bytes In      [total, mean]                     1861208, 155.10
+Duration      [total, attack, wait]             2m0s, 2m0s, 982.11µs
+Latencies     [min, mean, 50, 90, 95, 99, max]  620.415µs, 1.073ms, 1.015ms, 1.256ms, 1.385ms, 1.801ms, 91.448ms
+Bytes In      [total, mean]                     1862374, 155.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:12000  
@@ -107,9 +107,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 1.02ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  635.829µs, 1.052ms, 1.036ms, 1.231ms, 1.298ms, 1.467ms, 12.704ms
-Bytes In      [total, mean]                     1933225, 161.10
+Duration      [total, attack, wait]             2m0s, 2m0s, 862.715µs
+Latencies     [min, mean, 50, 90, 95, 99, max]  618.912µs, 1.042ms, 987.688µs, 1.221ms, 1.348ms, 1.761ms, 91.698ms
+Bytes In      [total, mean]                     1934301, 161.19
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:12000  
@@ -124,9 +124,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 1.157ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  679.702µs, 1.101ms, 1.079ms, 1.251ms, 1.305ms, 1.46ms, 73.734ms
-Bytes In      [total, mean]                     1933220, 161.10
+Duration      [total, attack, wait]             2m0s, 2m0s, 1.126ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  654.423µs, 1.119ms, 1.105ms, 1.291ms, 1.347ms, 1.472ms, 41.345ms
+Bytes In      [total, mean]                     1934329, 161.19
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:12000  
@@ -139,9 +139,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 1.005ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  694.059µs, 1.156ms, 1.129ms, 1.289ms, 1.347ms, 1.498ms, 66.777ms
-Bytes In      [total, mean]                     1861174, 155.10
+Duration      [total, attack, wait]             2m0s, 2m0s, 1.24ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  693.654µs, 1.164ms, 1.144ms, 1.314ms, 1.367ms, 1.503ms, 41.508ms
+Bytes In      [total, mean]                     1862446, 155.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:12000  
@@ -158,9 +158,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         30000, 100.00, 100.00
-Duration      [total, attack, wait]             5m0s, 5m0s, 1.217ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  674.14µs, 1.142ms, 1.119ms, 1.29ms, 1.352ms, 1.789ms, 25.713ms
-Bytes In      [total, mean]                     4653015, 155.10
+Duration      [total, attack, wait]             5m0s, 5m0s, 973.534µs
+Latencies     [min, mean, 50, 90, 95, 99, max]  597.919µs, 1.017ms, 995.861µs, 1.142ms, 1.196ms, 1.728ms, 37.377ms
+Bytes In      [total, mean]                     4655986, 155.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:30000  
@@ -173,9 +173,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         30000, 100.00, 100.00
-Duration      [total, attack, wait]             5m0s, 5m0s, 1.129ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  624.981µs, 1.072ms, 1.058ms, 1.227ms, 1.288ms, 1.697ms, 18.306ms
-Bytes In      [total, mean]                     4832958, 161.10
+Duration      [total, attack, wait]             5m0s, 5m0s, 1.058ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  570.318µs, 976.618µs, 959.726µs, 1.099ms, 1.149ms, 1.644ms, 34.247ms
+Bytes In      [total, mean]                     4835980, 161.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:30000  
@@ -186,28 +186,13 @@ Error Set:
 
 ### Scale Down Gradually
 
-#### Test: Send https /tea traffic
-
-```text
-Requests      [total, rate, throughput]         96000, 100.00, 100.00
-Duration      [total, attack, wait]             16m0s, 16m0s, 1.034ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  657.832µs, 1.145ms, 1.114ms, 1.278ms, 1.334ms, 1.642ms, 126.724ms
-Bytes In      [total, mean]                     14889579, 155.10
-Bytes Out     [total, mean]                     0, 0.00
-Success       [ratio]                           100.00%
-Status Codes  [code:count]                      200:96000  
-Error Set:
-```
-
-![gradual-scale-down-https-oss.png](gradual-scale-down-https-oss.png)
-
 #### Test: Send http /coffee traffic
 
 ```text
 Requests      [total, rate, throughput]         96000, 100.00, 100.00
-Duration      [total, attack, wait]             16m0s, 16m0s, 1.069ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  595.781µs, 1.081ms, 1.058ms, 1.223ms, 1.279ms, 1.575ms, 104.668ms
-Bytes In      [total, mean]                     15465601, 161.10
+Duration      [total, attack, wait]             16m0s, 16m0s, 1.015ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  589.787µs, 991.259µs, 971.938µs, 1.116ms, 1.167ms, 1.476ms, 54.505ms
+Bytes In      [total, mean]                     15475184, 161.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:96000  
@@ -216,15 +201,30 @@ Error Set:
 
 ![gradual-scale-down-http-oss.png](gradual-scale-down-http-oss.png)
 
+#### Test: Send https /tea traffic
+
+```text
+Requests      [total, rate, throughput]         96000, 100.00, 100.00
+Duration      [total, attack, wait]             16m0s, 16m0s, 1.277ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  616.965µs, 1.04ms, 1.013ms, 1.167ms, 1.224ms, 1.627ms, 58.245ms
+Bytes In      [total, mean]                     14899205, 155.20
+Bytes Out     [total, mean]                     0, 0.00
+Success       [ratio]                           100.00%
+Status Codes  [code:count]                      200:96000  
+Error Set:
+```
+
+![gradual-scale-down-https-oss.png](gradual-scale-down-https-oss.png)
+
 ### Scale Up Abruptly
 
 #### Test: Send https /tea traffic
 
 ```text
 Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 1.067ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  676.326µs, 1.156ms, 1.082ms, 1.244ms, 1.307ms, 1.737ms, 136.569ms
-Bytes In      [total, mean]                     1861225, 155.10
+Duration      [total, attack, wait]             2m0s, 2m0s, 1.246ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  688.128µs, 1.125ms, 1.019ms, 1.169ms, 1.224ms, 1.804ms, 151.856ms
+Bytes In      [total, mean]                     1862422, 155.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:12000  
@@ -237,9 +237,9 @@ Error Set:
 
 ```text
 Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 1.169ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  593.08µs, 1.1ms, 1.043ms, 1.218ms, 1.284ms, 1.639ms, 153.921ms
-Bytes In      [total, mean]                     1933198, 161.10
+Duration      [total, attack, wait]             2m0s, 2m0s, 1.108ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  641.243µs, 1.068ms, 987.757µs, 1.13ms, 1.18ms, 1.777ms, 54.606ms
+Bytes In      [total, mean]                     1934369, 161.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:12000  
@@ -250,28 +250,13 @@ Error Set:
 
 ### Scale Down Abruptly
 
-#### Test: Send https /tea traffic
-
-```text
-Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 1.473ms
-Latencies     [min, mean, 50, 90, 95, 99, max]  775.686µs, 1.159ms, 1.128ms, 1.286ms, 1.343ms, 1.508ms, 72.633ms
-Bytes In      [total, mean]                     1861189, 155.10
-Bytes Out     [total, mean]                     0, 0.00
-Success       [ratio]                           100.00%
-Status Codes  [code:count]                      200:12000  
-Error Set:
-```
-
-![abrupt-scale-down-https-oss.png](abrupt-scale-down-https-oss.png)
-
 #### Test: Send http /coffee traffic
 
 ```text
 Requests      [total, rate, throughput]         12000, 100.01, 100.01
-Duration      [total, attack, wait]             2m0s, 2m0s, 937.541µs
-Latencies     [min, mean, 50, 90, 95, 99, max]  681.477µs, 1.096ms, 1.075ms, 1.234ms, 1.289ms, 1.423ms, 72.14ms
-Bytes In      [total, mean]                     1933169, 161.10
+Duration      [total, attack, wait]             2m0s, 2m0s, 1.133ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  617.5µs, 1.001ms, 995.375µs, 1.14ms, 1.188ms, 1.301ms, 3.339ms
+Bytes In      [total, mean]                     1934350, 161.20
 Bytes Out     [total, mean]                     0, 0.00
 Success       [ratio]                           100.00%
 Status Codes  [code:count]                      200:12000  
@@ -279,3 +264,18 @@ Error Set:
 ```
 
 ![abrupt-scale-down-http-oss.png](abrupt-scale-down-http-oss.png)
+
+#### Test: Send https /tea traffic
+
+```text
+Requests      [total, rate, throughput]         12000, 100.01, 100.01
+Duration      [total, attack, wait]             2m0s, 2m0s, 1.148ms
+Latencies     [min, mean, 50, 90, 95, 99, max]  679.896µs, 1.054ms, 1.038ms, 1.191ms, 1.242ms, 1.373ms, 11.905ms
+Bytes In      [total, mean]                     1862399, 155.20
+Bytes Out     [total, mean]                     0, 0.00
+Success       [ratio]                           100.00%
+Status Codes  [code:count]                      200:12000  
+Error Set:
+```
+
+![abrupt-scale-down-https-oss.png](abrupt-scale-down-https-oss.png)
