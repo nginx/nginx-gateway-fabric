@@ -2704,14 +2704,31 @@ func TestIsReferenced(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "deleted-unknown-owner"},
 	}
 
+	// The following simulate a relabel: the EndpointSlice now names a Service that is not in the graph,
+	// while EndpointSliceOwnership still holds the Service it backed when endpoints were last resolved.
+	relabeledEndpointSliceOldOwnerReferenced := createEndpointSlice(
+		"relabeled-old-owner-referenced",
+		"otherServiceNotInGraph",
+	)
+	relabeledEndpointSliceOldOwnerNotReferenced := createEndpointSlice(
+		"relabeled-old-owner-not-referenced",
+		"otherServiceNotInGraph",
+	)
+
 	endpointSliceOwnership := resolver.NewEndpointSliceOwnership()
 	endpointSliceOwnership.Replace(
 		client.ObjectKeyFromObject(serviceInGraph),
-		[]discoveryV1.EndpointSlice{*deletedEndpointSliceKnownOwnerReferenced},
+		[]discoveryV1.EndpointSlice{
+			*deletedEndpointSliceKnownOwnerReferenced,
+			*relabeledEndpointSliceOldOwnerReferenced,
+		},
 	)
 	endpointSliceOwnership.Replace(
 		client.ObjectKeyFromObject(serviceNotInGraph),
-		[]discoveryV1.EndpointSlice{*deletedEndpointSliceKnownOwnerNotReferenced},
+		[]discoveryV1.EndpointSlice{
+			*deletedEndpointSliceKnownOwnerNotReferenced,
+			*relabeledEndpointSliceOldOwnerNotReferenced,
+		},
 	)
 	// deletedEndpointSliceUnknownOwner is intentionally never recorded.
 
@@ -3014,6 +3031,18 @@ func TestIsReferenced(t *testing.T) {
 					client.ObjectKeyFromObject(serviceInGraph): {},
 				},
 			},
+			expected: false,
+		},
+		{
+			name:     "Relabeled EndpointSlice with a previous owner that is still referenced is referenced",
+			resource: relabeledEndpointSliceOldOwnerReferenced,
+			graph:    graph,
+			expected: true,
+		},
+		{
+			name:     "Relabeled EndpointSlice with neither current nor previous owner referenced is not referenced",
+			resource: relabeledEndpointSliceOldOwnerNotReferenced,
+			graph:    graph,
 			expected: false,
 		},
 

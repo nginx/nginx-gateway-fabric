@@ -132,8 +132,8 @@ type Graph struct {
 	// Used by IsReferenced to ensure PLM secrets trigger graph rebuilds when updated.
 	PLMSecrets map[types.NamespacedName][]PLMRole
 	// EndpointSliceOwnership tracks the last-known Service owner of EndpointSlices, used by
-	// IsReferenced to attribute EndpointSlice deletions (which carry no labels) to their Service.
-	// May be nil.
+	// IsReferenced to attribute EndpointSlice deletions (which carry no labels) and service-name label
+	// changes to the Service the EndpointSlice previously belonged to. May be nil.
 	EndpointSliceOwnership *resolver.EndpointSliceOwnership
 }
 
@@ -321,15 +321,19 @@ func (g *Graph) endpointSliceIsReferenced(nsname types.NamespacedName, obj *disc
 	svcName := index.GetServiceNameFromEndpointSlice(obj)
 	if svcName != "" {
 		// Service Namespace should be the same Namespace as the EndpointSlice.
-		_, exists := g.ReferencedServices[types.NamespacedName{Namespace: nsname.Namespace, Name: svcName}]
-		return exists
+		if _, exists := g.ReferencedServices[types.NamespacedName{Namespace: nsname.Namespace, Name: svcName}]; exists {
+			return true
+		}
 	}
 
-	// The EndpointSlice carries no labels, which happens on delete: the reconciler cannot recover
-	// a deleted object's contents, so it delivers the delete event with only the registered
-	// prototype object (no labels) rather than the object as it last existed. Fall back to the
-	// Service owner recorded the last time this EndpointSlice's endpoints were resolved for the
-	// dataplane configuration, and re-verify that Service is still referenced.
+	// The current labels don't lead to a referenced Service, but the EndpointSlice may still have
+	// backed one until now. This happens in two cases:
+	// - On delete, the reconciler cannot recover a deleted object's contents, so it delivers the
+	// delete event with only the registered prototype object (no labels) rather than the object as
+	// it last existed.
+	// - On update, the service-name label may have been removed or changed to another Service.
+	// Fall back to the Service owner recorded the last time this EndpointSlice's endpoints were
+	// resolved for the dataplane configuration, and re-verify that Service is still referenced.
 	if g.EndpointSliceOwnership == nil {
 		return false
 	}
