@@ -2312,8 +2312,10 @@ func generateProxySetHeaders(
 	}
 
 	for _, header := range baseHeaders {
+		// HTTP header names are case-insensitive, so a base header a filter already
+		// set or removed under a different case must not be added again.
 		if !slices.ContainsFunc(proxySetHeaders, func(h http.Header) bool {
-			return header.Name == h.Name
+			return strings.EqualFold(header.Name, h.Name)
 		}) {
 			proxySetHeaders = append(proxySetHeaders, header)
 		}
