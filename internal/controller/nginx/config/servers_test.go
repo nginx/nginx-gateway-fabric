@@ -5097,6 +5097,55 @@ func TestGenerateProxySetHeaders(t *testing.T) {
 			baseHeaders: createBaseProxySetHeaders("", httpUpgradeHeader, httpConnectionHeader),
 		},
 		{
+			msg: "header filter matches base header case-insensitively",
+			filters: &dataplane.HTTPFilters{
+				RequestHeaderModifiers: &dataplane.HTTPHeaderFilter{
+					Set: []dataplane.HTTPHeader{
+						{
+							Name:  "x-forwarded-proto",
+							Value: "new-proto",
+						},
+					},
+					Remove: []string{"x-forwarded-for"},
+				},
+			},
+			expectedHeaders: []http.Header{
+				{
+					Name:  "x-forwarded-proto",
+					Value: "new-proto",
+				},
+				{
+					Name:  "x-forwarded-for",
+					Value: "",
+				},
+				{
+					Name:  "Host",
+					Value: "$gw_api_compliant_host",
+				},
+				{
+					Name:  string(v1alpha2.HeaderXRealIP),
+					Value: "$remote_addr",
+				},
+				{
+					Name:  string(v1alpha2.HeaderXForwardedHost),
+					Value: "$host",
+				},
+				{
+					Name:  string(v1alpha2.HeaderXForwardedPort),
+					Value: "$server_port",
+				},
+				{
+					Name:  "Upgrade",
+					Value: "$http_upgrade",
+				},
+				{
+					Name:  "Connection",
+					Value: "$connection_upgrade",
+				},
+			},
+			baseHeaders: httpBaseHeaders,
+		},
+		{
 			msg: "header filter with gRPC",
 			filters: &dataplane.HTTPFilters{
 				RequestHeaderModifiers: &dataplane.HTTPHeaderFilter{
